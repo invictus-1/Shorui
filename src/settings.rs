@@ -54,6 +54,11 @@ pub struct Settings {
     pub highlight: usize,
     /// Unix time of the last automatic update check.
     pub last_check: u64,
+    /// A newer release the last check found, kept so it is still offered after a restart:
+    /// version and installer address.
+    pub update_found: Option<(String, String)>,
+    /// "Later" on the update pop-up: the version put off, and until when (Unix time).
+    pub update_later: Option<(String, u64)>,
     pub restore_session: bool,
     pub two_page: bool,
     /// Read scanned pages with OCR so their text can be found and selected.
@@ -75,6 +80,8 @@ impl Default for Settings {
         Self { open_zoom: OpenZoom::FitWidth, sidebar: true, auto_update: true,
             highlight: 0,
             last_check: 0,
+            update_found: None,
+            update_later: None,
             restore_session: true,
             two_page: false,
             ocr: true,
@@ -113,6 +120,17 @@ impl Settings {
                 ("auto_update", v) => s.auto_update = v == "true",
                 ("highlight", v) => s.highlight = v.parse().unwrap_or(0).min(HIGHLIGHTS.len() - 1),
                 ("last_check", v) => s.last_check = v.parse().unwrap_or(0),
+                ("update_found", v) => {
+                    // version|url. '|' can't appear in either.
+                    if let Some((ver, url)) = v.split_once('|') {
+                        s.update_found = Some((ver.to_string(), url.to_string()));
+                    }
+                }
+                ("update_later", v) => {
+                    if let Some((ver, until)) = v.split_once('|') {
+                        s.update_later = Some((ver.to_string(), until.parse().unwrap_or(0)));
+                    }
+                }
                 ("restore_session", v) => s.restore_session = v == "true",
                 ("two_page", v) => s.two_page = v == "true",
                 ("ocr", v) => s.ocr = v == "true",
@@ -167,6 +185,12 @@ impl Settings {
         let mut text = text;
         text += &format!("restore_session={}\ntwo_page={}\nocr={}\n", self.restore_session, self.two_page, self.ocr);
         text += &format!("ocr_engine={}\nnight={}\n", self.ocr_engine.key(), self.night);
+        if let Some((ver, url)) = &self.update_found {
+            text += &format!("update_found={ver}|{url}\n");
+        }
+        if let Some((ver, until)) = &self.update_later {
+            text += &format!("update_later={ver}|{until}\n");
+        }
         if let Some(w) = self.window {
             text += &format!("window={}\n", w.to_setting());
         }
@@ -262,6 +286,14 @@ fn json_str(text: &str, key: &str, from: usize) -> Option<(String, usize)> {
     let open = text[colon..].find('"')? + colon + 1;
     let close = text[open..].find('"')? + open;
     Some((text[open..close].to_string(), close))
+}
+
+/// How often the automatic update check runs: twice a day.
+pub const CHECK_EVERY: u64 = 12 * 3_600;
+
+/// True if `v` is a newer version than this one.
+pub fn is_newer(v: &str) -> bool {
+    parse_version(v) > parse_version(VERSION)
 }
 
 fn parse_version(v: &str) -> Vec<u32> {

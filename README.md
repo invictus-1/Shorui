@@ -106,7 +106,7 @@ The built app is `target\release\shorui.exe`. It needs `pdfium.dll` beside it; t
 
 Shorui has no account and no telemetry. It makes two kinds of network request, both to GitHub and both sending nothing but a `Shorui/<version>` user agent:
 
-- The update check: one call to GitHub's public API for this repository's latest release. It runs when you press "Check for updates" and, unless you turn it off in Settings, at most once a day when the app starts. If a newer version exists, Settings offers to download its installer and run it.
+- The update check: one call to GitHub's public API for this repository's latest release. It runs when you press "Check for updates" and, unless you turn it off in Settings, at most twice a day when the app starts. If a newer version exists, a pop-up offers **Update now**, which downloads its installer and runs it, or **Later**, which puts it off until the next day. A version found is remembered, so the offer comes back on later starts until it is installed; until then a dot on the Settings button shows it is waiting.
 - The neural OCR engine, only if you choose it in Settings: a one-time download of its files from this repository's releases.
 
 Your documents and the text read from them never leave your PC.

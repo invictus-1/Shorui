@@ -698,6 +698,8 @@ pub struct App {
     update_rx: std::sync::mpsc::Receiver<Update>,
     /// True while the running check was started by the app itself, not by the user.
     quiet_check: bool,
+    /// The update pop-up is showing.
+    update_popup: bool,
     about_icon: Option<TextureHandle>,
     pen: bool,
     note_prompt: Option<(u32, Vec2, String)>,
@@ -780,6 +782,7 @@ impl App {
             update_tx,
             update_rx,
             quiet_check: false,
+            update_popup: false,
             about_icon: None,
             pen: false,
             note_prompt: None,
@@ -823,10 +826,26 @@ impl App {
         if app.selftest.is_none() && !app.docs.is_empty() {
             app.settings.save();
         }
-        if app.selftest.is_none() && app.settings.auto_update && settings::now() > app.settings.last_check + 86_400 {
+        // Self-test only: pretend a newer release was found, to show the pop-up.
+        if let (Some(_), Ok(v)) = (&app.selftest, std::env::var("SHORUI_FAKE_UPDATE")) {
+            app.settings.update_found = Some((v.clone(), format!("{}/releases/download/v{v}/Shorui-Setup-{v}.exe", settings::REPO_URL)));
+        }
+        // A newer release found by an earlier check is offered again, until it is installed.
+        match app.settings.update_found.clone() {
+            Some((version, url)) if settings::is_newer(&version) => {
+                app.update = Update::Available { version, url };
+                app.update_popup = app.settings.auto_update && app.popup_due();
+            }
+            Some(_) => app.settings.update_found = None,
+            None => {}
+        }
+        if app.selftest.is_none() && app.settings.auto_update && settings::now() > app.settings.last_check + settings::CHECK_EVERY {
             app.settings.last_check = settings::now();
             app.settings.save();
-            app.update = Update::Checking;
+            // A release already on offer stays on offer while the check runs.
+            if !matches!(app.update, Update::Available { .. }) {
+                app.update = Update::Checking;
+            }
             app.quiet_check = true;
             settings::check(app.update_tx.clone(), cc.egui_ctx.clone());
         }
@@ -2778,17 +2797,45 @@ impl App {
         }
     }
 
+    /// Whether the pop-up may show for the release found: not if "Later" put this version off
+    /// and that day isn't over.
+    fn popup_due(&self) -> bool {
+        match (&self.settings.update_found, &self.settings.update_later) {
+            (Some((found, _)), Some((later, until))) => found != later || settings::now() >= *until,
+            _ => true,
+        }
+    }
+
     /// Takes results from the update worker.
-    fn poll_update(&mut self, ctx: &egui::Context, now: f64) {
+    fn poll_update(&mut self, ctx: &egui::Context, _now: f64) {
         while let Ok(u) = self.update_rx.try_recv() {
             let quiet = std::mem::take(&mut self.quiet_check);
+            // Remember what the check found, so it is offered again after a restart.
             match &u {
-                Update::Available { version, .. } if quiet => {
-                    self.say(format!("Shorui {version} is available. Open Settings to update."), false, now + 4.0);
+                Update::Available { version, url } => {
+                    self.settings.update_found = Some((version.clone(), url.clone()));
+                    if self.selftest.is_none() {
+                        self.settings.save();
+                    }
                 }
-                // A background check that fails or finds nothing stays silent.
+                Update::UpToDate if self.settings.update_found.is_some() => {
+                    self.settings.update_found = None;
+                    if self.selftest.is_none() {
+                        self.settings.save();
+                    }
+                }
+                _ => {}
+            }
+            match &u {
+                Update::Available { .. } if quiet => {
+                    self.update_popup = self.popup_due();
+                }
+                // A background check that fails or finds nothing stays silent, but a release
+                // found earlier is still on offer.
                 Update::Failed(_) | Update::UpToDate if quiet => {
-                    self.update = Update::Idle;
+                    if !matches!(self.update, Update::Available { .. }) || matches!(u, Update::UpToDate) {
+                        self.update = Update::Idle;
+                    }
                     continue;
                 }
                 Update::Installing => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
@@ -3019,6 +3066,76 @@ impl App {
         }
         if self.settings != before {
             self.settings.save();
+        }
+    }
+
+    /// "A new version is available": Update now, or Later (not again today).
+    fn update_popup(&mut self, ctx: &egui::Context) {
+        let busy = self.settings_open || self.confirm.is_some() || self.password_prompt.is_some() || self.note_prompt.is_some();
+        if !self.update_popup || busy || self.present.is_some() {
+            return;
+        }
+        let (version, url, downloading) = match self.update.clone() {
+            Update::Available { version, url } => (version, url, false),
+            Update::Downloading { version } => (version, String::new(), true),
+            Update::Failed(_) => {
+                // The download failed: Settings shows why and can try again.
+                self.update_popup = false;
+                return;
+            }
+            _ => {
+                self.update_popup = false;
+                return;
+            }
+        };
+        let primary = |text: &str| egui::Button::new(RichText::new(text).font(theme::label()).color(ON_ACCENT)).fill(ACCENT);
+        let plain = |text: &str| egui::Button::new(RichText::new(text).font(theme::label()));
+        let mut choice = 0;
+        let modal = egui::Modal::new(Id::unique("update")).frame(theme::modal_frame()).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label(RichText::new("Update available").font(theme::title()));
+            ui.label(
+                RichText::new(format!("Shorui {version} is ready to install. You have {}.", settings::VERSION))
+                    .font(theme::body())
+                    .color(INK_MUTED),
+            );
+            if ui.link(RichText::new("What's new").font(theme::caption())).clicked() {
+                settings::open_url(&format!("{}/releases/tag/v{version}", settings::REPO_URL));
+            }
+            ui.add_space(SPACE_1);
+            let note = if downloading {
+                "Downloading the installer. Shorui closes when it starts."
+            } else {
+                "Update now downloads the installer from GitHub, then Shorui closes so the installer can run."
+            };
+            ui.label(RichText::new(note).font(theme::caption()).color(INK_MUTED));
+            ui.add_space(SPACE_3);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!downloading, primary(if downloading { "Downloading" } else { "Update now" })).clicked() {
+                    choice = 1;
+                }
+                if ui.add(plain("Later")).clicked() {
+                    choice = 2;
+                }
+            });
+        });
+        if modal.should_close() && choice == 0 {
+            choice = 2;
+        }
+        match choice {
+            1 => {
+                self.update = Update::Downloading { version: version.clone() };
+                settings::download_and_run(version, url, self.update_tx.clone(), ctx.clone());
+            }
+            2 => {
+                // Not again for this version until tomorrow; the dot on the gear stays.
+                self.update_popup = false;
+                self.settings.update_later = Some((version, settings::now() + 86_400));
+                if self.selftest.is_none() {
+                    self.settings.save();
+                }
+            }
+            _ => {}
         }
     }
 
@@ -3676,6 +3793,7 @@ impl eframe::App for App {
         self.poll_download(now);
         self.settings_window(&ctx);
         self.modals(&ctx);
+        self.update_popup(&ctx);
         self.toast(&ctx);
         self.apply(&ctx, actions);
         if self.present.is_some() && self.docs.get(self.active).is_none_or(|d| d.loading || d.n() == 0) {
