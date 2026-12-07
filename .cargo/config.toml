@@ -1,0 +1,4 @@
+# Build in Microsoft's C runtime: a fresh Windows does not have VCRUNTIME140.dll.
+# A RUSTFLAGS environment variable replaces this, so build scripts that set one repeat it.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

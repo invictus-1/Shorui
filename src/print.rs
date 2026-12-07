@@ -5,9 +5,10 @@ use std::path::PathBuf;
 
 use windows::{
     Win32::{
+        Foundation::{ERROR_CANCELLED, GetLastError},
         Graphics::Gdi::{CreateDCW, DeleteDC, GetDeviceCaps, HDC, HORZRES, VERTRES},
         Storage::Xps::{DOCINFOW, EndDoc, EndPage, StartDocW, StartPage},
-        UI::Controls::Dialogs::{PD_NOSELECTION, PD_PAGENUMS, PD_RETURNDC, PRINTDLGW, PrintDlgW},
+        UI::Controls::Dialogs::{PD_NOSELECTION, PD_PAGENUMS, PD_RETURNDC, PD_USEDEVMODECOPIESANDCOLLATE, PRINTDLGW, PrintDlgW},
     },
     core::{HSTRING, PCWSTR, w},
 };
@@ -26,7 +27,8 @@ pub fn dialog(pages: u32) -> Option<Job> {
     let last = pages.clamp(1, 65_535) as u16;
     let mut pd = PRINTDLGW {
         lStructSize: std::mem::size_of::<PRINTDLGW>() as u32,
-        Flags: PD_RETURNDC | PD_NOSELECTION,
+        // The printer makes the copies itself; without that, the dialog offers one.
+        Flags: PD_RETURNDC | PD_NOSELECTION | PD_USEDEVMODECOPIESANDCOLLATE,
         nFromPage: 1,
         nToPage: last,
         nMinPage: 1,
@@ -48,12 +50,15 @@ pub fn dialog(pages: u32) -> Option<Job> {
 /// Runs a print job. `render` draws one page onto the device context, given the printable
 /// width and height in device pixels. Returns how many pages were sent.
 pub fn run(job: Job, pages: u32, mut render: impl FnMut(u32, HDC, i32, i32) -> bool) -> Result<u32, String> {
-    if pages == 0 {
-        return Err("The document has no pages.".into());
-    }
     unsafe {
         let (dc, from, to, output) = match job {
+            // Closed while the dialog was open, or a range past its end.
+            Job::Dialog { dc, from, .. } if from >= pages => {
+                let _ = DeleteDC(HDC(dc as _));
+                return Err("Those pages aren't there any more.".into());
+            }
             Job::Dialog { dc, from, to } => (HDC(dc as _), from, to.min(pages - 1), None),
+            Job::File { .. } if pages == 0 => return Err("The document has no pages.".into()),
             Job::File { printer, output, pages: count } => {
                 let dc = CreateDCW(w!("WINSPOOL"), &HSTRING::from(printer), PCWSTR::null(), None);
                 (dc, 0, count.clamp(1, pages) - 1, Some(HSTRING::from(output.as_os_str())))
@@ -69,8 +74,9 @@ pub fn run(job: Job, pages: u32, mut render: impl FnMut(u32, HDC, i32, i32) -> b
             ..Default::default()
         };
         if StartDocW(dc, &info) <= 0 {
+            let cancelled = GetLastError() == ERROR_CANCELLED;
             let _ = DeleteDC(dc);
-            return Err("The printer refused the job.".into());
+            return Err(if cancelled { "It was cancelled." } else { "The printer refused the job." }.into());
         }
         let (w, h) = (GetDeviceCaps(Some(dc), HORZRES), GetDeviceCaps(Some(dc), VERTRES));
         let mut count = 0;
@@ -85,6 +91,6 @@ pub fn run(job: Job, pages: u32, mut render: impl FnMut(u32, HDC, i32, i32) -> b
         }
         EndDoc(dc);
         let _ = DeleteDC(dc);
-        Ok(count)
+        if count == 0 { Err("The printer stopped.".into()) } else { Ok(count) }
     }
 }

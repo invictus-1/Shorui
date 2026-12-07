@@ -1,7 +1,7 @@
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
-    sync::{Arc, atomic::Ordering},
+    sync::{Arc, Mutex, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -15,8 +15,10 @@ use crate::{
     neural,
     ocr::Kind,
     render::{DocId, Edit, Gens, Link, Markup, OutlineItem, PageText, Req, Resp, TILE, line_rects},
-    settings::{self, OpenZoom, Settings, Update},
+    settings::{self, OpenZoom, Settings},
+    single,
     theme::{self, Icon, *},
+    updates::{self, Update},
 };
 
 /// Logical pixels per PDF point at 100% zoom (96 dpi).
@@ -33,8 +35,11 @@ const PREFETCH: f32 = 500.0;
 const SETTLE: f64 = 0.08;
 /// While zoom keeps changing, tiles are still refreshed at least this often.
 const REFRESH: f64 = 0.18;
-/// Tile texture budget per document.
-const TILE_BUDGET: usize = 768 << 20;
+/// Tile texture budget per document, and for all the tabs in the background together.
+const TILE_BUDGET: usize = 384 << 20;
+const HIDDEN_BUDGET: usize = 256 << 20;
+/// Thumbnails kept per document, about a third of a megabyte each.
+const THUMBS_MOST: usize = 400;
 const SIDE_W: f32 = 172.0;
 const SIDE_CELL: f32 = 124.0;
 const SIDE_LABEL: f32 = 22.0;
@@ -127,6 +132,10 @@ struct DocView {
     outline: Vec<OutlineItem>,
     can_undo: bool,
     can_redo: bool,
+    /// Brought back from last time, not asked for: goes quietly if its file is gone.
+    restored: bool,
+    /// `selected` is just the thumbnail last clicked, which ends when its page leaves the view.
+    picked: bool,
     /// Page and zoom to return to, from the last session.
     restore: Option<(u32, f32)>,
     /// The pen stroke being drawn: page and points in page points.
@@ -210,6 +219,8 @@ impl DocView {
             outline: Vec::new(),
             can_undo: false,
             can_redo: false,
+            restored: false,
+            picked: false,
             restore: None,
             stroke: None,
             two_page: false,
@@ -638,8 +649,8 @@ enum Action {
     ReopenClosed,
     ToggleNight,
     Present(bool),
-    /// Next or previous page (or pair of pages) in presentation mode.
-    PresentStep(i32),
+    /// Next or previous page, or pair of pages.
+    Step(i32),
     PinRecent(PathBuf),
     ForgetRecent(PathBuf),
     ClearRecent,
@@ -651,6 +662,58 @@ enum Action {
 enum Confirm {
     CloseTab(DocId),
     Quit,
+}
+
+/// How Shorui was started.
+pub struct Launch {
+    pub files: Vec<PathBuf>,
+    /// `files` are the tabs from last time.
+    pub restored: bool,
+    /// The first Shorui window, see [`single`].
+    pub first: bool,
+    pub show_settings: bool,
+    /// Files later Shoruis were started with.
+    pub inbox: std::sync::mpsc::Receiver<PathBuf>,
+}
+
+/// Which recent files still exist. Asked on other threads, because a network drive that is gone
+/// can take half a minute to answer.
+#[derive(Default)]
+struct Seen {
+    /// Path, whether it is there, and whether it is being asked now.
+    known: Arc<Mutex<HashMap<PathBuf, (bool, bool)>>>,
+    asked: Option<Instant>,
+}
+
+impl Seen {
+    /// Looks again, at most every few seconds.
+    fn refresh(&mut self, recent: &[settings::Recent], ctx: &egui::Context) {
+        if self.asked.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
+            return;
+        }
+        self.asked = Some(Instant::now());
+        for r in recent {
+            if let Ok(mut known) = self.known.lock() {
+                let entry = known.entry(r.path.clone()).or_default();
+                if std::mem::replace(&mut entry.1, true) {
+                    continue;
+                }
+            }
+            let (known, path, ctx) = (self.known.clone(), r.path.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let there = path.exists();
+                let before = known.lock().ok().and_then(|mut k| k.insert(path, (there, false)));
+                if before.is_none_or(|b| b.0 != there) {
+                    ctx.request_repaint();
+                }
+            });
+        }
+    }
+
+    fn there(&self, recent: &[settings::Recent]) -> Vec<settings::Recent> {
+        let Ok(known) = self.known.lock() else { return Vec::new() };
+        recent.iter().filter(|r| known.get(&r.path).is_some_and(|k| k.0)).cloned().collect()
+    }
 }
 
 struct Toast {
@@ -684,7 +747,15 @@ pub struct App {
     fatal: Option<String>,
     confirm: Option<Confirm>,
     password_prompt: Option<(DocId, String, bool)>,
+    /// Locked files waiting for their turn to ask, and whether a password was tried.
+    locked: VecDeque<(DocId, bool)>,
     quit_confirmed: bool,
+    /// "Save all" was chosen while quitting: go once everything is saved.
+    quit_after_save: bool,
+    /// A setup to run when Shorui has closed.
+    setup: Option<PathBuf>,
+    inbox: std::sync::mpsc::Receiver<PathBuf>,
+    seen: Seen,
     shown_title: String,
     t0: Instant,
     first_frame: Option<Duration>,
@@ -702,15 +773,15 @@ pub struct App {
     update_popup: bool,
     about_icon: Option<TextureHandle>,
     pen: bool,
-    note_prompt: Option<(u32, Vec2, String)>,
+    note_prompt: Option<(DocId, u32, Vec2, String)>,
     side_tab: SideTab,
     /// Tabs closed this session, newest last, for Ctrl+Shift+T: file, page, zoom.
     closed: Vec<(PathBuf, u32, f32)>,
     /// First pages of recent files for the start screen, with their page counts.
     covers: HashMap<PathBuf, (Option<TextureHandle>, u32)>,
     cover_pending: HashSet<PathBuf>,
-    /// In presentation mode: the fit and zoom to return to.
-    present: Option<(Fit, f32)>,
+    /// In presentation mode: the document, and the fit and zoom to return to.
+    present: Option<(DocId, Fit, f32)>,
     /// Wheel movement collected in presentation mode, where the wheel turns pages.
     wheel: f32,
     pack_tx: std::sync::mpsc::Sender<neural::Progress>,
@@ -723,11 +794,11 @@ pub struct App {
 }
 
 impl App {
-    /// `files` were already sent to the worker as `Req::Open` with ids 1..=n, so PDFium loads
+    /// `launch.files` were already sent to the worker as `Req::Open` with ids 1..=n, so PDFium loads
     /// and parses them while the window is still being created.
     pub fn new(
         cc: &eframe::CreationContext<'_>,
-        files: Vec<PathBuf>,
+        launch: Launch,
         t0: Instant,
         gens: Arc<Gens>,
         req: Sender<Req>,
@@ -737,7 +808,8 @@ impl App {
         theme::apply(&cc.egui_ctx);
         let themed = t0.elapsed();
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
-        let settings = Settings::load();
+        let mut settings = Settings::load();
+        settings.first = launch.first;
         gens.ocr.store(settings.ocr, Ordering::Relaxed);
         let (update_tx, update_rx) = std::sync::mpsc::channel();
         let (pack_tx, pack_rx) = std::sync::mpsc::channel();
@@ -769,7 +841,12 @@ impl App {
             fatal: None,
             confirm: None,
             password_prompt: None,
+            locked: VecDeque::new(),
             quit_confirmed: false,
+            quit_after_save: false,
+            setup: None,
+            inbox: launch.inbox,
+            seen: Seen::default(),
             shown_title: String::new(),
             t0,
             first_frame: None,
@@ -777,7 +854,7 @@ impl App {
             clipboard: None,
             last_copied: None,
             settings,
-            settings_open: false,
+            settings_open: launch.show_settings,
             update: Update::Idle,
             update_tx,
             update_rx,
@@ -798,10 +875,15 @@ impl App {
             ocr_error: None,
             hwnd: None,
         };
-        for f in files {
+        app.seen.refresh(&app.settings.recent, &cc.egui_ctx);
+        if app.selftest.is_none() {
+            std::thread::spawn(updates::tidy);
+        }
+        for f in launch.files {
             let mut doc = DocView::new(app.next_id, f);
             doc.two_page = app.settings.two_page;
-            doc.restore = app.settings.session.iter().find(|s| s.0 == doc.path).map(|s| (s.1, s.2));
+            doc.restored = launch.restored;
+            doc.restore = app.settings.session.iter().find(|s| s.0 == doc.path && s.2 > 0.0).map(|s| (s.1, s.2));
             if app.selftest.is_none() && doc.restore.is_none() {
                 doc.restore = app.settings.place(&doc.path);
             }
@@ -828,28 +910,34 @@ impl App {
         }
         // Self-test only: pretend a newer release was found, to show the pop-up.
         if let (Some(_), Ok(v)) = (&app.selftest, std::env::var("SHORUI_FAKE_UPDATE")) {
-            app.settings.update_found = Some((v.clone(), format!("{}/releases/download/v{v}/Shorui-Setup-{v}.exe", settings::REPO_URL)));
+            app.settings.update_found = Some(v);
         }
         // A newer release found by an earlier check is offered again, until it is installed.
         match app.settings.update_found.clone() {
-            Some((version, url)) if settings::is_newer(&version) => {
-                app.update = Update::Available { version, url };
+            Some(version) if updates::is_newer(&version) => {
+                app.update = Update::Available(version);
                 app.update_popup = app.settings.auto_update && app.popup_due();
             }
             Some(_) => app.settings.update_found = None,
             None => {}
         }
-        if app.selftest.is_none() && app.settings.auto_update && settings::now() > app.settings.last_check + settings::CHECK_EVERY {
+        if app.selftest.is_none() && app.settings.auto_update && app.check_due() {
             app.settings.last_check = settings::now();
             app.settings.save();
             // A release already on offer stays on offer while the check runs.
-            if !matches!(app.update, Update::Available { .. }) {
+            if !matches!(app.update, Update::Available(_)) {
                 app.update = Update::Checking;
             }
             app.quiet_check = true;
-            settings::check(app.update_tx.clone(), cc.egui_ctx.clone());
+            updates::check(app.update_tx.clone(), cc.egui_ctx.clone());
         }
         app
+    }
+
+    /// Half a day since the last update check. A clock that was set back must not stop them.
+    fn check_due(&self) -> bool {
+        let (now, last) = (settings::now(), self.settings.last_check);
+        now < last || now - last > updates::CHECK_EVERY
     }
 
     fn doc(&mut self) -> Option<&mut DocView> {
@@ -870,10 +958,15 @@ impl App {
     }
 
     fn open(&mut self, path: PathBuf) {
-        let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-        if let Some(i) = self.docs.iter().position(|d| std::fs::canonicalize(&d.path).is_ok_and(|p| p == canon)) {
-            self.activate(i);
-            return;
+        let path = std::path::absolute(&path).unwrap_or(path);
+        let key = |p: &Path| p.to_string_lossy().to_lowercase();
+        if let Some(i) = self.docs.iter().position(|d| key(&d.path) == key(&path)) {
+            if self.docs[i].error.is_none() {
+                self.activate(i);
+                return;
+            }
+            // It didn't open before: try again.
+            self.close(i);
         }
         let id = self.next_id;
         self.next_id += 1;
@@ -890,11 +983,26 @@ impl App {
     }
 
     fn activate(&mut self, i: usize) {
-        if i < self.docs.len() && i != self.active {
-            self.active = i;
-            self.invalidate_requests();
-        } else if i < self.docs.len() {
-            self.active = i;
+        if i >= self.docs.len() || i == self.active {
+            return;
+        }
+        self.active = i;
+        self.invalidate_requests();
+        let d = &mut self.docs[i];
+        if d.search_open && !d.search_done && d.search_stamp != self.gens.search.load(Ordering::Relaxed) {
+            // A search in another tab cut this one short.
+            start_search(d, &self.req, &self.gens);
+        }
+        // Tabs in the background keep only so many drawn pages.
+        loop {
+            let total: usize = self.docs.iter().enumerate().filter(|(k, _)| *k != i).map(|(_, d)| d.tile_bytes).sum();
+            if total <= HIDDEN_BUDGET {
+                break;
+            }
+            let hidden = self.docs.iter_mut().enumerate().filter(|(k, _)| *k != i).map(|(_, d)| d);
+            let Some(d) = hidden.max_by_key(|d| d.tile_bytes) else { break };
+            d.tiles.clear();
+            d.tile_bytes = 0;
         }
     }
 
@@ -937,22 +1045,24 @@ impl App {
 
     /// Presentation mode: full screen, one page (or pair) at a time, fitted and centred.
     fn set_present(&mut self, ctx: &egui::Context, on: bool) {
-        let Some(d) = self.docs.get_mut(self.active).filter(|d| !d.loading && d.n() > 0) else { return };
         match (on, self.present) {
             (true, None) => {
-                self.present = Some((d.fit, d.zoom));
+                let Some(d) = self.docs.get_mut(self.active).filter(|d| !d.loading && d.n() > 0) else { return };
+                self.present = Some((d.id, d.fit, d.zoom));
                 d.fit = Fit::Page;
                 d.sel = None;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
             }
-            (false, Some((fit, zoom))) => {
+            (false, Some((id, fit, zoom))) => {
                 self.present = None;
-                let page = d.current;
-                d.fit = fit;
-                if fit == Fit::None {
-                    d.zoom = zoom;
+                if let Some(d) = self.doc_by_id(id) {
+                    let page = d.current;
+                    d.fit = fit;
+                    if fit == Fit::None {
+                        d.zoom = zoom;
+                    }
+                    d.go_to(page);
                 }
-                d.go_to(page);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
             }
             _ => {}
@@ -1015,10 +1125,13 @@ impl App {
                         d.outline = outline;
                     }
                 }
-                Resp::OpenFailed { id, error, needs_password } => {
+                Resp::OpenFailed { id, error, needs_password, missing } => {
                     if needs_password {
                         let wrong = self.doc_by_id(id).is_some_and(|d| d.password.is_some());
-                        self.password_prompt = Some((id, String::new(), wrong));
+                        // A wrong password asks again at once; other files wait their turn.
+                        if wrong { self.locked.push_front((id, true)) } else { self.locked.push_back((id, false)) }
+                    } else if let Some(i) = self.docs.iter().position(|d| d.id == id && d.restored && missing) {
+                        self.close(i);
                     } else if let Some(d) = self.doc_by_id(id) {
                         d.loading = false;
                         d.error = Some(error);
@@ -1112,14 +1225,16 @@ impl App {
                                     }
                                     d.thumbs.remove(p);
                                     d.texts.remove(p);
-                                    d.text_pending.remove(p);
                                 }
+                                // Answers still on their way are for the old epoch: ask again.
+                                d.text_pending.clear();
                                 d.complete = false;
                                 d.sel = None;
                             }
                             // The page list changed: lay everything out again.
                             None => {
                                 d.set_sizes(sizes, epoch);
+                                d.outline = outline;
                                 d.selected.retain(|&p| (p as usize) < d.sizes.len());
                                 d.clamp_scroll();
                                 if d.search_open && !d.query.trim().is_empty() {
@@ -1127,7 +1242,6 @@ impl App {
                                 }
                             }
                         }
-                        d.outline = outline;
                         d.dirty = true;
                         d.can_undo = can_undo;
                         d.can_redo = can_redo;
@@ -1159,8 +1273,19 @@ impl App {
                     if let Some(d) = self.doc_by_id(id) {
                         d.close_after_save = false;
                     }
+                    self.stay();
                     self.say(format!("Can't save. {error}"), true, now);
                 }
+            }
+        }
+    }
+
+    /// Quitting was called off, and with it an update that waited for it.
+    fn stay(&mut self) {
+        self.quit_after_save = false;
+        if self.setup.take().is_some() {
+            if let Some(version) = self.settings.update_found.clone() {
+                self.update = Update::Available(version);
             }
         }
     }
@@ -1180,12 +1305,12 @@ impl App {
                 }
                 for key in [Key::ArrowRight, Key::ArrowDown, Key::PageDown, Key::Space, Key::Enter, Key::N] {
                     if i.consume_key(Modifiers::NONE, key) {
-                        actions.push(Action::PresentStep(1));
+                        actions.push(Action::Step(1));
                     }
                 }
                 for key in [Key::ArrowLeft, Key::ArrowUp, Key::PageUp, Key::Backspace, Key::P] {
                     if i.consume_key(Modifiers::NONE, key) {
-                        actions.push(Action::PresentStep(-1));
+                        actions.push(Action::Step(-1));
                     }
                 }
                 if i.consume_key(Modifiers::NONE, Key::Home) {
@@ -1293,10 +1418,10 @@ impl App {
                 d.scroll.y -= 60.0;
             }
             if i.consume_key(Modifiers::NONE, Key::ArrowRight) {
-                actions.push(Action::GoTo(d.current + 1));
+                actions.push(Action::Step(1));
             }
             if i.consume_key(Modifiers::NONE, Key::ArrowLeft) {
-                actions.push(Action::GoTo(d.current.saturating_sub(1)));
+                actions.push(Action::Step(-1));
             }
             if i.consume_key(Modifiers::NONE, Key::Home) {
                 actions.push(Action::GoTo(0));
@@ -1355,8 +1480,10 @@ impl App {
                 Action::Open(p) => self.open(p),
                 Action::Save => {
                     if let Some(d) = self.docs.get(self.active) {
-                        if !d.loading && d.error.is_none() {
+                        if d.dirty {
                             let _ = self.req.send(Req::Save { id: d.id, path: d.path.clone() });
+                        } else if !d.loading && d.error.is_none() {
+                            self.say("Nothing to save.", false, now);
                         }
                     }
                 }
@@ -1471,7 +1598,9 @@ impl App {
                         d.stroke = None;
                     }
                 }
-                Action::NoteAt(page, at) => self.note_prompt = Some((page, at, String::new())),
+                Action::NoteAt(page, at) => {
+                    self.note_prompt = self.docs.get(self.active).map(|d| (d.id, page, at, String::new()));
+                }
                 Action::MovePages(pages, before) => {
                     if let Some(d) = self.doc() {
                         d.selected.clear();
@@ -1525,7 +1654,7 @@ impl App {
                     self.set_night(on);
                 }
                 Action::Present(on) => self.set_present(ctx, on),
-                Action::PresentStep(dir) => {
+                Action::Step(dir) => {
                     if let Some(d) = self.doc() {
                         let rows = d.row_first.len() as i64;
                         if rows > 0 {
@@ -1542,11 +1671,11 @@ impl App {
                     self.settings.save();
                 }
                 Action::ForgetRecent(path) => {
-                    self.settings.recent.retain(|r| r.path != path);
+                    self.settings.forget(|r| r.path == path);
                     self.settings.save();
                 }
                 Action::ClearRecent => {
-                    self.settings.recent.retain(|r| r.pinned);
+                    self.settings.forget(|r| !r.pinned);
                     self.settings.save();
                 }
                 Action::ShowInFolder(path) => settings::show_in_folder(&path),
@@ -1683,7 +1812,8 @@ impl App {
                     }
                     ui.separator();
                     let mut any = false;
-                    for r in self.settings.recent.iter().filter(|r| r.path.exists()).take(12) {
+                    self.seen.refresh(&self.settings.recent, ui.ctx());
+                    for r in self.seen.there(&self.settings.recent).iter().take(12) {
                         any = true;
                         let name = r.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         let text = if r.pinned { format!("{name}  \u{2605}") } else { name };
@@ -1698,7 +1828,7 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let resp = theme::icon_button(ui, Icon::Gear, "Settings  Ctrl+,", true, self.settings_open);
-                if matches!(self.update, Update::Available { .. }) {
+                if matches!(self.update, Update::Available(_)) {
                     // A new version is waiting.
                     ui.painter().circle_filled(resp.rect.right_top() + vec2(-7.0, 7.0), 3.5, ACCENT_BRIGHT);
                 }
@@ -2078,6 +2208,7 @@ impl App {
                     if current || selected { INK } else { INK_MUTED },
                 );
                 if resp.clicked() {
+                    d.picked = false;
                     if modifiers.command {
                         if !d.selected.remove(&i) {
                             d.selected.insert(i);
@@ -2090,7 +2221,8 @@ impl App {
                         d.selected.clear();
                         d.selected.insert(i);
                         d.select_anchor = i;
-                        actions.push(Action::GoTo(i));
+                        d.picked = true;
+                        d.go_to(i);
                     }
                 }
                 // Drag a thumbnail (or the whole selection) to move pages.
@@ -2099,6 +2231,9 @@ impl App {
                         Some(if selected { d.selected.iter().copied().collect() } else { vec![i] });
                 }
                 // Page actions on right-click act on the selection, or on this page.
+                if resp.secondary_clicked() {
+                    d.picked = false;
+                }
                 if resp.secondary_clicked() && !selected {
                     d.selected.clear();
                     d.selected.insert(i);
@@ -2164,7 +2299,8 @@ impl App {
             return;
         }
         // Pinned files first, then the rest, newest first; only files that still exist.
-        let mut recent: Vec<settings::Recent> = self.settings.recent.iter().filter(|r| r.path.exists()).cloned().collect();
+        self.seen.refresh(&self.settings.recent, ui.ctx());
+        let mut recent = self.seen.there(&self.settings.recent);
         recent.sort_by_key(|r| !r.pinned);
         let gap = SPACE_6;
         let cols = (((rect.width() - 2.0 * SPACE_6 + gap) / (CARD_W + gap)).floor() as usize).clamp(1, 6);
@@ -2335,7 +2471,8 @@ impl App {
                 theme::title(),
                 INK,
             );
-            painter.text(rect.center() + vec2(0.0, 16.0), Align2::CENTER_CENTER, e, theme::body(), INK_MUTED);
+            let galley = painter.layout(e.clone(), theme::body(), INK_MUTED, (rect.width() - 2.0 * MARGIN).clamp(80.0, 560.0));
+            painter.galley(rect.center() + vec2(-galley.size().x / 2.0, 8.0), galley, INK_MUTED);
             return;
         }
         if d.loading || d.n() == 0 {
@@ -2370,7 +2507,7 @@ impl App {
             if resp.contains_pointer() {
                 *wheel += ui.input(|i| i.smooth_scroll_delta.y);
                 if wheel.abs() > 60.0 {
-                    actions.push(Action::PresentStep(if *wheel < 0.0 { 1 } else { -1 }));
+                    actions.push(Action::Step(if *wheel < 0.0 { 1 } else { -1 }));
                     *wheel = 0.0;
                 }
             }
@@ -2508,7 +2645,7 @@ impl App {
                 }
                 if on_screen {
                     // Coarser tiles first, the settled scale last so it ends up on top.
-                    list.sort_by(|a, b| (a.scale == scale, a.scale).partial_cmp(&(b.scale == scale, b.scale)).unwrap());
+                    list.sort_by(|a, b| (a.scale == scale).cmp(&(b.scale == scale)).then(a.scale.total_cmp(&b.scale)));
                     for t in list.iter_mut() {
                         let k = k_cur / t.scale;
                         let [tw, th] = t.tex.size();
@@ -2526,6 +2663,11 @@ impl App {
             i += 1;
         }
         d.complete = complete;
+        if d.picked && !d.selected.iter().any(|p| vis.iter().any(|v| v.0 == *p)) {
+            // Scrolled away from the clicked thumbnail: Delete and Rotate mean the page in view again.
+            d.picked = false;
+            d.selected.clear();
+        }
 
         // Text layer: character boxes for the pages on screen, fetched once and kept nearby.
         for &(page, _) in &vis {
@@ -2575,9 +2717,9 @@ impl App {
         if present {
             // Click for the next page, right-click for the one before; links still work.
             if resp.secondary_clicked() {
-                actions.push(Action::PresentStep(-1));
+                actions.push(Action::Step(-1));
             } else if resp.clicked() && link.is_none() {
-                actions.push(Action::PresentStep(1));
+                actions.push(Action::Step(1));
             }
         }
         if resp.clicked() {
@@ -2743,7 +2885,7 @@ impl App {
 
         // A note's text, or a link's address, shown beside the pointer.
         let tip = note.or(match &link {
-            Some(Link::Uri(u)) => Some(u.clone()),
+            Some(Link::Uri(u)) => Some(u.chars().take(400).collect()),
             Some(Link::Page(p)) => Some(format!("Go to page {}", p + 1)),
             None => None,
         });
@@ -2782,7 +2924,12 @@ impl App {
     fn flush_thumbs(&mut self) {
         let Self { docs, req, gens, active, .. } = self;
         let Some(d) = docs.get_mut(*active) else { return };
-        let wanted: HashSet<u32> = d.thumb_wanted.drain(..).filter(|p| !d.thumbs.contains_key(p)).collect();
+        let mut wanted: HashSet<u32> = d.thumb_wanted.drain(..).collect();
+        if d.thumbs.len() > THUMBS_MOST {
+            let near = THUMBS_MOST as u32 / 4;
+            d.thumbs.retain(|p, _| wanted.contains(p) || p.abs_diff(d.current) <= near);
+        }
+        wanted.retain(|p| !d.thumbs.contains_key(p));
         if d.thumb_pending.iter().any(|p| !wanted.contains(p)) {
             gens.thumb.fetch_add(1, Ordering::Relaxed);
             d.thumb_pending.clear();
@@ -2801,7 +2948,7 @@ impl App {
     /// and that day isn't over.
     fn popup_due(&self) -> bool {
         match (&self.settings.update_found, &self.settings.update_later) {
-            (Some((found, _)), Some((later, until))) => found != later || settings::now() >= *until,
+            (Some(found), Some((later, until))) => found != later || settings::now() >= *until,
             _ => true,
         }
     }
@@ -2812,8 +2959,8 @@ impl App {
             let quiet = std::mem::take(&mut self.quiet_check);
             // Remember what the check found, so it is offered again after a restart.
             match &u {
-                Update::Available { version, url } => {
-                    self.settings.update_found = Some((version.clone(), url.clone()));
+                Update::Available(version) | Update::Ready(version, _) => {
+                    self.settings.update_found = Some(version.clone());
                     if self.selftest.is_none() {
                         self.settings.save();
                     }
@@ -2827,18 +2974,22 @@ impl App {
                 _ => {}
             }
             match &u {
-                Update::Available { .. } if quiet => {
+                Update::Available(_) if quiet => {
                     self.update_popup = self.popup_due();
                 }
                 // A background check that fails or finds nothing stays silent, but a release
                 // found earlier is still on offer.
                 Update::Failed(_) | Update::UpToDate if quiet => {
-                    if !matches!(self.update, Update::Available { .. }) || matches!(u, Update::UpToDate) {
+                    if !matches!(self.update, Update::Available(_)) || matches!(u, Update::UpToDate) {
                         self.update = Update::Idle;
                     }
                     continue;
                 }
-                Update::Installing => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                // Closes as if asked to, so unsaved changes come first. The setup runs after that.
+                Update::Ready(_, file) => {
+                    self.setup = Some(file.clone());
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
                 _ => {}
             }
             self.update = u;
@@ -3001,17 +3152,17 @@ impl App {
                 RichText::new("Check for updates when Shorui starts").font(theme::body()),
             );
             ui.horizontal(|ui| match self.update.clone() {
-                Update::Available { version, url } => {
+                Update::Available(version) => {
                     if ui.add(primary(&format!("Install {version}"))).clicked() {
-                        self.update = Update::Downloading { version: version.clone() };
-                        settings::download_and_run(version, url, self.update_tx.clone(), ctx.clone());
+                        self.update = Update::Downloading(version);
+                        updates::download(self.update_tx.clone(), ctx.clone());
                     }
                     ui.label(RichText::new("A new version is available.").font(theme::body()).color(INK_MUTED));
                 }
                 Update::Checking => {
                     ui.add_enabled(false, plain("Checking"));
                 }
-                Update::Downloading { version } => {
+                Update::Downloading(version) => {
                     ui.add_enabled(false, plain("Downloading"));
                     ui.label(RichText::new(format!("Getting {version}. Shorui will close to update.")).font(theme::body()).color(INK_MUTED));
                 }
@@ -3020,7 +3171,7 @@ impl App {
                         self.update = Update::Checking;
                         self.quiet_check = false;
                         self.settings.last_check = settings::now();
-                        settings::check(self.update_tx.clone(), ctx.clone());
+                        updates::check(self.update_tx.clone(), ctx.clone());
                     }
                     let (text, color) = match state {
                         Update::UpToDate => ("You have the latest version.".to_string(), INK_MUTED),
@@ -3043,7 +3194,12 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.label(RichText::new(format!("Shorui {}", settings::VERSION)).font(theme::body()).color(INK));
                     ui.label(
-                        RichText::new("A fast PDF reader and editor. MIT licence. Renders with PDFium.")
+                        RichText::new("Free, made by invictus-1. GPLv3 with additional terms, no warranty. Uses PDFium.")
+                            .font(theme::caption())
+                            .color(INK_MUTED),
+                    );
+                    ui.label(
+                        RichText::new("If you paid someone for it, the money didn't go to the people who made it.")
                             .font(theme::caption())
                             .color(INK_MUTED),
                     );
@@ -3075,9 +3231,9 @@ impl App {
         if !self.update_popup || busy || self.present.is_some() {
             return;
         }
-        let (version, url, downloading) = match self.update.clone() {
-            Update::Available { version, url } => (version, url, false),
-            Update::Downloading { version } => (version, String::new(), true),
+        let (version, downloading) = match self.update.clone() {
+            Update::Available(version) => (version, false),
+            Update::Downloading(version) => (version, true),
             Update::Failed(_) => {
                 // The download failed: Settings shows why and can try again.
                 self.update_popup = false;
@@ -3124,8 +3280,8 @@ impl App {
         }
         match choice {
             1 => {
-                self.update = Update::Downloading { version: version.clone() };
-                settings::download_and_run(version, url, self.update_tx.clone(), ctx.clone());
+                self.update = Update::Downloading(version);
+                updates::download(self.update_tx.clone(), ctx.clone());
             }
             2 => {
                 // Not again for this version until tomorrow; the dot on the gear stays.
@@ -3140,8 +3296,8 @@ impl App {
     }
 
     fn modals(&mut self, ctx: &egui::Context) {
-        if let Some((page, at, text)) = &mut self.note_prompt {
-            let (page, at) = (*page, *at);
+        if let Some((id, page, at, text)) = &mut self.note_prompt {
+            let (id, page, at) = (*id, *page, *at);
             let mut choice = 0;
             let modal = egui::Modal::new(Id::unique("note")).frame(theme::modal_frame()).show(ctx, |ui| {
                 ui.set_width(360.0);
@@ -3165,12 +3321,10 @@ impl App {
                 choice = 2;
             }
             if choice != 0 {
-                let (_, _, text) = self.note_prompt.take().unwrap();
+                let (_, _, _, text) = self.note_prompt.take().unwrap();
                 if choice == 1 && !text.trim().is_empty() {
-                    if let Some(d) = self.docs.get(self.active) {
-                        let edit = Edit::Note { page, at: [at.x, at.y], text: text.trim().to_string() };
-                        let _ = self.req.send(Req::Edit { id: d.id, edit });
-                    }
+                    let edit = Edit::Note { page, at: [at.x, at.y], text: text.trim().to_string() };
+                    let _ = self.req.send(Req::Edit { id, edit });
                 }
             }
         }
@@ -3181,7 +3335,7 @@ impl App {
         let plain = |text: &str| egui::Button::new(RichText::new(text).font(theme::label()));
 
         if let Some(confirm) = &self.confirm {
-            let (title, body, can_save) = match confirm {
+            let (title, body, one) = match confirm {
                 Confirm::CloseTab(id) => {
                     let name = self.docs.iter().find(|d| d.id == *id).map(|d| d.title.clone()).unwrap_or_default();
                     ("Save changes?".to_string(), format!("{name} has changes that aren't saved."), true)
@@ -3193,7 +3347,7 @@ impl App {
                     } else {
                         format!("{k} documents have changes that aren't saved.")
                     };
-                    ("Quit without saving?".to_string(), body, false)
+                    ("Save changes?".to_string(), body, k == 1)
                 }
             };
             let mut choice = 0;
@@ -3203,10 +3357,10 @@ impl App {
                 ui.label(RichText::new(body).font(theme::body()).color(INK_MUTED));
                 ui.add_space(SPACE_3);
                 ui.horizontal(|ui| {
-                    if can_save && ui.add(primary("Save")).clicked() {
+                    if ui.add(primary(if one { "Save" } else { "Save all" })).clicked() {
                         choice = 1;
                     }
-                    if ui.add(plain(if can_save { "Discard" } else { "Quit" })).clicked() {
+                    if ui.add(plain("Discard")).clicked() {
                         choice = 2;
                     }
                     if ui.add(plain("Cancel")).clicked() {
@@ -3231,22 +3385,37 @@ impl App {
                             self.close(i);
                         }
                     }
+                    (Confirm::Quit, 1) => {
+                        self.quit_after_save = true;
+                        for d in self.docs.iter().filter(|d| d.dirty) {
+                            let _ = self.req.send(Req::Save { id: d.id, path: d.path.clone() });
+                        }
+                    }
                     (Confirm::Quit, 2) => {
                         self.quit_confirmed = true;
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
+                    (Confirm::Quit, _) => self.stay(),
                     _ => {}
                 }
             }
         }
 
+        while self.password_prompt.is_none() {
+            let Some((id, wrong)) = self.locked.pop_front() else { break };
+            if self.docs.iter().any(|d| d.id == id) {
+                self.password_prompt = Some((id, String::new(), wrong));
+            }
+        }
         if let Some((id, text, wrong)) = &mut self.password_prompt {
             let id = *id;
+            let name = self.docs.iter().find(|d| d.id == id).map(|d| d.title.clone()).unwrap_or_default();
             let mut choice = 0;
             let modal = egui::Modal::new(Id::unique("password")).frame(theme::modal_frame()).show(ctx, |ui| {
                 ui.set_width(340.0);
                 ui.label(RichText::new("Password needed").font(theme::title()));
-                let note = if *wrong { "That password didn't work." } else { "This PDF is locked." };
+                let name: String = name.chars().take(120).collect();
+                let note = if *wrong { format!("That password didn't open {name}.") } else { format!("{name} is locked.") };
                 ui.label(RichText::new(note).font(theme::body()).color(if *wrong { DANGER } else { INK_MUTED }));
                 let field = ui.add(egui::TextEdit::singleline(text).password(true).desired_width(f32::INFINITY));
                 field.request_focus();
@@ -3290,8 +3459,9 @@ impl App {
         }
         ctx.request_repaint_after(Duration::from_secs_f64(t.until - now));
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("toast")));
-        let galley = painter.layout_no_wrap(t.text.clone(), theme::body(), if t.error { DANGER } else { INK });
         let screen = ctx.content_rect();
+        let color = if t.error { DANGER } else { INK };
+        let galley = painter.layout(t.text.clone(), theme::body(), color, (screen.width() - 2.0 * SPACE_6 * 2.0).max(200.0));
         let size = galley.size() + vec2(SPACE_4 * 2.0, SPACE_2 * 2.0);
         let rect = Rect::from_min_size(pos2(screen.center().x - size.x / 2.0, screen.max.y - size.y - SPACE_6), size);
         painter.rect(rect, CornerRadius::same(RADIUS_LG), BG_300, Stroke::new(1.0, LINE_STRONG), StrokeKind::Inside);
@@ -3647,7 +3817,7 @@ impl App {
                     // Exercise the update check against the real GitHub repo.
                     let describe = |u: Update| match u {
                         Update::UpToDate => "up to date".to_string(),
-                        Update::Available { version, url } => format!("{version} available at {url}"),
+                        Update::Available(version) => format!("{version} available"),
                         Update::Failed(e) => format!("failed: {e}"),
                         _ => "unexpected state".to_string(),
                     };
@@ -3656,8 +3826,8 @@ impl App {
 update check as 0.0.1: {}
 ",
                         settings::VERSION,
-                        describe(settings::latest_release(settings::VERSION)),
-                        describe(settings::latest_release("0.0.1"))
+                        describe(updates::latest_release(settings::VERSION)),
+                        describe(updates::latest_release("0.0.1"))
                     );
                 }
                 let _ = std::fs::write(t.dir.join("log.txt"), &t.log);
@@ -3706,16 +3876,23 @@ impl eframe::App for App {
         if self.selftest.is_some() {
             return;
         }
+        single::close();
         // Remember where each file was left, and the open tabs for next time.
         for d in self.docs.iter().filter(|d| d.error.is_none() && !d.loading && d.n() > 0) {
             self.settings.note_place(&d.path, d.current, d.zoom, d.n());
         }
         self.settings.session = if self.settings.restore_session {
-            self.docs.iter().filter(|d| d.error.is_none() && !d.loading).map(|d| (d.path.clone(), d.current, d.zoom)).collect()
+            // One that is still opening, or waits for its password, keeps the place it had.
+            let place = |d: &DocView| if d.loading { d.restore.unwrap_or((0, 0.0)) } else { (d.current, d.zoom) };
+            let open = self.docs.iter().filter(|d| d.error.is_none());
+            open.map(|d| (d.path.clone(), place(d).0, place(d).1)).collect()
         } else {
             Vec::new()
         };
         self.settings.save();
+        if let Some(setup) = self.setup.take() {
+            let _ = std::process::Command::new(setup).spawn();
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
@@ -3728,6 +3905,9 @@ impl eframe::App for App {
                     self.hwnd = crate::window::hwnd(frame);
                     if let (Some(h), Some(p)) = (self.hwnd, self.settings.window) {
                         crate::window::restore(h, p);
+                    }
+                    if let (Some(h), true) = (self.hwnd, self.settings.first) {
+                        single::set_window(h);
                     }
                 }
                 // Keep track of where it is, so it can be saved when Shorui closes. Presentation
@@ -3758,9 +3938,19 @@ impl eframe::App for App {
         for f in ctx.input(|i| i.raw.dropped_files.clone()) {
             actions.push(Action::Open(f.path().to_path_buf()));
         }
+        // Files opened from Explorer while this window was already up.
+        while let Ok(p) = self.inbox.try_recv() {
+            actions.push(if p.as_os_str() == single::SETTINGS { Action::Settings } else { Action::Open(p) });
+        }
         self.shortcuts(&ctx, &mut actions);
 
-        if ctx.input(|i| i.viewport().close_requested()) && !self.quit_confirmed && self.docs.iter().any(|d| d.dirty) {
+        let unsaved = self.docs.iter().any(|d| d.dirty);
+        if self.quit_after_save && !unsaved {
+            self.quit_after_save = false;
+            self.quit_confirmed = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quit_confirmed && unsaved {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirm = Some(Confirm::Quit);
         }
@@ -3796,10 +3986,11 @@ impl eframe::App for App {
         self.update_popup(&ctx);
         self.toast(&ctx);
         self.apply(&ctx, actions);
-        if self.present.is_some() && self.docs.get(self.active).is_none_or(|d| d.loading || d.n() == 0) {
-            // The document being presented went away.
-            self.present = None;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        if let Some((id, ..)) = self.present {
+            // The document being presented went away, or another one came in front.
+            if self.docs.get(self.active).is_none_or(|d| d.id != id || d.loading || d.n() == 0) {
+                self.set_present(&ctx, false);
+            }
         }
 
         let title = match self.docs.get(self.active) {

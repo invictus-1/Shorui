@@ -3,19 +3,25 @@
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    fs::File,
+    io::{Read, Seek, SeekFrom},
     os::raw::c_int,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
+    time::SystemTime,
 };
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use egui::{ColorImage, TextureHandle, TextureOptions};
 use pdfium_render::prelude::*;
 
-use crate::ocr::{self, Kind, Recognised};
+use crate::{
+    ocr::{self, Kind, Recognised},
+    settings::write_safely,
+};
 
 /// Tile edge in device pixels.
 pub const TILE: u32 = 1024;
@@ -24,6 +30,13 @@ const PAGE_CACHE: usize = 24;
 /// Undo history: how many steps, and how much memory whole-document snapshots may hold.
 const UNDO_STEPS: usize = 40;
 const UNDO_BYTES: usize = 512 << 20;
+/// Files up to this size are read into memory, so nothing stays locked and a file that changes or
+/// goes away (a USB stick, a program saving over it) can't garble the open document.
+const IN_MEMORY: u64 = 64 << 20;
+/// How much memory such files may take together. Past it, they are read from disk as needed.
+const IN_MEMORY_ALL: usize = 1 << 30;
+/// Texts in a PDF that are only shown are cut here: some have megabytes of them.
+const SHOWN: usize = 2000;
 
 // Annotation subtypes, from the PDF specification as PDFium numbers them.
 const ANNOT_TEXT: c_int = 1;
@@ -93,6 +106,10 @@ pub enum Req {
     Print { id: DocId, job: crate::print::Job },
     /// The first page of a file that isn't open, small, for the start screen.
     Cover { path: PathBuf, width: u32 },
+    /// From a helper thread: a file to open has been read, or can't be.
+    Loaded { id: DocId, path: PathBuf, password: Option<String>, source: std::io::Result<Source> },
+    /// From a helper thread: the file a cover was asked for.
+    CoverFile { path: PathBuf, width: u32, file: Option<File> },
     /// Switches the OCR engine. Text read by the previous one is dropped.
     OcrEngine(Kind),
     /// From the OCR thread: a page has been read. `result` is None when no engine could run.
@@ -203,7 +220,7 @@ pub struct Found {
 pub enum Resp {
     Fatal(String),
     Opened { id: DocId, sizes: Vec<[f32; 2]>, outline: Vec<OutlineItem> },
-    OpenFailed { id: DocId, error: String, needs_password: bool },
+    OpenFailed { id: DocId, error: String, needs_password: bool, missing: bool },
     Tile { id: DocId, epoch: u64, page: u32, scale: f32, tx: u32, ty: u32, tex: TextureHandle, bytes: usize },
     Thumb { id: DocId, epoch: u64, page: u32, tex: TextureHandle },
     /// The document changed. `pages` set: only those pages need redrawing (annotations).
@@ -211,6 +228,7 @@ pub enum Resp {
     Edited {
         id: DocId,
         epoch: u64,
+        /// Empty when `pages` is set: nothing about them changed.
         sizes: Vec<[f32; 2]>,
         outline: Vec<OutlineItem>,
         pages: Option<Vec<u32>>,
@@ -281,6 +299,72 @@ impl Step {
     }
 }
 
+/// A file's contents, and what it looked like when it was opened.
+pub struct Source {
+    data: Data,
+    stamp: Stamp,
+}
+
+enum Data {
+    Bytes(Vec<u8>, Held),
+    File(File),
+}
+
+/// Memory taken by opened files, given back when dropped.
+struct Held(usize);
+static HELD: AtomicUsize = AtomicUsize::new(0);
+
+impl Held {
+    fn take(len: usize) -> Option<Self> {
+        let held = Held(len);
+        (HELD.fetch_add(len, Ordering::Relaxed) + len <= IN_MEMORY_ALL).then_some(held)
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        HELD.fetch_sub(self.0, Ordering::Relaxed);
+    }
+}
+
+type Stamp = (Option<SystemTime>, u64);
+
+fn stamp_of(m: &std::fs::Metadata) -> Stamp {
+    (m.modified().ok(), m.len())
+}
+
+fn read_source(path: &Path) -> std::io::Result<Source> {
+    let mut f = File::open(path)?;
+    let stamp = stamp_of(&f.metadata()?);
+    if stamp.1 <= IN_MEMORY {
+        if let Some(held) = Held::take(stamp.1 as usize) {
+            let mut bytes = Vec::with_capacity(stamp.1 as usize);
+            f.read_to_end(&mut bytes)?;
+            return Ok(Source { data: Data::Bytes(bytes, held), stamp });
+        }
+    }
+    Ok(Source { data: Data::File(f), stamp })
+}
+
+fn explain_io(e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => "The file isn't there any more.".into(),
+        std::io::ErrorKind::PermissionDenied => "Windows doesn't let Shorui use it.".into(),
+        _ => e.to_string(),
+    }
+}
+
+fn explain(e: &PdfiumError) -> String {
+    use PdfiumInternalError::*;
+    match e {
+        PdfiumError::IoError(io) => explain_io(io),
+        PdfiumError::PdfiumLibraryInternalError(FormatError | FileError) => "It isn't a PDF, or it is damaged.".into(),
+        PdfiumError::PdfiumLibraryInternalError(PasswordError) => "It is locked with a password.".into(),
+        PdfiumError::PdfiumLibraryInternalError(SecurityError) => "It uses a kind of protection Shorui can't open.".into(),
+        _ => "Something in the file is damaged.".into(),
+    }
+}
+
 /// What a step touched: every page, or just the annotations of some.
 enum Changed {
     All,
@@ -295,6 +379,11 @@ struct Doc {
     /// page order are recognised and dropped.
     layout: u64,
     password: Option<String>,
+    /// What the file on disk looked like when it was opened or last saved.
+    stamp: Stamp,
+    /// For a big file read from disk as needed: the file, and its stamp then.
+    file: Option<(File, Stamp)>,
+    _held: Option<Held>,
     undo: Vec<Step>,
     redo: Vec<Step>,
     /// Recognised text of scanned pages, kept so each page is read once.
@@ -320,6 +409,9 @@ fn render_for_ocr(page: &PdfPage<'static>) -> Option<(Vec<u8>, u32, u32, f32)> {
     page.render_into_bitmap_with_config(&mut bitmap, &config).ok()?;
     let raw = bitmap.as_raw_bytes();
     let stride = raw.len() / ph as usize;
+    if stride < pw as usize * 4 {
+        return None;
+    }
     let bgra: Vec<u8> = if stride == pw as usize * 4 {
         raw
     } else {
@@ -351,8 +443,19 @@ struct Worker {
     ocr_queue: VecDeque<(DocId, u32)>,
     /// Pages the UI asked for text of that are being read.
     text_waiters: HashSet<(DocId, u32)>,
-    /// A copy that waits for OCR of some of its pages.
-    copy_waiting: Option<(DocId, (u32, u32), (u32, u32))>,
+    /// A copy that waits for OCR of its next page.
+    copying: Option<CopyJob>,
+    /// Files being read by a helper thread. Closing one forgets it.
+    opening: HashSet<DocId>,
+}
+
+struct CopyJob {
+    id: DocId,
+    from: (u32, u32),
+    to: (u32, u32),
+    /// The page to take next, and the text so far.
+    next: u32,
+    out: String,
 }
 
 struct TileJob {
@@ -493,7 +596,7 @@ fn annots(page: &PdfPage<'static>) -> Vec<AnnotInfo> {
                     let mut buf = vec![0u16; len / 2 + 1];
                     b.FPDFAnnot_GetStringValue(a, "Contents", buf.as_mut_ptr(), (buf.len() * 2) as _);
                     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-                    String::from_utf16_lossy(&buf[..end])
+                    String::from_utf16_lossy(&buf[..end.min(SHOWN)])
                 });
                 out.push(AnnotInfo { index, rects, note });
             }
@@ -600,7 +703,7 @@ fn extract(page: &PdfPage<'static>) -> Option<PageText> {
             out.marks.push(v);
         }
     }
-    for link in page.links().iter() {
+    for link in page.links().iter().take(20_000) {
         let Ok(r) = link.rect() else { continue };
         let action = link.action();
         let uri = action.as_ref().and_then(|a| a.as_uri_action()).and_then(|u| u.uri().ok());
@@ -634,7 +737,8 @@ fn sizes_of(doc: &PdfDocument<'static>) -> Vec<[f32; 2]> {
     let pages = doc.pages();
     (0..pages.len())
         .map(|i| match pages.page_size(i) {
-            Ok(r) => [r.width().value.max(1.0), r.height().value.max(1.0)],
+            // Also makes a size that isn't a number into one.
+            Ok(r) => [r.width().value.max(1.0).min(200_000.0), r.height().value.max(1.0).min(200_000.0)],
             Err(_) => [612.0, 792.0],
         })
         .collect()
@@ -659,7 +763,7 @@ fn outline_of(doc: &PdfDocument<'static>) -> Vec<OutlineItem> {
                         .and_then(|d| d.page_index().ok())
                 })
                 .map(|p| p as u32);
-            out.push(OutlineItem { depth, title: b.title().unwrap_or_default(), page });
+            out.push(OutlineItem { depth, title: b.title().unwrap_or_default().chars().take(300).collect(), page });
             if depth < 8 {
                 walk(b.first_child(), depth + 1, out);
             }
@@ -708,7 +812,8 @@ fn run(
         ocr_busy: None,
         ocr_queue: VecDeque::new(),
         text_waiters: HashSet::new(),
-        copy_waiting: None,
+        copying: None,
+        opening: HashSet::new(),
     };
     std::thread::spawn(ocr::cache_trim);
 
@@ -716,12 +821,13 @@ fn run(
     let mut thumbs: VecDeque<ThumbJob> = VecDeque::new();
     let mut texts: VecDeque<(DocId, u32)> = VecDeque::new();
     let mut search: Option<SearchJob> = None;
+    let mut covers: VecDeque<(PathBuf, u32, Option<File>)> = VecDeque::new();
 
     loop {
         // Keep the OCR thread busy whenever a page is waiting to be read.
         w.pump_ocr();
         let idle = search.as_ref().is_none_or(|s| s.waiting);
-        let first = if tiles.is_empty() && thumbs.is_empty() && texts.is_empty() && idle {
+        let first = if tiles.is_empty() && thumbs.is_empty() && texts.is_empty() && covers.is_empty() && idle {
             match rx.recv() {
                 Ok(m) => Some(m),
                 Err(_) => return,
@@ -736,6 +842,7 @@ fn run(
                 }
                 Req::Thumb { id, page, width, stamp } => thumbs.push_back(ThumbJob { id, page, width, stamp }),
                 Req::Text { id, page } => texts.push_back((id, page)),
+                Req::CoverFile { path, width, file } => covers.push_back((path, width, file)),
                 Req::Search { id, query, stamp, case, whole } => {
                     let query = normalise(query.trim().chars(), case).into_iter().map(|c| c.0).collect();
                     search = Some(SearchJob { id, query, stamp, next: 0, case, whole, waiting: false });
@@ -798,6 +905,8 @@ fn run(
                     None => job.next += 1,
                 }
             }
+        } else if let Some((path, width, file)) = covers.pop_front() {
+            w.cover(path, width, file);
         }
     }
 }
@@ -892,6 +1001,11 @@ impl Worker {
         if self.ocr_busy == Some((id, page)) {
             self.ocr_busy = None;
         }
+        self.keep_read(id, page, layout, kind, result);
+        self.copy_on();
+    }
+
+    fn keep_read(&mut self, id: DocId, page: u32, layout: u64, kind: Kind, result: Option<Recognised>) {
         let Some(d) = self.docs.get_mut(&id) else { return };
         if kind != self.ocr_kind || layout != d.layout {
             // Read by an engine no longer in use, or before the pages moved: read it again if
@@ -903,7 +1017,8 @@ impl Worker {
         }
         // No engine could run: the page counts as read, with no text.
         let r = Arc::new(result.unwrap_or_default());
-        if d.pristine && !r.0.is_empty() {
+        // Text from a file with a password isn't left readable on the disk.
+        if d.pristine && d.password.is_none() && !r.0.is_empty() {
             if d.key.is_none() {
                 d.key = ocr::file_key(&d.path);
             }
@@ -918,9 +1033,6 @@ impl Worker {
                 let epoch = self.docs.get(&id).map(|d| d.epoch).unwrap_or(0);
                 self.send(Resp::Text { id, epoch, page, text });
             }
-        }
-        if let Some((id, from, to)) = self.copy_waiting.take() {
-            self.copy(id, from, to);
         }
     }
 
@@ -941,17 +1053,22 @@ impl Worker {
 
     /// Copies the text between two positions, once OCR has read every page in between.
     fn copy(&mut self, id: DocId, from: (u32, u32), to: (u32, u32)) {
-        let mut reading = false;
-        for page in from.0..=to.0 {
-            reading |= matches!(self.page_text(id, page, false), Some(Text::Reading));
-        }
-        if reading {
-            self.copy_waiting = Some((id, from, to));
-            return;
-        }
-        let mut out = String::new();
-        for page in from.0..=to.0 {
-            let Some(text) = self.text(id, page) else { continue };
+        self.copying = Some(CopyJob { id, from, to, next: from.0, out: String::new() });
+        self.copy_on();
+    }
+
+    /// Carries on with a copy, up to the next page that still has to be read.
+    fn copy_on(&mut self) {
+        let Some(CopyJob { id, from, to, next, mut out }) = self.copying.take() else { return };
+        for page in next..=to.0 {
+            let text = match self.page_text(id, page, false) {
+                Some(Text::Ready(text)) => text,
+                Some(Text::Reading) => {
+                    self.copying = Some(CopyJob { id, from, to, next: page, out });
+                    return;
+                }
+                None => continue,
+            };
             let start = if page == from.0 { from.1 as usize } else { 0 };
             let end = if page == to.0 { (to.1 as usize + 1).min(text.chars.len()) } else { text.chars.len() };
             if start < end {
@@ -965,9 +1082,9 @@ impl Worker {
     }
 
     /// Renders the first page of a file that isn't open, for the start screen.
-    fn cover(&mut self, path: PathBuf, width: u32) {
+    fn cover(&mut self, path: PathBuf, width: u32, file: Option<File>) {
         let mut pages = 0;
-        let tex = self.pdfium.load_pdf_from_file(&path, None).ok().and_then(|doc| {
+        let tex = file.and_then(|f| self.pdfium.load_pdf_from_reader(f, None).ok()).and_then(|doc| {
             pages = doc.pages().len() as u32;
             let page = doc.pages().get(0).ok()?;
             let scale = width as f32 / page.width().value.max(1.0);
@@ -1001,7 +1118,37 @@ impl Worker {
     fn control(&mut self, req: Req) {
         match req {
             Req::Open { id, path, password } => {
-                match self.pdfium.load_pdf_from_file(&path, password.as_deref()) {
+                // A network drive that is gone can take half a minute to say so.
+                self.opening.insert(id);
+                let tx = self.self_tx.clone();
+                std::thread::spawn(move || {
+                    let source = read_source(&path);
+                    let _ = tx.send(Req::Loaded { id, path, password, source });
+                });
+            }
+            Req::Loaded { id, path, password, source } => {
+                if !self.opening.remove(&id) {
+                    return; // closed meanwhile
+                }
+                let source = match source {
+                    Ok(s) => s,
+                    Err(e) => {
+                        let missing = e.kind() == std::io::ErrorKind::NotFound;
+                        self.send(Resp::OpenFailed { id, error: explain_io(&e), needs_password: false, missing });
+                        return;
+                    }
+                };
+                let stamp = source.stamp;
+                let (result, file, held) = match source.data {
+                    Data::Bytes(bytes, held) => {
+                        (self.pdfium.load_pdf_from_byte_vec(bytes, password.as_deref()), None, Some(held))
+                    }
+                    Data::File(f) => {
+                        let copy = f.try_clone().ok().map(|c| (c, stamp));
+                        (self.pdfium.load_pdf_from_reader(f, password.as_deref()), copy, None)
+                    }
+                };
+                match result {
                     Ok(doc) => {
                         let (sizes, outline) = (sizes_of(&doc), outline_of(&doc));
                         let d = Doc {
@@ -1010,6 +1157,9 @@ impl Worker {
                             epoch: 0,
                             layout: 0,
                             password,
+                            stamp,
+                            file,
+                            _held: held,
                             undo: Vec::new(),
                             redo: Vec::new(),
                             ocr: HashMap::new(),
@@ -1025,39 +1175,20 @@ impl Worker {
                             e,
                             PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError)
                         );
-                        let error = match &e {
-                            PdfiumError::IoError(io) => io.to_string(),
-                            PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::FormatError) => {
-                                "It isn't a PDF, or it is damaged.".to_string()
-                            }
-                            other => format!("{other:?}"),
-                        };
-                        self.send(Resp::OpenFailed { id, error, needs_password });
+                        self.send(Resp::OpenFailed { id, error: explain(&e), needs_password, missing: false });
                     }
                 }
             }
             Req::Close { id } => {
                 self.drop_pages(id);
                 self.docs.remove(&id);
+                self.opening.remove(&id);
+                self.copying.take_if(|c| c.id == id);
                 self.ocr_queue.retain(|k| k.0 != id);
                 self.text_waiters.retain(|k| k.0 != id);
             }
             Req::Save { id, path } => {
-                let Some(d) = self.docs.get(&id) else { return };
-                // Serialise fully first, then swap the file in one step, so a failed save never
-                // leaves a half-written PDF and the open document keeps reading its old handle.
-                let result = d.doc.save_to_bytes().map_err(|e| format!("{e:?}")).and_then(|bytes| {
-                    let mut tmp = path.clone().into_os_string();
-                    tmp.push(".shorui-tmp");
-                    let tmp = PathBuf::from(tmp);
-                    std::fs::write(&tmp, bytes)
-                        .and_then(|_| std::fs::rename(&tmp, &path))
-                        .map_err(|e| {
-                            let _ = std::fs::remove_file(&tmp);
-                            e.to_string()
-                        })
-                });
-                match result {
+                match self.save(id, &path) {
                     Ok(()) => self.send(Resp::Saved { id, path }),
                     Err(error) => self.send(Resp::SaveFailed { id, error }),
                 }
@@ -1074,7 +1205,7 @@ impl Worker {
                     let mut new = self.pdfium.create_new_pdf()?;
                     let list = pages.iter().map(|p| (p + 1).to_string()).collect::<Vec<_>>().join(",");
                     new.pages_mut().copy_pages_from_document(&d.doc, &list, 0)?;
-                    new.save_to_file(&path)
+                    write_safely(&path, &new.save_to_bytes()?).map_err(PdfiumError::IoError)
                 })();
                 let count = pages.len();
                 self.send(match result {
@@ -1082,21 +1213,25 @@ impl Worker {
                         text: if count == 1 { "Extracted 1 page.".into() } else { format!("Extracted {count} pages.") },
                         error: false,
                     },
-                    Err(e) => Resp::Notice { text: format!("Can't extract. {e:?}"), error: true },
+                    Err(e) => Resp::Notice { text: format!("Can't extract. {}", explain(&e)), error: true },
                 });
             }
             Req::Print { id, job } => {
                 let pages = self.docs.get(&id).map(|d| d.doc.pages().len() as u32).unwrap_or(0);
                 let result = crate::print::run(job, pages, |index, dc, w, h| {
                     let Some(page) = self.page(id, index) else { return false };
-                    // Fit the page inside the printable area, centred.
-                    let (pw, ph) = (page.width().value.max(1.0), page.height().value.max(1.0));
+                    // Fit the page inside the printable area, centred, turned if it lies the other way.
+                    let (mut pw, mut ph) = (page.width().value.max(1.0), page.height().value.max(1.0));
+                    let turn = (pw > ph) != (w > h) && pw != ph;
+                    if turn {
+                        (pw, ph) = (ph, pw);
+                    }
                     let scale = (w as f32 / pw).min(h as f32 / ph);
                     let (sx, sy) = ((pw * scale) as c_int, (ph * scale) as c_int);
                     let b = page.bindings();
                     // 0x01 draws annotations, 0x800 tells PDFium the target is a printer.
                     unsafe {
-                        b.FPDF_RenderPage(dc, b.get_handle_from_page(page), (w - sx) / 2, (h - sy) / 2, sx, sy, 0, 0x801)
+                        b.FPDF_RenderPage(dc, b.get_handle_from_page(page), (w - sx) / 2, (h - sy) / 2, sx, sy, turn as c_int, 0x801)
                     };
                     true
                 });
@@ -1106,7 +1241,13 @@ impl Worker {
                     Err(e) => Resp::Notice { text: format!("Can't print. {e}"), error: true },
                 });
             }
-            Req::Cover { path, width } => self.cover(path, width),
+            Req::Cover { path, width } => {
+                let tx = self.self_tx.clone();
+                std::thread::spawn(move || {
+                    let file = File::open(&path).ok();
+                    let _ = tx.send(Req::CoverFile { path, width, file });
+                });
+            }
             Req::OcrEngine(kind) => {
                 if kind != self.ocr_kind {
                     self.ocr_kind = kind;
@@ -1119,10 +1260,73 @@ impl Worker {
                     self.texts.clear();
                     self.ocr_queue.clear();
                     self.text_waiters.clear();
-                    self.copy_waiting = None;
+                    self.copying = None;
                 }
             }
-            Req::Tile { .. } | Req::Thumb { .. } | Req::Text { .. } | Req::Search { .. } | Req::Ocr { .. } => {}
+            // Taken by the loop.
+            Req::Tile { .. } | Req::Thumb { .. } | Req::Text { .. } | Req::Search { .. } | Req::Ocr { .. } | Req::CoverFile { .. } => {}
+        }
+    }
+
+    /// Writes the document to a file. The whole PDF is made first and then swapped in, so a
+    /// failed save never leaves half of one.
+    fn save(&mut self, id: DocId, path: &Path) -> Result<(), String> {
+        let d = self.docs.get(&id).ok_or("It isn't open any more.")?;
+        let own = path == d.path;
+        if own && std::fs::metadata(path).is_ok_and(|m| stamp_of(&m) != d.stamp) {
+            return Err("Another program changed this file after you opened it. Save as keeps both.".into());
+        }
+        if let Some((mut f, stamp)) = d.file.as_ref().and_then(|(f, s)| Some((f.try_clone().ok()?, *s))) {
+            // Most of a big file is still only on the disk: it has to be there, and be the same.
+            let same = f.metadata().is_ok_and(|m| stamp_of(&m) == stamp)
+                && f.seek(SeekFrom::End(-1)).is_ok()
+                && f.read_exact(&mut [0]).is_ok();
+            if !same {
+                return Err("The file you opened has changed or can't be reached, so a copy would have holes.".into());
+            }
+        }
+        let bytes = d.doc.save_to_bytes().map_err(|e| explain(&e))?;
+        let mut result = write_safely(path, &bytes);
+        if result.is_err() && own && d.file.is_some() {
+            // Some drives can't replace a file that is open. Work from memory and let go of it.
+            self.drop_pages(id);
+            let doc = self.load(bytes.clone(), id).map_err(|e| explain(&e))?;
+            if let Some(d) = self.docs.get_mut(&id) {
+                d.doc = doc;
+                d.file = None;
+            }
+            result = write_safely(path, &bytes);
+        }
+        result.map_err(|e| explain_io(&e))?;
+        if let Some(d) = self.docs.get_mut(&id) {
+            d.path = path.to_path_buf();
+            d.stamp = std::fs::metadata(path).map(|m| stamp_of(&m)).unwrap_or_default();
+        }
+        Ok(())
+    }
+
+    /// Opens a document's own saved bytes.
+    fn load(&self, bytes: Vec<u8>, id: DocId) -> Result<PdfDocument<'static>, PdfiumError> {
+        match self.docs.get(&id).and_then(|d| d.password.as_deref()) {
+            // A saved copy may no longer be encrypted.
+            Some(p) => self.pdfium.load_pdf_from_byte_vec(bytes.clone(), Some(p)).or_else(|_| self.pdfium.load_pdf_from_byte_vec(bytes, None)),
+            None => self.pdfium.load_pdf_from_byte_vec(bytes, None),
+        }
+    }
+
+    /// After an edit with a snapshot: its undo step or, if it failed halfway, the document as it was.
+    fn or_back(&mut self, id: DocId, before: Vec<u8>, result: Result<Changed, PdfiumError>) -> Outcome {
+        match result {
+            Ok(changed) => Ok((Step::Restore(before), changed)),
+            Err(e) => {
+                if let Ok(doc) = self.load(before, id) {
+                    if let Some(d) = self.docs.get_mut(&id) {
+                        d.doc = doc;
+                        d.file = None;
+                    }
+                }
+                Err(e)
+            }
         }
     }
 
@@ -1204,27 +1408,40 @@ impl Worker {
             Edit::Delete { mut pages } => {
                 pages.sort_unstable_by(|a, b| b.cmp(a));
                 pages.dedup();
-                let snapshot = self.snapshot(id);
+                if pages.len() as u32 >= pages_len {
+                    return;
+                }
                 self.drop_pages(id);
-                let result = snapshot.and_then(|bytes| {
-                    let d = self.docs.get(&id).ok_or(PdfiumError::PageIndexOutOfBounds)?;
-                    for &i in &pages {
-                        d.doc.pages().get(i as PdfPageIndex)?.delete()?;
-                    }
-                    Ok((Step::Restore(bytes), Changed::All))
+                let result = self.snapshot(id).and_then(|bytes| {
+                    let result = (|| {
+                        let d = self.docs.get(&id).ok_or(PdfiumError::PageIndexOutOfBounds)?;
+                        for &i in &pages {
+                            d.doc.pages().get(i as PdfPageIndex)?.delete()?;
+                        }
+                        Ok(Changed::All)
+                    })();
+                    self.or_back(id, bytes, result)
                 });
                 ("", result)
             }
             Edit::Insert { path, at } => {
-                let snapshot = self.snapshot(id);
+                let src = match self.pdfium.load_pdf_from_file(&path, None) {
+                    Ok(src) => src,
+                    Err(e) => {
+                        // Nothing has changed yet.
+                        self.send(Resp::Notice { text: format!("Can't insert that file. {}", explain(&e)), error: true });
+                        return;
+                    }
+                };
                 self.drop_pages(id);
-                let pdfium = self.pdfium;
-                let result = snapshot.and_then(|bytes| {
-                    let src = pdfium.load_pdf_from_file(&path, None)?;
+                let result = self.snapshot(id).and_then(|bytes| {
                     let count = src.pages().len();
-                    let d = self.docs.get_mut(&id).ok_or(PdfiumError::PageIndexOutOfBounds)?;
-                    d.doc.pages_mut().copy_pages_from_document(&src, &format!("1-{count}"), at.min(pages_len) as PdfPageIndex)?;
-                    Ok((Step::Restore(bytes), Changed::All))
+                    let result = self.docs.get_mut(&id).ok_or(PdfiumError::PageIndexOutOfBounds).and_then(|d| {
+                        let at = at.min(pages_len) as PdfPageIndex;
+                        d.doc.pages_mut().copy_pages_from_document(&src, &format!("1-{count}"), at)?;
+                        Ok(Changed::All)
+                    });
+                    self.or_back(id, bytes, result)
                 });
                 ("Inserted.", result)
             }
@@ -1262,7 +1479,7 @@ impl Worker {
                 self.changed(id, changed, note);
             }
             Err(e) => {
-                self.send(Resp::EditFailed { error: format!("{e:?}") });
+                self.send(Resp::EditFailed { error: explain(&e) });
                 // Some pages may already have changed, so lay everything out again.
                 self.changed(id, Changed::All, "");
             }
@@ -1281,7 +1498,7 @@ impl Worker {
                 self.changed(id, changed, if undo { "Undone." } else { "Redone." });
             }
             Err(e) => {
-                self.send(Resp::EditFailed { error: format!("{e:?}") });
+                self.send(Resp::EditFailed { error: explain(&e) });
                 self.changed(id, Changed::All, "");
             }
         }
@@ -1350,14 +1567,10 @@ impl Worker {
             }
             Step::Restore(bytes) => {
                 let current = self.snapshot(id)?;
-                let password = self.docs.get(&id).ok_or(missing)?.password.clone();
-                let doc = match self.pdfium.load_pdf_from_byte_vec(bytes.clone(), password.as_deref()) {
-                    Ok(doc) => doc,
-                    // A saved copy may no longer be encrypted.
-                    Err(_) => self.pdfium.load_pdf_from_byte_vec(bytes, None)?,
-                };
+                let doc = self.load(bytes, id)?;
                 if let Some(d) = self.docs.get_mut(&id) {
                     d.doc = doc;
+                    d.file = None;
                     d.ocr.clear();
                     d.layout += 1;
                     d.pristine = false;
@@ -1377,12 +1590,14 @@ impl Worker {
             d.ocr.clear();
             d.layout += 1;
             d.pristine = false;
+            self.copying.take_if(|c| c.id == id);
         }
+        let all = matches!(changed, Changed::All);
         let resp = Resp::Edited {
             id,
             epoch: d.epoch,
-            sizes: sizes_of(&d.doc),
-            outline: outline_of(&d.doc),
+            sizes: if all { sizes_of(&d.doc) } else { Vec::new() },
+            outline: if all { outline_of(&d.doc) } else { Vec::new() },
             pages: match changed {
                 Changed::All => None,
                 Changed::Pages(p) => Some(p),
@@ -1455,6 +1670,9 @@ fn render(page: &PdfPage<'static>, pw: i32, ph: i32, x0: i32, y0: i32, w: i32, h
     let mut raw = bitmap.as_raw_bytes();
     let (w, h) = (w as usize, h as usize);
     let stride = raw.len() / h;
+    if stride < w * 4 {
+        return None;
+    }
     if stride != w * 4 {
         let mut packed = Vec::with_capacity(w * h * 4);
         for row in raw.chunks_exact(stride) {

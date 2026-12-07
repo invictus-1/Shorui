@@ -22,7 +22,7 @@ A fast PDF reader and editor for Windows. Rust, PDFium (the PDF engine in Chrome
 
 ## Download
 
-Get `Shorui Setup.exe` from the [latest release](https://github.com/invictus-1/Shorui/releases/latest). It installs for the current user without administrator rights and takes under a second. Windows 10 or 11, 64-bit.
+Get `Shorui-Setup-<version>.exe` from the [latest release](https://github.com/invictus-1/Shorui/releases/latest). It installs for the current user without administrator rights and takes under a second. Windows 10 or 11, 64-bit.
 
 The installer is not code-signed, so Windows SmartScreen may warn the first time: choose "More info", then "Run anyway".
 
@@ -59,6 +59,7 @@ The built app is `target\release\shorui.exe`. It needs `pdfium.dll` beside it; t
 - Presentation mode (F5): full screen, one page at a time; arrows, Space, a click or the wheel move on, Esc leaves.
 - Scanned PDFs: pages with no text are read with OCR, so find, select, copy and annotations work on them too. An optional neural engine reads poor scans much better (see below).
 - Password-protected PDFs. Drop files on the window to open them.
+- PDFs opened from Explorer become tabs in the window that is already open. Starting Shorui without a file opens another window, for reading side by side.
 
 **Annotate**
 - Highlight (H), underline (U) and strike out (S) the selected text. Highlights come in four colours.
@@ -71,9 +72,9 @@ The built app is `target\release\shorui.exe`. It needs `pdfium.dll` beside it; t
 - Drag thumbnails to reorder pages. Ctrl+click or Shift+click selects several.
 - Right-click a thumbnail to rotate, delete, extract pages to a new PDF, or insert another PDF before or after.
 - Undo and redo for every page edit and annotation.
-- Save, save as, and print.
+- Save, save as, and print. Saving writes a complete copy first and then swaps it in, so a crash or power cut never leaves half a PDF. If another program changed the file meanwhile, Shorui tells you instead of overwriting it.
 
-**Settings** (the gear button, or Ctrl+,): zoom on open, session restore, thumbnails, the OCR engine, highlight colour, updates and an about page.
+**Settings** (the gear button, or Ctrl+,): zoom on open, session restore, thumbnails, the OCR engine, highlight colour, updates and an about page. `shorui.exe --settings` opens it directly.
 
 ## Shortcuts
 
@@ -106,7 +107,7 @@ The built app is `target\release\shorui.exe`. It needs `pdfium.dll` beside it; t
 
 Shorui has no account and no telemetry. It makes two kinds of network request, both to GitHub and both sending nothing but a `Shorui/<version>` user agent:
 
-- The update check: one call to GitHub's public API for this repository's latest release. It runs when you press "Check for updates" and, unless you turn it off in Settings, at most twice a day when the app starts. If a newer version exists, a pop-up offers **Update now**, which downloads its installer and runs it, or **Later**, which puts it off until the next day. A version found is remembered, so the offer comes back on later starts until it is installed; until then a dot on the Settings button shows it is waiting.
+- The update check: one call to GitHub's public API for this repository's latest release. It runs when you press "Check for updates" and, unless you turn it off in Settings, at most twice a day when the app starts. If a newer version exists, a pop-up offers **Update now**, which downloads its installer, checks its SHA-256 and its signature, and runs it once your changes are saved, or **Later**, which puts it off until the next day. A version found is remembered, so the offer comes back on later starts until it is installed; until then a dot on the Settings button shows it is waiting.
 - The neural OCR engine, only if you choose it in Settings: a one-time download of its files from this repository's releases.
 
 Your documents and the text read from them never leave your PC.
@@ -115,7 +116,7 @@ Windows does not let an app make itself the default for a file type. "Make Shoru
 
 ## Scanned PDFs
 
-A page with no text of its own is rendered at about 180 dpi and read by an OCR engine, on a thread of its own so rendering and scrolling never wait for it. The result goes into the same text layer as real text, so find, select, copy and annotations work unchanged. Pages you are looking at are read first; a search reads the rest one by one and says which page it has reached. What has been read is kept on disk (in `%LOCALAPPDATA%\Shorui\ocr-cache`, up to 256 MB), so a scan is read once, not every time you open it. OCR can be switched off in Settings.
+A page with no text of its own is rendered at about 180 dpi and read by an OCR engine, on a thread of its own so rendering and scrolling never wait for it. The result goes into the same text layer as real text, so find, select, copy and annotations work unchanged. Pages you are looking at are read first; a search reads the rest one by one and says which page it has reached. What has been read is kept on disk (in `%LOCALAPPDATA%\Shorui\ocr-cache`, up to 256 MB), so a scan is read once, not every time you open it. Text from files with a password is never kept there. OCR can be switched off in Settings.
 
 There are two engines, chosen under Settings, Scanned pages:
 
@@ -141,14 +142,14 @@ The models are Apache-2.0, converted to ONNX without other changes; ONNX Runtime
 `installer/` builds `Shorui Setup.exe`, one file that installs, updates and removes Shorui. It needs no administrator rights.
 
 ```powershell
-cargo build --release -p shorui; cargo build --release -p shorui-setup
+tools\build-installer.ps1
 ```
 
-The result is `target\release\shorui-setup.exe`. Build the app first: the installer packs `target\release\shorui.exe` and `pdfium.dll` into itself.
+The result is `dist\Shorui-Setup-<version>.exe`, with `shorui.exe`, `pdfium.dll` and Microsoft's C++ runtime (for the neural OCR) packed inside.
 
 - Installs to `%LOCALAPPDATA%\Programs\Shorui` with a Start menu shortcut, an entry in Windows' installed apps list, and Shorui in "Open with" for PDFs. It does not change your default PDF app.
-- Running it again updates in place and offers Uninstall. Uninstall is also in Windows' installed apps list.
-- Uninstall removes only what the installer created: its three files, its shortcuts and its own registry keys.
+- Running it again updates in place, all or nothing, and offers Uninstall. Uninstall is also in Windows' installed apps list.
+- Uninstall removes only what the installer created: its own files, its shortcuts, its own registry keys, the neural OCR engine and the text kept from scans. Your settings stay.
 - `--silent` installs with no window. `--uninstall --silent` removes with no window. `--dir <folder>` installs elsewhere, and `--no-register` skips shortcuts and the registry.
 
 ## How it stays fast
@@ -163,7 +164,7 @@ The result is `target\release\shorui-setup.exe`. Build the app first: the instal
 - Undo keeps cheap inverse steps where it can (rotate, move, add annotation) and falls back to a snapshot of the document only for edits with no inverse (delete, insert, remove annotation).
 - Printing draws each page straight onto the printer's device context, so output is vector, not a scaled bitmap.
 
-`src/app.rs` is the UI and view state. `src/settings.rs` holds preferences and the update check, `src/print.rs` the printing, `src/ocr.rs` the OCR thread, the Windows engine and the cache, `src/neural.rs` the neural engine and its download. `src/theme.rs` holds the design tokens from the Shorui design system.
+`src/app.rs` is the UI and view state. `src/settings.rs` holds preferences, `src/updates.rs` the update check, `src/single.rs` the hand-over of files to the open window, `src/print.rs` the printing, `src/ocr.rs` the OCR thread, the Windows engine and the cache, `src/neural.rs` the neural engine and its download. `src/theme.rs` holds the design tokens from the Shorui design system.
 
 ## Measuring
 
@@ -178,8 +179,10 @@ Set `SHORUI_SELFTEST` to an output folder and pass a PDF. The app runs a scripte
 
 ## PDFium
 
-`vendor\pdfium\pdfium.dll` is build 8125 from <https://github.com/bblanchon/pdfium-binaries>. Its licence is in `vendor\pdfium\LICENSE`.
+`vendor\pdfium\pdfium.dll` is build 8193 from <https://github.com/bblanchon/pdfium-binaries>. Its licence is in `vendor\pdfium\LICENSE`.
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE).
+Shorui is free software under the [GPLv3](LICENSE) with [additional terms](ADDITIONAL-TERMS.md). Use it, change it and share it. If you share it, include the source code, keep the credits, and don't pass it off as your own. What it includes from others is in [THIRD_PARTY.md](THIRD_PARTY.md).
+
+**Shorui is free, and this page is its only home.** If you paid someone for it, the money didn't go to the people who made it.

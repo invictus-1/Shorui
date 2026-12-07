@@ -1,22 +1,17 @@
-//! Saved preferences, and the update check against GitHub releases.
-//!
-//! Settings live in `%APPDATA%\Shorui\settings.txt` as `key=value` lines. The update check is
-//! the only time Shorui touches the network: one request to the public GitHub API, made with
-//! the `curl.exe` that ships with Windows, sending nothing but a generic user agent.
+//! Saved preferences, in `%APPDATA%\Shorui\settings.txt` as `key=value` lines.
 
 use crate::ocr::Kind;
 use std::{
+    io::Write,
     os::windows::process::CommandExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
-    sync::mpsc::Sender,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const REPO: &str = "invictus-1/Shorui";
 pub const REPO_URL: &str = "https://github.com/invictus-1/Shorui";
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Highlight colours offered in Settings: name and RGB.
 pub const HIGHLIGHTS: [(&str, [u8; 3]); 4] =
@@ -54,9 +49,8 @@ pub struct Settings {
     pub highlight: usize,
     /// Unix time of the last automatic update check.
     pub last_check: u64,
-    /// A newer release the last check found, kept so it is still offered after a restart:
-    /// version and installer address.
-    pub update_found: Option<(String, String)>,
+    /// A newer release the last check found, kept so it is still offered after a restart.
+    pub update_found: Option<String>,
     /// "Later" on the update pop-up: the version put off, and until when (Unix time).
     pub update_later: Option<(String, u64)>,
     pub restore_session: bool,
@@ -73,6 +67,10 @@ pub struct Settings {
     pub recent: Vec<Recent>,
     /// The tabs open when Shorui last closed: file, page and zoom.
     pub session: Vec<(PathBuf, u32, f32)>,
+    /// This is the first window, whose tabs are the ones remembered. Not saved.
+    pub first: bool,
+    /// When this window last had the whole recent list. Not saved.
+    loaded: u64,
 }
 
 impl Default for Settings {
@@ -90,6 +88,8 @@ impl Default for Settings {
             window: None,
             recent: Vec::new(),
             session: Vec::new(),
+            first: false,
+            loaded: now(),
         }
     }
 }
@@ -109,7 +109,16 @@ pub fn now() -> u64 {
 impl Settings {
     pub fn load() -> Self {
         let mut s = Self::default();
-        let Some(text) = path().and_then(|p| std::fs::read_to_string(p).ok()) else { return s };
+        if let Some(bytes) = path().and_then(|p| std::fs::read(p).ok()) {
+            s.read(&String::from_utf8_lossy(&bytes));
+        }
+        s
+    }
+
+    fn read(&mut self, text: &str) {
+        let s = self;
+        // A zoom that isn't a sensible number counts as not known.
+        let zoom = |v: &str| v.parse().ok().filter(|z: &f32| z.is_finite() && *z > 0.0).unwrap_or(0.0f32);
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else { continue };
             match (key.trim(), value.trim()) {
@@ -121,10 +130,9 @@ impl Settings {
                 ("highlight", v) => s.highlight = v.parse().unwrap_or(0).min(HIGHLIGHTS.len() - 1),
                 ("last_check", v) => s.last_check = v.parse().unwrap_or(0),
                 ("update_found", v) => {
-                    // version|url. '|' can't appear in either.
-                    if let Some((ver, url)) = v.split_once('|') {
-                        s.update_found = Some((ver.to_string(), url.to_string()));
-                    }
+                    // Before 0.6 an address followed the version.
+                    let ver = v.split('|').next().unwrap_or("");
+                    s.update_found = crate::updates::number(ver).map(|_| ver.to_string());
                 }
                 ("update_later", v) => {
                     if let Some((ver, until)) = v.split_once('|') {
@@ -146,7 +154,7 @@ impl Settings {
                         s.recent.push(Recent {
                             path,
                             page: field(1).parse().unwrap_or(0),
-                            zoom: field(2).parse().unwrap_or(0.0),
+                            zoom: zoom(field(2)),
                             pages: field(3).parse().unwrap_or(0),
                             opened: field(4).parse().unwrap_or(0),
                             pinned: field(5) == "1",
@@ -156,7 +164,7 @@ impl Settings {
                 ("session", v) => {
                     // file|page|zoom. '|' can't appear in a Windows path.
                     let mut parts = v.rsplitn(3, '|');
-                    let zoom = parts.next().and_then(|z| z.parse().ok()).unwrap_or(1.0);
+                    let zoom = zoom(parts.next().unwrap_or(""));
                     let page = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
                     if let Some(path) = parts.next().filter(|p| !p.is_empty()) {
                         s.session.push((PathBuf::from(path), page, zoom));
@@ -165,11 +173,33 @@ impl Settings {
                 _ => {}
             }
         }
-        s
     }
 
-    pub fn save(&self) {
+    /// Takes in what another Shorui window saved meanwhile: files it opened, and the remembered
+    /// tabs unless they are this window's to remember.
+    fn take_in(&mut self, other: Settings) {
+        for r in other.recent {
+            if r.opened > self.loaded && !self.recent.iter().any(|o| o.path == r.path) {
+                let at = self.recent.iter().position(|o| o.opened < r.opened).unwrap_or(self.recent.len());
+                self.recent.insert(at, r);
+            }
+        }
+        if !self.first {
+            self.session = other.session;
+        }
+    }
+
+    /// Takes files off the recent list, for good.
+    pub fn forget(&mut self, gone: impl Fn(&Recent) -> bool) {
+        self.recent.retain(|r| !gone(r));
+        self.loaded = now();
+    }
+
+    pub fn save(&mut self) {
         let Some(p) = path() else { return };
+        if p.exists() {
+            self.take_in(Self::load());
+        }
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -185,8 +215,8 @@ impl Settings {
         let mut text = text;
         text += &format!("restore_session={}\ntwo_page={}\nocr={}\n", self.restore_session, self.two_page, self.ocr);
         text += &format!("ocr_engine={}\nnight={}\n", self.ocr_engine.key(), self.night);
-        if let Some((ver, url)) = &self.update_found {
-            text += &format!("update_found={ver}|{url}\n");
+        if let Some(ver) = &self.update_found {
+            text += &format!("update_found={ver}\n");
         }
         if let Some((ver, until)) = &self.update_later {
             text += &format!("update_later={ver}|{until}\n");
@@ -208,7 +238,7 @@ impl Settings {
         for (path, page, zoom) in &self.session {
             text += &format!("session={}|{page}|{zoom}\n", path.display());
         }
-        let _ = std::fs::write(p, text);
+        let _ = write_safely(&p, text.as_bytes());
     }
 
     /// Puts a file at the top of the recent list, keeping where the reader was in it.
@@ -246,115 +276,104 @@ impl Settings {
 /// Opens Windows Settings on Shorui's default-apps page. Windows does not allow an app to make
 /// itself the default; the user confirms there.
 pub fn open_default_apps() {
-    let _ = Command::new("explorer.exe").arg("ms-settings:defaultapps?registeredAppUser=Shorui").spawn();
+    open_url("ms-settings:defaultapps?registeredAppUser=Shorui");
 }
 
 /// Opens File Explorer with the file selected.
-pub fn show_in_folder(path: &std::path::Path) {
-    let _ = Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
-}
-
-pub fn open_url(url: &str) {
-    let _ = Command::new("explorer.exe").arg(url).spawn();
-}
-
-// ------------------------------------------------------------------ updates
-
-#[derive(Clone, PartialEq)]
-pub enum Update {
-    Idle,
-    Checking,
-    UpToDate,
-    Available { version: String, url: String },
-    Downloading { version: String },
-    /// The installer has been started; the app should close so it can replace the files.
-    Installing,
-    Failed(String),
-}
-
-fn curl() -> Command {
+pub fn show_in_folder(path: &Path) {
     let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| "C:\\Windows".into());
-    let mut c = Command::new(root.join("System32").join("curl.exe"));
-    c.creation_flags(CREATE_NO_WINDOW);
-    c
+    let _ = Command::new(root.join("explorer.exe")).raw_arg(format!("/select,\"{}\"", path.display())).spawn();
 }
 
-/// The string value of `"key": "value"` at or after `from`.
-fn json_str(text: &str, key: &str, from: usize) -> Option<(String, usize)> {
-    let at = text[from..].find(&format!("\"{key}\""))? + from;
-    let colon = text[at..].find(':')? + at;
-    let open = text[colon..].find('"')? + colon + 1;
-    let close = text[open..].find('"')? + open;
-    Some((text[open..close].to_string(), close))
-}
-
-/// How often the automatic update check runs: twice a day.
-pub const CHECK_EVERY: u64 = 12 * 3_600;
-
-/// True if `v` is a newer version than this one.
-pub fn is_newer(v: &str) -> bool {
-    parse_version(v) > parse_version(VERSION)
-}
-
-fn parse_version(v: &str) -> Vec<u32> {
-    v.trim_start_matches(['v', 'V']).split('.').map(|p| p.trim().parse().unwrap_or(0)).collect()
-}
-
-/// Asks GitHub for the newest release and compares it with `current`.
-pub fn latest_release(current: &str) -> Update {
-    let out = curl()
-        .args(["-sS", "-L", "--max-time", "12", "-H", "Accept: application/vnd.github+json"])
-        .args(["-A", &format!("Shorui/{VERSION}")])
-        .arg(format!("https://api.github.com/repos/{REPO}/releases/latest"))
-        .output();
-    let out = match out {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
-        Ok(_) => return Update::Failed("Can't reach GitHub.".into()),
-        Err(_) => return Update::Failed("Can't run curl.exe.".into()),
+/// Opens an address with whatever Windows uses for it. Callers check what kind it is.
+pub fn open_url(url: &str) {
+    use windows::{
+        Win32::{
+            System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx},
+            UI::{
+                Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW},
+                WindowsAndMessaging::SW_SHOWNORMAL,
+            },
+        },
+        core::{HSTRING, PCWSTR, w},
     };
-    let Some((tag, _)) = json_str(&out, "tag_name", 0) else {
-        // No release published yet, or an API error body.
-        return if out.contains("Not Found") { Update::UpToDate } else { Update::Failed("GitHub gave no answer.".into()) };
-    };
-    if parse_version(&tag) <= parse_version(current) {
-        return Update::UpToDate;
-    }
-    // The installer is the release asset whose download link ends in .exe.
-    let mut from = 0;
-    while let Some((url, next)) = json_str(&out, "browser_download_url", from) {
-        from = next;
-        if url.to_lowercase().ends_with(".exe") && url.starts_with(&format!("{REPO_URL}/releases/download/")) {
-            return Update::Available { version: tag.trim_start_matches('v').to_string(), url };
-        }
-    }
-    Update::Failed(format!("Version {tag} has no installer attached."))
-}
-
-pub fn check(tx: Sender<Update>, ctx: egui::Context) {
-    std::thread::spawn(move || {
-        let _ = tx.send(latest_release(VERSION));
-        ctx.request_repaint();
-    });
-}
-
-/// Downloads the installer to the temp folder and starts it.
-pub fn download_and_run(version: String, url: String, tx: Sender<Update>, ctx: egui::Context) {
-    std::thread::spawn(move || {
-        let target = std::env::temp_dir().join(format!("Shorui-Setup-{version}.exe"));
-        let ok = curl()
-            .args(["-sS", "-L", "--fail", "--max-time", "300", "-A", &format!("Shorui/{VERSION}"), "-o"])
-            .arg(&target)
-            .arg(&url)
-            .status()
-            .is_ok_and(|s| s.success());
-        let result = if !ok {
-            Update::Failed("The download failed.".into())
-        } else if Command::new(&target).spawn().is_err() {
-            Update::Failed("Can't start the installer.".into())
-        } else {
-            Update::Installing
+    let url = HSTRING::from(url);
+    // Starting a browser can take a while.
+    std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOASYNC,
+            lpVerb: w!("open"),
+            lpFile: PCWSTR(url.as_ptr()),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
         };
-        let _ = tx.send(result);
-        ctx.request_repaint();
+        let _ = ShellExecuteExW(&mut info);
     });
+}
+
+/// Writes a file so that it is never half there: a complete copy first, then one swap.
+pub fn write_safely(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.shorui-tmp", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    let write = || {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        // On the disk before the old file goes, or a power cut could lose both.
+        f.sync_all()?;
+        drop(f);
+        let mut tries = 0;
+        loop {
+            match std::fs::rename(&tmp, path) {
+                // A virus scanner or a sync program may be looking at the old file for a moment.
+                Err(e) if tries < 4 && matches!(e.raw_os_error(), Some(5 | 32)) => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(60 * tries));
+                }
+                other => return other,
+            }
+        }
+    };
+    write().inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn damaged_settings_still_load() {
+        let mut s = Settings::default();
+        s.read("highlight=99\nzoom\nrecent=C:\\a.pdf|3|NaN|9|5|1\nrecent=C:\\b.pdf|3|1.5|9|5|0\nsession=C:\\a.pdf|2|inf\nupdate_found=../x|y\n");
+        assert_eq!(s.recent.iter().map(|r| r.zoom).collect::<Vec<_>>(), [0.0, 1.5]);
+        assert_eq!(s.session[0].2, 0.0);
+        assert!(s.update_found.is_none() && s.recent[0].pinned);
+    }
+
+    #[test]
+    fn two_windows_share_the_list() {
+        let recent = |p: &str, opened| Recent { path: p.into(), page: 0, zoom: 0.0, pages: 0, opened, pinned: false };
+        let mut ours = Settings { loaded: 10, recent: vec![recent("a", 12), recent("b", 5)], ..Default::default() };
+        // "c" was opened by the other window; "d" was there before and has been removed here.
+        ours.take_in(Settings { recent: vec![recent("c", 11), recent("a", 3), recent("d", 4)], session: vec![("c".into(), 1, 1.0)], ..Default::default() });
+        assert_eq!(ours.recent.iter().map(|r| r.path.to_str().unwrap()).collect::<Vec<_>>(), ["a", "c", "b"]);
+        assert_eq!(ours.session.len(), 1);
+        ours.first = true;
+        ours.session.clear();
+        ours.take_in(Settings { session: vec![("c".into(), 1, 1.0)], ..Default::default() });
+        assert!(ours.session.is_empty());
+    }
+
+    #[test]
+    fn swaps_files() {
+        let p = std::env::temp_dir().join(format!("shorui-test-{}", std::process::id()));
+        write_safely(&p, b"one").unwrap();
+        write_safely(&p, b"two").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"two");
+        std::fs::remove_file(&p).unwrap();
+    }
 }

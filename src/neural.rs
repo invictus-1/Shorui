@@ -148,8 +148,8 @@ fn install_now(kind: Kind, tx: &std::sync::mpsc::Sender<Progress>, ctx: &egui::C
     for p in missing {
         let part = dir.join(format!("{}.part", p.file));
         let _ = std::fs::remove_file(&part);
-        let mut child = system32("curl.exe")
-            .args(["-sS", "-L", "--fail", "--max-time", "900", "-A", &format!("Shorui/{}", crate::settings::VERSION), "-o"])
+        let mut child = crate::updates::curl("=https,file")
+            .args(["--fail", "--max-time", "900", "--max-filesize", &p.bytes.to_string(), "-o"])
             .arg(&part)
             .arg(format!("{base}{}", p.file))
             .spawn()

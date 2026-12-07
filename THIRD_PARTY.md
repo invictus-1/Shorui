@@ -1,0 +1,17 @@
+# Third-party components
+
+Shorui's own code, pictures and text are under the GPLv3 with additional terms (see `LICENSE` and `ADDITIONAL-TERMS.md`). The installer also ships:
+
+| Component | Where | Licence |
+| --- | --- | --- |
+| **PDFium**, built by [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) | `pdfium.dll` | Apache-2.0 and BSD-3-Clause (`licenses\PDFium.txt` where Shorui is installed) |
+| **Microsoft Visual C++ runtime** 14.44 | `msvcp140.dll`, `msvcp140_1.dll`, `vcruntime140.dll`, `vcruntime140_1.dll` | Microsoft Visual Studio redistributable files |
+| Rust libraries | inside `shorui.exe` and the installer | listed with their licences in `assets/rust-libraries.txt` (`licenses\Rust libraries.txt` where Shorui is installed) |
+
+The optional neural OCR engine is downloaded only when you choose it, from the [ocr-models-1](https://github.com/invictus-1/Shorui/releases/tag/ocr-models-1) release. Its notices are in the download:
+
+| Component | Licence |
+| --- | --- |
+| **ONNX Runtime** (Microsoft) | MIT |
+| **DirectML** (Microsoft) | DirectML licence terms |
+| **PP-OCRv5** models by [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR), converted to ONNX | Apache-2.0 |

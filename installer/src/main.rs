@@ -16,8 +16,23 @@
 mod theme;
 
 use std::{
+    io::Write,
     path::{Path, PathBuf},
     sync::mpsc::{Receiver, channel},
+};
+
+use windows::{
+    Win32::{
+        System::{
+            Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile},
+            LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories},
+        },
+        UI::Shell::{
+            FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHCNE_ASSOCCHANGED, SHCNF_IDLIST,
+            SHChangeNotify, SHGetKnownFolderPath, ShellLink,
+        },
+    },
+    core::{GUID, HSTRING, Interface},
 };
 
 use egui::{Color32, CornerRadius, Id, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -25,6 +40,21 @@ use theme::*;
 
 static APP_EXE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shorui.exe.z"));
 static PDFIUM_DLL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pdfium.dll.z"));
+/// Microsoft's C++ runtime, for the optional neural OCR. Beside shorui.exe is where Windows looks.
+static RUNTIME: [(&str, &[u8]); 4] = [
+    ("msvcp140.dll", include_bytes!(concat!(env!("OUT_DIR"), "/msvcp140.dll.z"))),
+    ("msvcp140_1.dll", include_bytes!(concat!(env!("OUT_DIR"), "/msvcp140_1.dll.z"))),
+    ("vcruntime140.dll", include_bytes!(concat!(env!("OUT_DIR"), "/vcruntime140.dll.z"))),
+    ("vcruntime140_1.dll", include_bytes!(concat!(env!("OUT_DIR"), "/vcruntime140_1.dll.z"))),
+];
+/// Put in a `licenses` folder beside the app.
+static LICENSES: [(&str, &[u8]); 5] = [
+    ("LICENSE.txt", include_bytes!("../../LICENSE")),
+    ("ADDITIONAL-TERMS.md", include_bytes!("../../ADDITIONAL-TERMS.md")),
+    ("THIRD_PARTY.md", include_bytes!("../../THIRD_PARTY.md")),
+    ("PDFium.txt", include_bytes!("../../vendor/pdfium/LICENSE")),
+    ("Rust libraries.txt", include_bytes!("../../assets/rust-libraries.txt")),
+];
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Shorui";
 
@@ -42,27 +72,103 @@ fn default_dir() -> PathBuf {
     base.join("Programs").join("Shorui")
 }
 
+/// Where Windows keeps a folder. The desktop may have been moved, to OneDrive for example.
+fn known_folder(id: &GUID) -> Option<PathBuf> {
+    unsafe {
+        let text = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let path = text.to_string().ok();
+        CoTaskMemFree(Some(text.0 as _));
+        path.map(PathBuf::from)
+    }
+}
+
 fn start_menu_link() -> Option<PathBuf> {
-    let appdata = PathBuf::from(std::env::var_os("APPDATA")?);
-    Some(appdata.join(r"Microsoft\Windows\Start Menu\Programs\Shorui.lnk"))
+    Some(known_folder(&FOLDERID_Programs)?.join("Shorui.lnk"))
 }
 
 fn desktop_link() -> Option<PathBuf> {
-    let desktop = PathBuf::from(std::env::var_os("USERPROFILE")?).join("Desktop");
-    desktop.is_dir().then(|| desktop.join("Shorui.lnk"))
+    Some(known_folder(&FOLDERID_Desktop)?.join("Shorui.lnk"))
 }
 
-fn write_file(path: &Path, packed: &[u8]) -> Result<u64, String> {
-    let bytes = miniz_oxide::inflate::decompress_to_vec(packed).map_err(|_| "The installer is damaged.".to_string())?;
-    std::fs::write(path, &bytes).map_err(|e| {
-        // 32 = sharing violation, 5 = access denied: the app is running.
-        if matches!(e.raw_os_error(), Some(32) | Some(5)) {
-            "Shorui is open. Close it and try again.".to_string()
-        } else {
+fn make_link(link: &Path, target: &Path) -> windows::core::Result<()> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        shell.SetPath(&HSTRING::from(target.as_os_str()))?;
+        shell.SetDescription(&HSTRING::from("Shorui PDF reader"))?;
+        shell.cast::<IPersistFile>()?.Save(&HSTRING::from(link.as_os_str()), true)
+    }
+}
+
+fn system(exe: &str) -> PathBuf {
+    std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| r"C:\Windows".into()).join(exe)
+}
+
+fn unpack(packed: &[u8]) -> Result<Vec<u8>, String> {
+    miniz_oxide::inflate::decompress_to_vec(packed).map_err(|_| "The installer is damaged.".to_string())
+}
+
+fn explain(e: std::io::Error, path: &Path) -> String {
+    // 32 = sharing violation, 5 = access denied: the app is running.
+    if matches!(e.raw_os_error(), Some(32 | 5)) {
+        "Shorui is open. Close it and try again.".to_string()
+    } else {
+        format!("Can't write {}. {e}", path.display())
+    }
+}
+
+fn beside(path: &Path, end: &str) -> PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(end);
+    p.into()
+}
+
+/// Puts new files in place, all or none: everything is written next to its target first, then
+/// swapped. If one can't be swapped, the old files come back.
+fn replace(files: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
+    let tidy = |end: &str| files.iter().for_each(|(p, _)| drop(std::fs::remove_file(beside(p, end))));
+    for (path, bytes) in files {
+        let new = beside(path, ".new");
+        let written = std::fs::File::create(&new).and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()));
+        written.map_err(|e| {
+            tidy(".new");
             format!("Can't write {}. {e}", path.display())
+        })?;
+    }
+    // Windows lets a running exe be renamed, so see first whether it can be written.
+    for (path, _) in files.iter().filter(|(p, _)| p.exists()) {
+        if let Err(e) = std::fs::OpenOptions::new().write(true).open(path) {
+            tidy(".new");
+            return Err(explain(e, path));
         }
-    })?;
-    Ok(bytes.len() as u64)
+    }
+    let mut swapped: Vec<(&Path, bool)> = Vec::new();
+    for (path, _) in files {
+        let (new, old) = (beside(path, ".new"), beside(path, ".old"));
+        let _ = std::fs::remove_file(&old);
+        let had = path.exists();
+        let kept = if had { std::fs::rename(path, &old) } else { Ok(()) };
+        let result = kept.and_then(|()| {
+            std::fs::rename(&new, path).inspect_err(|_| {
+                if had {
+                    let _ = std::fs::rename(&old, path);
+                }
+            })
+        });
+        if let Err(e) = result {
+            for (path, had) in swapped.into_iter().rev() {
+                let _ = std::fs::remove_file(path);
+                if had {
+                    let _ = std::fs::rename(beside(path, ".old"), path);
+                }
+            }
+            tidy(".new");
+            return Err(explain(e, path));
+        }
+        swapped.push((path, had));
+    }
+    tidy(".old");
+    Ok(())
 }
 
 fn install(o: &Opts, progress: &dyn Fn(&str, f32)) -> Result<(), String> {
@@ -72,9 +178,19 @@ fn install(o: &Opts, progress: &dyn Fn(&str, f32)) -> Result<(), String> {
     let uninstaller = o.dir.join("uninstall.exe");
 
     progress("Copying Shorui", 0.2);
-    let mut size = write_file(&exe, APP_EXE)?;
+    let mut files = vec![(exe.clone(), unpack(APP_EXE)?), (o.dir.join("pdfium.dll"), unpack(PDFIUM_DLL)?)];
+    for (name, data) in RUNTIME {
+        files.push((o.dir.join(name), unpack(data)?));
+    }
     progress("Copying PDF engine", 0.5);
-    size += write_file(&o.dir.join("pdfium.dll"), PDFIUM_DLL)?;
+    replace(&files)?;
+    let mut size: u64 = files.iter().map(|f| f.1.len() as u64).sum();
+    let licenses = o.dir.join("licenses");
+    let _ = std::fs::create_dir_all(&licenses);
+    for (name, text) in LICENSES {
+        std::fs::write(licenses.join(name), text).map_err(|e| format!("Can't write {name}. {e}"))?;
+        size += text.len() as u64;
+    }
 
     progress("Adding uninstaller", 0.75);
     if let Ok(me) = std::env::current_exe() {
@@ -88,10 +204,7 @@ fn install(o: &Opts, progress: &dyn Fn(&str, f32)) -> Result<(), String> {
         progress("Adding shortcuts", 0.85);
         let link = |to: Option<PathBuf>| -> Result<(), String> {
             let Some(to) = to else { return Ok(()) };
-            let mut l = mslnk::ShellLink::new(&exe).map_err(|e| format!("Can't create the shortcut. {e}"))?;
-            l.set_working_dir(Some(o.dir.display().to_string()));
-            l.set_name(Some("Shorui PDF reader".to_string()));
-            l.create_lnk(&to).map_err(|e| format!("Can't create the shortcut. {e}"))
+            make_link(&to, &exe).map_err(|e| format!("Can't create the shortcut. {}", e.message()))
         };
         link(start_menu_link())?;
         if o.desktop {
@@ -113,7 +226,7 @@ fn register(o: &Opts, exe: &Path, uninstaller: &Path, size: u64) -> std::io::Res
     let (k, _) = hkcu.create_subkey(UNINSTALL_KEY)?;
     k.set_value("DisplayName", &"Shorui")?;
     k.set_value("DisplayVersion", &VERSION)?;
-    k.set_value("Publisher", &"Shorui")?;
+    k.set_value("Publisher", &"invictus-1")?;
     k.set_value("InstallLocation", &o.dir.display().to_string())?;
     k.set_value("DisplayIcon", &exe.display().to_string())?;
     k.set_value("UninstallString", &format!("\"{}\" --uninstall", uninstaller.display()))?;
@@ -142,12 +255,13 @@ fn register(o: &Opts, exe: &Path, uninstaller: &Path, size: u64) -> std::io::Res
     k.set_value(".pdf", &"Shorui.pdf")?;
     let (k, _) = hkcu.create_subkey(r"Software\RegisteredApplications")?;
     k.set_value("Shorui", &r"Software\Shorui\Capabilities")?;
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
     Ok(())
 }
 
 fn uninstall(o: &Opts, progress: &dyn Fn(&str, f32)) -> Result<(), String> {
     progress("Removing Shorui", 0.15);
-    for name in ["shorui.exe", "pdfium.dll"] {
+    for name in ["shorui.exe", "pdfium.dll"].into_iter().chain(RUNTIME.map(|(name, _)| name)) {
         let path = o.dir.join(name);
         if path.exists() {
             std::fs::remove_file(&path).map_err(|e| {
@@ -159,7 +273,18 @@ fn uninstall(o: &Opts, progress: &dyn Fn(&str, f32)) -> Result<(), String> {
             })?;
         }
     }
+    for (name, _) in LICENSES {
+        let _ = std::fs::remove_file(o.dir.join("licenses").join(name));
+    }
+    let _ = std::fs::remove_dir(o.dir.join("licenses"));
     if o.register {
+        // Text read from scans, and the neural engine. Settings stay, for a later install.
+        if let Some(data) = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Shorui")) {
+            for folder in ["ocr-cache", "ocr"] {
+                let _ = std::fs::remove_dir_all(data.join(folder));
+            }
+            let _ = std::fs::remove_dir(data);
+        }
         progress("Removing shortcuts", 0.6);
         for link in [start_menu_link(), desktop_link()].into_iter().flatten() {
             let _ = std::fs::remove_file(link);
@@ -193,12 +318,14 @@ fn remove_self_later(dir: &Path) {
         return;
     }
     let script = format!(
-        "ping -n 2 127.0.0.1 >nul & del /q \"{}\" & rmdir \"{}\"",
+        "\"{}\" -n 2 127.0.0.1 >nul & del /q \"{}\" & rmdir \"{}\"",
+        system(r"System32\ping.exe").display(),
         uninstaller.display(),
         dir.display()
     );
-    let _ = std::process::Command::new("cmd")
-        .raw_arg(format!("/c {script}"))
+    let _ = std::process::Command::new(system(r"System32\cmd.exe"))
+        // /d: no AutoRun commands. The outer quotes are the ones cmd takes off.
+        .raw_arg(format!("/d /s /c \"{script}\""))
         .current_dir(std::env::temp_dir())
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .spawn();
@@ -523,7 +650,7 @@ impl eframe::App for Setup {
                     ui.add_space(SPACE_4);
                     if self.mode == Mode::Install && self.opts.register {
                         if ui.link(RichText::new("Make Shorui the default PDF app").font(theme::body())).clicked() {
-                            let _ = std::process::Command::new("explorer.exe")
+                            let _ = std::process::Command::new(system("explorer.exe"))
                                 .arg("ms-settings:defaultapps?registeredAppUser=Shorui")
                                 .spawn();
                         }
@@ -644,6 +771,8 @@ fn write_bmp(path: &Path, img: &egui::ColorImage) -> std::io::Result<()> {
 }
 
 fn main() -> eframe::Result {
+    // See build.rs: the same for libraries loaded later on.
+    let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |flag: &str| args.iter().any(|a| a.eq_ignore_ascii_case(flag));
     let named_uninstall = std::env::current_exe()

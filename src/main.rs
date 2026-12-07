@@ -6,22 +6,41 @@ mod ocr;
 mod print;
 mod render;
 mod settings;
+mod single;
 mod theme;
+mod updates;
 mod window;
 
-use std::{path::PathBuf, time::Instant};
+use std::{ffi::OsString, path::PathBuf, time::Instant};
 
 fn main() -> eframe::Result {
     let t0 = Instant::now();
-    let mut files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let (options, files): (Vec<OsString>, Vec<OsString>) =
+        std::env::args_os().skip(1).partition(|a| a.as_encoded_bytes().starts_with(b"--"));
+    let mut files: Vec<PathBuf> =
+        files.into_iter().map(PathBuf::from).map(|f| std::path::absolute(&f).unwrap_or(f)).collect();
+    let show_settings = options.iter().any(|o| o == single::SETTINGS);
+    let testing = std::env::var_os("SHORUI_SELFTEST").is_some();
+    let mut first = false;
+    if !testing {
+        let mut wanted: Vec<OsString> = files.iter().map(|f| f.clone().into()).collect();
+        if show_settings {
+            wanted.push(single::SETTINGS.into());
+        }
+        match single::start(&wanted) {
+            single::Start::Handed => return Ok(()),
+            start => first = start == single::Start::First,
+        }
+    }
     let saved = settings::Settings::load();
-    if files.is_empty() && std::env::var_os("SHORUI_SELFTEST").is_none() && saved.restore_session {
+    let restored = files.is_empty() && first && saved.restore_session;
+    if restored {
         // Nothing asked for: bring back the tabs from last time.
-        files = saved.session.iter().map(|s| s.0.clone()).filter(|p| p.exists()).collect();
+        files = saved.session.iter().map(|s| s.0.clone()).collect();
     }
     // A neural OCR removal started last time finishes before anything can load its files.
     neural::finish_removal();
-    let options = eframe::NativeOptions {
+    let native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Shorui")
             .with_inner_size([1280.0, 860.0])
@@ -32,6 +51,10 @@ fn main() -> eframe::Result {
     };
     // Start PDFium and begin opening the files before the window exists, so the two overlap.
     let ctx = egui::Context::default();
+    let (to_app, inbox) = std::sync::mpsc::channel();
+    if first {
+        single::listen(to_app, ctx.clone());
+    }
     let gens = std::sync::Arc::new(render::Gens::default());
     gens.ocr.store(saved.ocr, std::sync::atomic::Ordering::Relaxed);
     gens.night.store(saved.night, std::sync::atomic::Ordering::Relaxed);
@@ -46,8 +69,8 @@ fn main() -> eframe::Result {
 
     eframe::run_native_ext(
         "Shorui",
-        options,
+        native,
         Some(ctx),
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, files, t0, gens, req, resp)))),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, app::Launch { files, restored, first, show_settings, inbox }, t0, gens, req, resp)))),
     )
 }
