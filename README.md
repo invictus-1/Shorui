@@ -24,6 +24,8 @@ A fast PDF reader and editor for Windows. Rust, PDFium (the PDF engine in Chrome
 
 Get `Shorui-Setup-<version>.exe` from the [latest release](https://github.com/invictus-1/Shorui/releases/latest). It installs for the current user without administrator rights and takes under a second. Windows 10 or 11, 64-bit.
 
+**Want the whole suite?** [Get Seikatsu](https://github.com/invictus-1/Seikatsu/releases/latest): one installer for every app, and it keeps them up to date.
+
 The installer is not code-signed, so Windows SmartScreen may warn the first time: choose "More info", then "Run anyway".
 
 <img src="docs/screenshots/installer.png" alt="The Shorui installer" width="420">
@@ -31,7 +33,6 @@ The installer is not code-signed, so Windows SmartScreen may warn the first time
 ## Build from source
 
 You need Rust (stable, MSVC toolchain) on Windows.
-
 
 ```powershell
 cargo run --release
@@ -72,7 +73,7 @@ The built app is `target\release\shorui.exe`. It needs `pdfium.dll` beside it; t
 - Drag thumbnails to reorder pages. Ctrl+click or Shift+click selects several.
 - Right-click a thumbnail to rotate, delete, extract pages to a new PDF, or insert another PDF before or after.
 - Undo and redo for every page edit and annotation.
-- Save, save as, and print. Saving writes a complete copy first and then swaps it in, so a crash or power cut never leaves half a PDF. If another program changed the file meanwhile, Shorui tells you instead of overwriting it.
+- Save, save as, and print. Saving writes a complete copy first and then swaps it in, so a crash or power cut never leaves half a PDF. If another program changed the file meanwhile, Shorui tells you instead of overwriting it. Quitting with unsaved changes offers to save them all.
 
 **Settings** (the gear button, or Ctrl+,): zoom on open, session restore, thumbnails, the OCR engine, highlight colour, updates and an about page. `shorui.exe --settings` opens it directly.
 
@@ -180,6 +181,12 @@ Set `SHORUI_SELFTEST` to an output folder and pass a PDF. The app runs a scripte
 ## PDFium
 
 `vendor\pdfium\pdfium.dll` is build 8193 from <https://github.com/bblanchon/pdfium-binaries>. Its licence is in `vendor\pdfium\LICENSE`.
+
+## Part of the 生活 Suite
+
+<a href="https://github.com/invictus-1/Seikatsu/releases/latest"><img src="https://raw.githubusercontent.com/invictus-1/Seikatsu/main/docs/banner.svg" width="100%" alt="Seikatsu: one home for the whole suite"></a>
+
+Shorui is one of the apps in the 生活 Suite. [**Seikatsu**](https://github.com/invictus-1/Seikatsu/releases/latest) is the hub: pick the apps you want, install them together, and update them all from one window. [See the whole suite](https://github.com/invictus-1/Seikatsu).
 
 ## Licence
 
