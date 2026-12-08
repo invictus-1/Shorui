@@ -14,6 +14,7 @@ mod book;
 mod comic;
 mod epub;
 mod files;
+mod kindle;
 mod library;
 mod mobi;
 mod serve;

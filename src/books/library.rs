@@ -431,23 +431,31 @@ fn id(path: &Path) -> Option<String> {
     Some(h.finalize()[..16].iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// A cover as a small JPEG.
-fn shrink(bytes: &[u8]) -> Option<Vec<u8>> {
+/// A picture from a book, unless it would take too much memory.
+pub fn picture(bytes: &[u8]) -> Option<image::DynamicImage> {
     let mut r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
     (limits.max_image_width, limits.max_image_height, limits.max_alloc) = (Some(12_000), Some(12_000), Some(if cfg!(windows) { 400 << 20 } else { 120 << 20 }));
     r.limits(limits);
-    let img = r.decode().ok()?;
+    r.decode().ok()
+}
+
+/// Transparent pictures are meant for white paper.
+pub fn on_paper(img: &image::DynamicImage) -> image::RgbImage {
+    let mut paper = image::RgbaImage::from_pixel(img.width(), img.height(), image::Rgba([255; 4]));
+    image::imageops::overlay(&mut paper, &img.to_rgba8(), 0, 0);
+    image::DynamicImage::ImageRgba8(paper).to_rgb8()
+}
+
+/// A cover as a small JPEG.
+fn shrink(bytes: &[u8]) -> Option<Vec<u8>> {
+    let img = picture(bytes)?;
     if img.width() < 40 || img.height() < 40 {
         return None;
     }
     let mut out = Vec::new();
     let small = if img.width() > 400 || img.height() > 1200 { img.resize(400, 1200, image::imageops::FilterType::CatmullRom) } else { img };
-    // Transparent covers are meant for white paper.
-    let mut paper = image::RgbaImage::from_pixel(small.width(), small.height(), image::Rgba([255; 4]));
-    image::imageops::overlay(&mut paper, &small.to_rgba8(), 0, 0);
-    let rgb = image::DynamicImage::ImageRgba8(paper).to_rgb8();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 86).encode_image(&rgb).ok()?;
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 86).encode_image(&on_paper(&small)).ok()?;
     Some(out)
 }
 

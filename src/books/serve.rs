@@ -330,6 +330,12 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
             settings::show_in_folder(&e.path);
             Ok(Value::Null)
         }
+        #[cfg(windows)]
+        "kindle" => {
+            let e = lib.find(id).ok_or("This book isn't on the shelf any more.")?;
+            let to = super::kindle::find().into_iter().next().ok_or("No Kindle found. Plug it in with its USB cable and unlock it. The newest ones (from 2024) don't let PCs copy books like this.")?;
+            super::kindle::send(&e.path, &to).map(|_| Value::Null)
+        }
         "marks" if id != "reader" => lib.set_notes(id, &v["base"], &v["marks"]),
         "settings" => lib.notes("reader"),
         "set-settings" => lib.set_notes("reader", &v["base"], &v["settings"]),

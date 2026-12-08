@@ -102,6 +102,7 @@ function drawSide() {
     }
     return [row(leaf(dir), inside.length, show.dir !== null && low(show.dir) === low(dir), () => pick(null, dir), (x, y) => menu(x, y, [
       { name: 'Put these books in a category', do: () => categories(inside, x, y) },
+      !droid && { name: 'Copy these books to a Kindle', do: () => toKindle(inside) },
     ]), depth, dir), ...[...kids.values()].sort((a, b) => order.compare(a[0], b[0])).flatMap(([k, list]) => folder(k, list, depth + 1))];
   };
   const tags = tagList();
@@ -110,6 +111,7 @@ function drawSide() {
     el('h2', {}, 'Categories'),
     ...tags.map((t) => row(t, books.filter((b) => b.tags.includes(t)).length, show.tag === t, () => pick(t, null), (x, y) => menu(x, y, [
       { name: 'Rename', do: () => askName(x, y, 'New name', t, (to) => retag(t, to)) },
+      !droid && { name: 'Copy these books to a Kindle', do: () => toKindle(books.filter((b) => b.tags.includes(t))) },
       { name: 'Remove this category', danger: true, do: () => retag(t, '') },
     ]))),
     ...(tags.length ? [] : [el('p', {}, droid ? 'Hold a book to put it in a category.' : 'Right-click a book to put it in a category.')]),
@@ -145,6 +147,24 @@ function categories(list, x, y) {
     return el('label', {}, tick, el('span', {}, t));
   })), fresh, el('button', { className: 'main' }, 'OK')), { kind: 'high' });
   if (!droid) fresh.focus();
+}
+
+/** Puts books on a Kindle that is plugged in. */
+async function toKindle(list) {
+  let done = 0;
+  const bad = [];
+  for (const b of list) {
+    busy = list.length > 1 ? `Copying to your Kindle: ${done + bad.length + 1} of ${list.length}` : `Copying ${b.title} to your Kindle`;
+    ui.status.textContent = busy;
+    try { await api('kindle', { id: b.id }); done++; } catch (e) {
+      bad.push(e.message);
+      if (/Kindle/.test(e.message) && !/too large/.test(e.message)) break; // it's gone, or full
+    }
+  }
+  busy = null;
+  ui.status.textContent = '';
+  const good = done && `${done === 1 ? 'The book is' : `${done} books are`} on your Kindle. Eject it in Windows before you unplug it.`;
+  say(bad.length ? `${done ? `${done} of ${list.length} copied. ` : ''}${bad[0]}` : good);
 }
 
 function folderMenu(r) {
@@ -254,6 +274,7 @@ function options(b, x, y) {
     { name: b.progress > 0 && !b.finished ? 'Continue reading' : 'Read', do: () => read(b.id) },
     b.finished ? { name: 'Mark as not finished', do: () => done(false) } : { name: 'Mark as finished', do: () => done(true) },
     { name: 'Categories', do: () => categories([b], x, y) },
+    !droid && { name: 'Copy to a Kindle', do: () => toKindle([b]) },
     !droid && { name: 'Show in folder', do: () => api('show', { id: b.id }).catch((e) => say(e.message)) },
     { name: 'Remove from the shelf', danger: true, do: async () => {
       await api('remove', { id: b.id });
