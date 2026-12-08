@@ -19,6 +19,12 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.KeyStore
+import java.security.cert.CertificateFactory
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.TrustManagerFactory
 
 /**
  * Quiet daily update check, as on Windows (src/updates.rs): a few seconds after launch, at most
@@ -232,7 +238,22 @@ class Updater(private val activity: Activity, private val page: (JSONObject) -> 
 
     private fun saved(): JSONObject = try { JSONObject(state.readText()) } catch (_: Exception) { JSONObject() }
 
+    /** GitHub's downloads come with a certificate that Android only knows since 7.1.1. Older ones get
+     * the one behind it (ISRG Root X1, Let's Encrypt) on top of their own. */
+    private val trust: SSLSocketFactory? by lazy {
+        if (Build.VERSION.SDK_INT >= 25) null else try {
+            val all = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null) }
+            val own = KeyStore.getInstance("AndroidCAStore").apply { load(null) }
+            // not those somebody added to the device
+            for (a in own.aliases()) if (a.startsWith("system:")) all.setCertificateEntry(a, own.getCertificate(a))
+            all.setCertificateEntry("isrg", activity.resources.openRawResource(R.raw.isrg_root_x1).use { CertificateFactory.getInstance("X.509").generateCertificate(it) })
+            val known = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(all) }
+            SSLContext.getInstance("TLS").apply { init(null, known.trustManagers, null) }.socketFactory
+        } catch (e: Exception) { null }
+    }
+
     private fun connect(url: String): HttpURLConnection = (URL(url).openConnection() as HttpURLConnection).apply {
+        trust?.let { (this as? HttpsURLConnection)?.sslSocketFactory = it }
         connectTimeout = 10_000
         readTimeout = 20_000
         setRequestProperty("User-Agent", "Shorui-Android")
