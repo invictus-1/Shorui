@@ -1,6 +1,6 @@
 [package]
 name = "shorui-setup"
-version = "0.6.2"
+version = "1.0.0"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "Installer and uninstaller for Shorui"

@@ -61,6 +61,8 @@ pub struct Settings {
     pub ocr_engine: Kind,
     /// Pages drawn light on dark.
     pub night: bool,
+    /// The Books section was in front when Shorui last closed.
+    pub books: bool,
     /// Where the window was when Shorui last closed.
     pub window: Option<crate::window::Placement>,
     /// Most recently opened files, newest first.
@@ -85,6 +87,7 @@ impl Default for Settings {
             ocr: true,
             ocr_engine: Kind::Windows,
             night: false,
+            books: false,
             window: None,
             recent: Vec::new(),
             session: Vec::new(),
@@ -94,12 +97,17 @@ impl Default for Settings {
     }
 }
 
-fn path() -> Option<PathBuf> {
-    // SHORUI_CONFIG_DIR keeps settings somewhere else: a portable copy, or a test run.
+/// Where settings and the bookshelf are kept.
+pub fn folder() -> Option<PathBuf> {
+    // SHORUI_CONFIG_DIR keeps them somewhere else: a portable copy, or a test run.
     if let Some(dir) = std::env::var_os("SHORUI_CONFIG_DIR") {
-        return Some(PathBuf::from(dir).join("settings.txt"));
+        return Some(PathBuf::from(dir));
     }
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Shorui").join("settings.txt"))
+    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Shorui"))
+}
+
+fn path() -> Option<PathBuf> {
+    Some(folder()?.join("settings.txt"))
 }
 
 pub fn now() -> u64 {
@@ -144,6 +152,7 @@ impl Settings {
                 ("ocr", v) => s.ocr = v == "true",
                 ("ocr_engine", v) => s.ocr_engine = Kind::from_key(v).unwrap_or(Kind::Windows),
                 ("night", v) => s.night = v == "true",
+                ("books", v) => s.books = v == "true",
                 ("window", v) => s.window = crate::window::Placement::from_setting(v),
                 ("recent", v) if !v.is_empty() => {
                     // file|page|zoom|pages|opened|pinned, or just the file (before 0.5).
@@ -214,7 +223,7 @@ impl Settings {
         );
         let mut text = text;
         text += &format!("restore_session={}\ntwo_page={}\nocr={}\n", self.restore_session, self.two_page, self.ocr);
-        text += &format!("ocr_engine={}\nnight={}\n", self.ocr_engine.key(), self.night);
+        text += &format!("ocr_engine={}\nnight={}\nbooks={}\n", self.ocr_engine.key(), self.night, self.books);
         if let Some(ver) = &self.update_found {
             text += &format!("update_found={ver}\n");
         }
@@ -328,7 +337,9 @@ pub fn write_safely(path: &Path, bytes: &[u8], of: Option<&Path>) -> std::io::Re
         let _ = std::io::Read::read_to_end(&mut std::io::Read::take(f, 64 * 1024), &mut mark);
     }
     let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(".{}.shorui-tmp", std::process::id()));
+    // A name of its own, also when two threads save at once.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    tmp.push(format!(".{}-{}.shorui-tmp", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let tmp = PathBuf::from(tmp);
     let write = || {
         let mut f = std::fs::File::create(&tmp)?;

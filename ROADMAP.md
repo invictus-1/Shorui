@@ -47,6 +47,16 @@ Shipped in 0.5.0: page and zoom remembered for every recent file, a start screen
 - A recent-files jump list on the taskbar icon.
 - Night reading that leaves photographs alone and only flips text and line art.
 
+## Books
+
+Shipped in 1.0.0: the bookshelf and reader.
+
+- An Android app with the same shelf and reader, for phones, tablets and Kindle Fire, including old Android versions as far back as is practical.
+- Put a book on an e-ink Kindle over USB, in a format old ones read.
+- A dictionary for the word you select, Japanese first.
+- Scrambled (not protected) fonts inside EPUBs. The reader uses its own font for those now.
+- CBR and CB7 comics.
+
 ## Platform
 
 - Code signing, so SmartScreen stops warning on the installer.

@@ -1,0 +1,126 @@
+// Small things everything else uses. Text always goes in as text, never as HTML.
+
+export function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k in e && k !== 'list' && k !== 'sandbox') e[k] = v;
+    else if (v !== false && v != null) e.setAttribute(k, v === true ? '' : v);
+  }
+  e.append(...kids.flat().filter((k) => k != null && k !== false));
+  return e;
+}
+
+const PATHS = {
+  back: 'M10 3 5 8l5 5',
+  next: 'm6 3 5 5-5 5',
+  list: 'M2 4h12M2 8h12M2 12h8',
+  search: 'M7 2.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9Zm3.3 7.8 3.7 3.7',
+  mark: 'M4 2h8v12l-4-3.2L4 14Z',
+  full: 'M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4',
+  close: 'm4 4 8 8m0-8-8 8',
+  plus: 'M8 3v10M3 8h10',
+  side: 'M2 3h12v10H2ZM6 3v10',
+  folder: 'M1.5 13V3H6l1.5 2h7v8Z',
+  copy: 'M5.5 5.5h8v8h-8ZM3 10.5h-.5v-8h8V3',
+  note: 'M2.5 2.5h11v8h-6l-3 3v-3h-2Z',
+  trash: 'M2.5 4.5h11M6 4V2.5h4V4M4 4.5l.6 9h6.8l.6-9',
+  export: 'M8 10V2M5 5l3-3 3 3M2.5 9.5v4h11v-4',
+  check: 'm3 8.5 3.5 3.5L13 4.5',
+  more: 'M3 8h.01M8 8h.01M13 8h.01',
+};
+
+export function icon(name) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const s = document.createElementNS(ns, 'svg');
+  s.setAttribute('viewBox', '0 0 16 16');
+  s.setAttribute('class', name === 'more' ? 'icon dots' : 'icon');
+  s.setAttribute('aria-hidden', 'true');
+  const p = document.createElementNS(ns, 'path');
+  p.setAttribute('d', PATHS[name]);
+  s.append(p);
+  return s;
+}
+
+export function iconButton(name, tip, onclick, more = {}) {
+  return el('button', { className: 'ib', title: tip, 'aria-label': tip.split('  ')[0], onclick, ...more }, name === 'Aa' ? 'Aa' : icon(name));
+}
+
+export async function api(name, data = {}) {
+  const r = await fetch('/api/' + name, { method: 'POST', body: JSON.stringify(data) });
+  const v = await r.json().catch(() => null);
+  if (!r.ok) throw new Error(v?.error ?? 'Something went wrong.');
+  return v;
+}
+
+/** Ask something of Shorui's window. */
+export const tell = (what, more = {}) => window.ipc.postMessage(JSON.stringify({ do: what, ...more }));
+
+let sayTimer;
+export function say(text, action) {
+  const box = document.getElementById('says');
+  clearTimeout(sayTimer);
+  const hide = () => box.replaceChildren();
+  box.replaceChildren(el('div', { className: 'say' }, el('span', {}, text), action && el('button', { onclick: () => { hide(); action.do(); } }, action.name)));
+  sayTimer = setTimeout(hide, Math.max(4000, text.length * 70));
+}
+
+export const hush = () => document.getElementById('says').replaceChildren();
+
+let closeOpen = null;
+
+/** A pop-up at a place in the window. Clicking elsewhere or Esc closes it. */
+export function popup(x, y, node, { above = false, onclose } = {}) {
+  closePopup();
+  const back = document.activeElement;
+  const box = el('div', { className: 'popup' }, node);
+  document.body.append(box);
+  const r = box.getBoundingClientRect();
+  let top = above ? y - r.height - 8 : y;
+  if (top < 8) top = y + 32;
+  box.style.left = Math.max(8, Math.min(above ? x - r.width / 2 : x, innerWidth - r.width - 8)) + 'px';
+  box.style.top = Math.max(8, Math.min(top, innerHeight - r.height - 8)) + 'px';
+  const down = (e) => { if (!box.contains(e.target)) close(); };
+  const close = () => {
+    if (!box.isConnected) return;
+    closeOpen = null;
+    removeEventListener('pointerdown', down, true);
+    box.remove();
+    onclose?.();
+    back?.focus?.();
+  };
+  addEventListener('pointerdown', down, true);
+  closeOpen = close;
+}
+
+/** Closes the open pop-up. False if there is none. */
+export function closePopup() {
+  const was = closeOpen;
+  was?.();
+  return !!was;
+}
+
+export function menu(x, y, items) {
+  const list = el('div', { className: 'menu', role: 'menu' }, items.filter(Boolean).map((i) =>
+    el('button', { role: 'menuitem', className: i.danger ? 'danger' : '', onclick: () => { closePopup(); i.do(); } }, i.name)));
+  list.addEventListener('keydown', (e) => {
+    const d = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (!d) return;
+    e.preventDefault();
+    const b = [...list.children];
+    b[(b.indexOf(document.activeElement) + d + b.length) % b.length].focus();
+  });
+  popup(x, y, list);
+  list.firstChild.focus();
+}
+
+/** Asks for a name. */
+export function askName(x, y, label, value, done) {
+  const input = el('input', { type: 'text', value, 'aria-label': label, placeholder: label, maxLength: 60, spellcheck: false });
+  popup(x, y, el('form', { className: 'naming', onsubmit: (e) => { e.preventDefault(); const v = input.value.trim(); closePopup(); if (v) done(v); } }, input, el('button', { className: 'main' }, 'OK')));
+  input.select();
+}
+
+// 0.08 arrives as 0.0799999.
+export const percent = (p) => `${Math.floor(p * 100 + 0.001)}%`;
+export const bookUrl = (id, href) => `/book/${id}/${href.split('/').map(encodeURIComponent).join('/')}`;

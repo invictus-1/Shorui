@@ -1,8 +1,16 @@
 # Shorui
 
-A fast PDF reader and editor for Windows. Rust, PDFium (the PDF engine in Chrome) and a GPU-drawn native UI. No webview, no account, no telemetry.
+A fast PDF reader and editor for Windows, with a bookshelf for your ebooks and comics. Rust, PDFium (the PDF engine in Chrome) and a GPU-drawn native UI. No account, no telemetry.
 
 ![Shorui with a document open](docs/screenshots/reader.png)
+
+| Bookshelf | Reading a book |
+| --- | --- |
+| ![The bookshelf with covers and progress](docs/screenshots/shelf.png) | ![A novel, two pages side by side, with a highlight](docs/screenshots/book.png) |
+
+| Vertical Japanese with furigana | Comics |
+| --- | --- |
+| ![A Japanese novel in vertical lines](docs/screenshots/vertical.png) | ![Two pages of a comic](docs/screenshots/comic.png) |
 
 | Find and select | Annotate |
 | --- | --- |
@@ -62,6 +70,16 @@ The built app is `target\release\shorui.exe`. It needs `pdfium.dll` beside it; t
 - Password-protected PDFs. Drop files on the window to open them.
 - PDFs opened from Explorer become tabs in the window that is already open. Starting Shorui without a file opens another window, for reading side by side.
 
+**Books** (the book button, or Ctrl+Shift+B)
+- EPUB, MOBI and AZW3, FB2, CBZ comics and text files, without copy protection. Books a shop has locked (DRM) only open in its own app.
+- A shelf with covers and how far you got: search, sort, and show what you're reading, haven't started or have finished. Put books in categories of your own, or go through them by folder. Add files, or a folder, which is looked through for new books each time the shelf opens. Books stay where they are.
+- Pages or scrolling, one page or two, four paper colours, and your choice of font, size, line height, line length, margins and alignment.
+- Headings, bold, italic, underlined words and links each in a colour of their own, and speech too if you like. Pick from eight, choose any other, or turn them off.
+- Contents, bookmarks, highlights in four colours, notes, and search through the whole book. Notes can be saved as a text file.
+- Japanese as it should be: vertical lines, furigana (which can be hidden, and don't get in the way of search), right-to-left pages, and Aozora Bunko text files with their ruby.
+- Comics and picture books: two pages side by side, double pages alone, left to right or right to left, whole page or full width. Pages can be dimmed or inverted for reading in the dark.
+- Your place, bookmarks and notes belong to the book's contents: move or rename the file, add it again, and they are back.
+
 **Annotate**
 - Highlight (H), underline (U) and strike out (S) the selected text. Highlights come in four colours.
 - Sticky notes: right-click a page and choose "Add note here". Hover a note to read it.
@@ -101,8 +119,11 @@ The built app is `target\release\shorui.exe`. It needs `pdfium.dll` beside it; t
 | N | Night reading on or off |
 | F5 | Presentation mode. Arrows, Space or a click move on, Esc leaves |
 | Ctrl+B | Show or hide thumbnails |
+| Ctrl+Shift+B | Books, or back to your PDFs |
 | Ctrl+, | Settings |
 | Page Up/Down, Space, arrows, Home, End | Move through the document |
+
+In a book: arrows, Space, the wheel or a click at the side turn the page, Ctrl+B contents, Ctrl+F find, Ctrl+D bookmark, Ctrl+T reading settings, Ctrl++ and Ctrl+- letter size, Backspace back to where you were before a jump, F11 full screen, Ctrl+W or Esc back to the shelf.
 
 ## Updates and privacy
 
@@ -113,7 +134,15 @@ Shorui has no account and no telemetry. It makes two kinds of network request, b
 
 Your documents and the text read from them never leave your PC.
 
-Windows does not let an app make itself the default for a file type. "Make Shorui the default PDF app" in Settings opens Windows' own default-apps page for Shorui, where you confirm it.
+Windows does not let an app make itself the default for a file type. "Choose what Shorui opens" in Settings opens Windows' own default-apps page for Shorui, where you confirm it.
+
+## Books and safety
+
+Books are made of web pages, so Shorui shows them with WebView2, the browser engine that comes with Windows. It is started only when you open Books. Books can come from anywhere, so they are kept on a short leash (`src/books/mod.rs`):
+
+- Scripts in a book never run, and a book can't load anything from the internet: no pictures, fonts or trackers from outside. Links to the web open in your browser, after asking.
+- Every format is read by Shorui's own code in safe Rust, with limits on sizes and depth. A book that makes it fail is refused, and Shorui goes on. One in a watched folder that brings Shorui down twice is left alone.
+- The shelf, your places and notes are in `%APPDATA%\Shorui\books`. Nothing about what you read leaves your PC.
 
 ## Scanned PDFs
 
@@ -148,9 +177,9 @@ tools\build-installer.ps1
 
 The result is `dist\Shorui-Setup-<version>.exe`, with `shorui.exe`, `pdfium.dll` and Microsoft's C++ runtime (for the neural OCR) packed inside.
 
-- Installs to `%LOCALAPPDATA%\Programs\Shorui` with a Start menu shortcut, an entry in Windows' installed apps list, and Shorui in "Open with" for PDFs. It does not change your default PDF app.
+- Installs to `%LOCALAPPDATA%\Programs\Shorui` with a Start menu shortcut, an entry in Windows' installed apps list, and Shorui in "Open with" for PDFs and books. It does not change your default apps.
 - Running it again updates in place, all or nothing, and offers Uninstall. Uninstall is also in Windows' installed apps list.
-- Uninstall removes only what the installer created: its own files, its shortcuts, its own registry keys, the neural OCR engine and the text kept from scans. Your settings stay.
+- Uninstall removes only what the installer created: its own files, its shortcuts, its own registry keys, the neural OCR engine, the text kept from scans and what WebView2 kept. Your settings and bookshelf stay.
 - `--silent` installs with no window. `--uninstall --silent` removes with no window. `--dir <folder>` installs elsewhere, and `--no-register` skips shortcuts and the registry.
 
 ## How it stays fast
@@ -165,7 +194,7 @@ The result is `dist\Shorui-Setup-<version>.exe`, with `shorui.exe`, `pdfium.dll`
 - Undo keeps cheap inverse steps where it can (rotate, move, add annotation) and falls back to a snapshot of the document only for edits with no inverse (delete, insert, remove annotation).
 - Printing draws each page straight onto the printer's device context, so output is vector, not a scaled bitmap.
 
-`src/app.rs` is the UI and view state. `src/settings.rs` holds preferences, `src/updates.rs` the update check, `src/single.rs` the hand-over of files to the open window, `src/print.rs` the printing, `src/ocr.rs` the OCR thread, the Windows engine and the cache, `src/neural.rs` the neural engine and its download. `src/theme.rs` holds the design tokens from the Shorui design system.
+`src/app.rs` is the UI and view state. `src/settings.rs` holds preferences, `src/updates.rs` the update check, `src/single.rs` the hand-over of files to the open window, `src/print.rs` the printing, `src/ocr.rs` the OCR thread, the Windows engine and the cache, `src/neural.rs` the neural engine and its download. `src/books/` reads books and serves them to the page in `ui/`, which is the shelf and the reader. `src/theme.rs` holds the design tokens from the Shorui design system.
 
 ## Measuring
 

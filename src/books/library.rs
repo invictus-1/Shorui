@@ -1,0 +1,569 @@
+//! The shelf: which books there are, where you are in each, and what you marked.
+//!
+//! Books stay where they are; only a list of them, small covers and your marks are kept, in
+//! `%APPDATA%\Shorui\books`. A book is known by its contents, so one that was moved or renamed
+//! gets its place and marks back when it is added again.
+
+use std::{
+    collections::HashMap,
+    io::{Read, Seek, SeekFrom},
+    os::windows::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::Duration,
+};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::book::{self, Book};
+use crate::settings::write_safely;
+
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
+#[serde(default)]
+pub struct Entry {
+    pub id: String,
+    pub path: PathBuf,
+    pub title: String,
+    pub author: String,
+    pub series: String,
+    pub number: f32,
+    pub language: String,
+    pub format: String,
+    pub cover: bool,
+    /// Unix times.
+    pub added: u64,
+    pub opened: u64,
+    /// From 0 to 1.
+    pub progress: f32,
+    pub finished: bool,
+    /// Which chapter, and how many letters into it.
+    pub chapter: u32,
+    pub offset: u32,
+    /// Taken off the shelf by hand: a folder brings it back only when asked to.
+    pub hidden: bool,
+    /// Categories, as you named them.
+    pub tags: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct Shelf {
+    pub books: Vec<Entry>,
+    /// Looked through for new books whenever the shelf opens.
+    pub folders: Vec<PathBuf>,
+}
+
+/// Anything the page keeps as it likes: marks of one book, or the reading settings.
+pub type Notes = serde_json::Value;
+
+pub struct Library {
+    dir: PathBuf,
+    /// One change at a time in this window. [`Library::lock`] is for the other ones.
+    busy: Mutex<()>,
+}
+
+/// Books found in one folder.
+const MOST_FOUND: usize = 20_000;
+const MOST_NOTES: usize = 16 << 20;
+const BUSY: &str = "Another program is holding Shorui's files. Try again in a moment.";
+
+impl Library {
+    pub fn new(dir: PathBuf) -> Self {
+        let _ = std::fs::create_dir_all(dir.join("covers"));
+        let _ = std::fs::create_dir_all(dir.join("marks"));
+        let me = Self { dir, busy: Mutex::new(()) };
+        me.after_crash();
+        me
+    }
+
+    /// Held while something is read, changed and written back, because a second window has the same
+    /// files. Let go of when dropped, and by Windows if Shorui ends. An error if the other window
+    /// has it for ten seconds: going on without it could throw away what that one saves.
+    fn lock(&self) -> Result<std::fs::File, String> {
+        let start = std::time::Instant::now();
+        loop {
+            match std::fs::File::options().write(true).create(true).truncate(false).share_mode(0).open(self.dir.join("lock")) {
+                Ok(f) => return Ok(f),
+                // 5 and 32: someone has it, or is looking at it.
+                Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) && start.elapsed() < Duration::from_secs(10) => std::thread::sleep(Duration::from_millis(3)),
+                Err(e) if e.raw_os_error() == Some(32) => return Err(BUSY.into()),
+                Err(e) => return Err(format!("The bookshelf couldn't be saved: {e}")),
+            }
+        }
+    }
+
+    fn list(&self) -> PathBuf {
+        self.dir.join("shelf.json")
+    }
+
+    pub fn shelf(&self) -> Shelf {
+        self.read().unwrap_or_default()
+    }
+
+    /// `None` when there is a list but it can't be read right now.
+    fn read(&self) -> Option<Shelf> {
+        let copy = || std::fs::read(self.dir.join("shelf.bak")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        for _ in 0..20 {
+            match std::fs::read(self.list()) {
+                Ok(b) => {
+                    return Some(serde_json::from_slice(&b).unwrap_or_else(|_| {
+                        // Damaged: keep it for a look, and go on from the copy made before.
+                        let _ = std::fs::rename(self.list(), self.dir.join("shelf-damaged.json"));
+                        copy()
+                    }));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(copy()),
+                // A backup program may be busy with it.
+                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+        None
+    }
+
+    /// Changes the shelf. Always from what is on disk, because a second window has one too.
+    pub fn change<T>(&self, f: impl FnOnce(&mut Shelf) -> T) -> Result<T, String> {
+        let _busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = self.lock()?;
+        // Writing over a list that can't be read would throw it away.
+        let mut s = self.read().ok_or(BUSY)?;
+        let out = f(&mut s);
+        let b = serde_json::to_vec_pretty(&s).map_err(|e| e.to_string())?;
+        // A copy from some other day.
+        let bak = self.dir.join("shelf.bak");
+        let age = std::fs::metadata(&bak).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        if age.is_none_or(|a| a > Duration::from_secs(86_400)) {
+            let _ = std::fs::copy(self.list(), &bak).and_then(|_| std::fs::File::options().write(true).open(&bak)?.set_modified(std::time::SystemTime::now()));
+        }
+        write_safely(&self.list(), &b, None).map_err(|e| format!("The bookshelf couldn't be saved: {e}"))?;
+        Ok(out)
+    }
+
+    // ---- books that bring Shorui down
+    //
+    // A book found in a folder is read by itself, so one that ends Shorui would do it again at every
+    // start. Its name is written down before it is read. If it's still there at the next start,
+    // that counts against it, and the second time the book is left alone until it's added by hand.
+
+    fn trouble(&self) -> HashMap<PathBuf, u8> {
+        std::fs::read(self.dir.join("trouble.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    fn set_trouble(&self, t: &HashMap<PathBuf, u8>) {
+        if let Ok(b) = serde_json::to_vec(t) {
+            let _ = write_safely(&self.dir.join("trouble.json"), &b, None);
+        }
+    }
+
+    fn after_crash(&self) {
+        let mut trouble = self.trouble();
+        let before = trouble.len();
+        let mut found = false;
+        for e in std::fs::read_dir(&self.dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("trying-")) {
+            // A window that is still reading holds on to its file.
+            let mut name = String::new();
+            let Ok(mut f) = std::fs::File::options().read(true).share_mode(0).open(e.path()) else { continue };
+            if f.read_to_string(&mut name).is_ok() && !name.is_empty() && before < 10_000 {
+                *trouble.entry(name.into()).or_default() += 1;
+                found = true;
+            }
+            drop(f);
+            let _ = std::fs::remove_file(e.path());
+        }
+        if found {
+            self.set_trouble(&trouble);
+        }
+    }
+
+    /// Writes down which book is being read, until it is dropped.
+    fn trying(&self, path: &Path) -> Trying {
+        let file = self.dir.join(format!("trying-{}-{:?}", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
+        // Others may look at it, but not take it away.
+        let held = std::fs::File::options().write(true).create(true).truncate(true).share_mode(1).open(&file).ok();
+        if let (Some(mut f), Some(p)) = (held.as_ref(), path.to_str()) {
+            let _ = std::io::Write::write_all(&mut f, p.as_bytes());
+        }
+        Trying(file, held)
+    }
+
+    /// Puts books in a category, or takes them out of it.
+    pub fn tag(&self, ids: &[&str], tag: &str, on: bool) -> Result<(), String> {
+        let tag = tag_name(tag).ok_or("Give the category a name.")?;
+        let ids: std::collections::HashSet<_> = ids.iter().copied().collect();
+        self.change(|s| {
+            for b in s.books.iter_mut().filter(|b| ids.contains(b.id.as_str())) {
+                b.tags.retain(|t| *t != tag);
+                if on {
+                    b.tags.push(tag.clone());
+                }
+            }
+        })
+    }
+
+    /// Gives a category another name. Without one it is taken off all books.
+    pub fn retag(&self, from: &str, to: &str) -> Result<(), String> {
+        let to = tag_name(to);
+        self.change(|s| {
+            for b in s.books.iter_mut().filter(|b| b.tags.iter().any(|t| t == from)) {
+                b.tags.retain(|t| t != from && Some(t) != to.as_ref());
+                b.tags.extend(to.clone());
+            }
+        })
+    }
+
+    pub fn find(&self, id: &str) -> Option<Entry> {
+        self.shelf().books.into_iter().find(|b| b.id == id)
+    }
+
+    /// Puts books on the shelf, or finds them there, with the list written once. `by_hand`: not
+    /// from a folder. `now`: the same for all books that come together.
+    pub fn add_all(&self, paths: &[PathBuf], by_hand: bool, now: u64) -> Vec<Result<Entry, String>> {
+        let known = self.shelf().books;
+        // The book, and whether that is news.
+        let read = |path: &PathBuf| -> Result<(Entry, bool), String> {
+            let path = std::path::absolute(path).unwrap_or(path.clone());
+            // The list couldn't be written with such a name in it.
+            path.to_str().ok_or("Windows can't write this file name properly. Rename it and add it again.")?;
+            let id = id(&path).ok_or("The file can't be read.")?;
+            let k = known.iter().find(|b| b.id == id);
+            if let Some(k) = k.filter(|k| !by_hand && (k.hidden || k.path == path || k.path.is_file())) {
+                return Ok((k.clone(), false));
+            }
+            let _trying = (!by_hand).then(|| self.trying(&path));
+            let b = std::panic::catch_unwind(|| book::open(&path)).map_err(|_| book::DAMAGED)??;
+            let format = match book::format(&path) {
+                Some("fbz") => "fb2",
+                Some("azw" | "prc") => "mobi",
+                f => f.unwrap_or(""),
+            };
+            let e = Entry {
+                cover: self.make_cover(&id, &b),
+                id,
+                format: format.into(),
+                path,
+                title: b.meta.title,
+                author: b.meta.author,
+                language: b.meta.language,
+                series: b.meta.series,
+                number: if b.meta.number.is_finite() { b.meta.number } else { 0.0 },
+                added: now,
+                ..Default::default()
+            };
+            Ok((e, true))
+        };
+        let found: Vec<_> = paths.iter().map(read).collect();
+        if !found.iter().flatten().any(|f| f.1) {
+            return found.into_iter().map(|f| f.map(|f| f.0)).collect();
+        }
+        if by_hand {
+            let mut t = self.trouble();
+            let known = t.len();
+            t.retain(|p, _| !paths.contains(p));
+            if t.len() < known {
+                self.set_trouble(&t);
+            }
+        }
+        let good: Vec<_> = found.iter().map(|f| f.is_ok()).collect();
+        let saved = self.change(|s| {
+            let mut put = |(e, new): (Entry, bool)| match s.books.iter_mut().find(|b| b.id == e.id) {
+                Some(b) if new => {
+                    // Known by its contents: your place in it stays.
+                    let Entry { added, opened, progress, finished, chapter, offset, .. } = *b;
+                    let tags = std::mem::take(&mut b.tags);
+                    *b = Entry { added, opened, progress, finished, chapter, offset, tags, ..e };
+                    b.clone()
+                }
+                Some(b) => b.clone(),
+                None => {
+                    // The same file with other contents, from a program that tidies books, say.
+                    if let Some(b) = s.books.iter_mut().find(|b| b.path == e.path && b.title == e.title) {
+                        if let (Some(old), Some(new)) = (self.file("marks", &b.id, "json"), self.file("marks", &e.id, "json")) {
+                            if !new.exists() {
+                                let _ = std::fs::copy(old, new);
+                            }
+                        }
+                        let Entry { added, opened, progress, finished, chapter, offset, .. } = *b;
+                        let tags = std::mem::take(&mut b.tags);
+                        *b = Entry { added, opened, progress, finished, chapter, offset, tags, ..e };
+                        return b.clone();
+                    }
+                    s.books.push(e.clone());
+                    e
+                }
+            };
+            found.into_iter().map(|f| f.map(&mut put)).collect()
+        });
+        saved.unwrap_or_else(|e| good.into_iter().map(|ok| Err(if ok { e.clone() } else { book::DAMAGED.into() })).collect())
+    }
+
+    /// Book files in a folder that aren't on the shelf yet.
+    pub fn look(&self, folder: &Path) -> Vec<PathBuf> {
+        let mut known: std::collections::HashSet<PathBuf> = self.shelf().books.into_iter().map(|b| b.path).collect();
+        known.extend(self.trouble().into_iter().filter(|t| t.1 > 1).map(|t| t.0));
+        let (mut out, mut todo) = (Vec::new(), vec![(folder.to_path_buf(), 0)]);
+        while let Some((dir, depth)) = todo.pop() {
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                // Links could go round in circles.
+                let Ok(kind) = e.file_type() else { continue };
+                if kind.is_dir() && depth < 8 {
+                    todo.push((e.path(), depth + 1));
+                } else if kind.is_file() && book::format(&e.path()).is_some_and(|f| f != "txt") && !known.contains(&e.path()) {
+                    out.push(e.path());
+                }
+            }
+            if out.len() > MOST_FOUND {
+                break;
+            }
+        }
+        out.sort();
+        out
+    }
+
+    fn file(&self, kind: &str, id: &str, ext: &str) -> Option<PathBuf> {
+        // Ids come back from the page: nothing but hex digits may reach a path.
+        (id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())).then(|| self.dir.join(kind).join(format!("{id}.{ext}")))
+    }
+
+    pub fn cover(&self, id: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.file("covers", id, "jpg")?).ok()
+    }
+
+    fn make_cover(&self, id: &str, b: &Book) -> bool {
+        let Some(file) = self.file("covers", id, "jpg") else { return false };
+        let picture = b.cover.as_ref().and_then(|c| b.source.get(c)).and_then(|f| shrink(&f.bytes));
+        picture.is_some_and(|p| write_safely(&file, &p, None).is_ok())
+    }
+
+    fn notes_file(&self, id: &str) -> Option<PathBuf> {
+        if id == "reader" { Some(self.dir.join("reader.json")) } else { self.file("marks", id, "json") }
+    }
+
+    /// The marks of a book, or the reading settings (`reader`). An error if there are some that
+    /// can't be read right now: taking that for none would lose them at the next save.
+    pub fn notes(&self, id: &str) -> Result<Notes, String> {
+        let Some(file) = self.notes_file(id) else { return Ok(Notes::Null) };
+        for _ in 0..20 {
+            match std::fs::read(&file) {
+                Ok(b) => {
+                    return Ok(serde_json::from_slice(&b).unwrap_or_else(|_| {
+                        let _ = std::fs::rename(&file, file.with_extension("damaged.json"));
+                        Notes::Null
+                    }));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Notes::Null),
+                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+        Err(BUSY.into())
+    }
+
+    /// Saves notes. `base` is what the page started from: what another window changed since then
+    /// is kept. Gives back what is now saved.
+    pub fn set_notes(&self, id: &str, base: &Notes, v: &Notes) -> Result<Notes, String> {
+        let file = self.notes_file(id).ok_or("No such book.")?;
+        let _busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = self.lock()?;
+        let v = merge(base, v, &self.notes(id)?);
+        let b = serde_json::to_vec(&v).map_err(|e| e.to_string())?;
+        if b.len() > MOST_NOTES {
+            return Err("Too many notes.".into());
+        }
+        write_safely(&file, &b, None).map_err(|e| e.to_string())?;
+        Ok(v)
+    }
+}
+
+/// `mine`, made from `base`, put together with what someone else made from it. Lists are merged
+/// item by item; of anything else, the one that was changed wins, and mine if both were.
+fn merge(base: &Notes, mine: &Notes, theirs: &Notes) -> Notes {
+    if theirs == base || theirs.is_null() {
+        return mine.clone();
+    }
+    match (mine, theirs) {
+        (Notes::Object(m), Notes::Object(t)) => {
+            let keys: std::collections::BTreeSet<_> = m.keys().chain(t.keys()).collect();
+            let get = |v: &Notes, k: &str| v.get(k).cloned().unwrap_or(Notes::Null);
+            keys.into_iter().map(|k| (k.clone(), merge(&get(base, k), &get(mine, k), &get(theirs, k)))).collect::<serde_json::Map<_, _>>().into()
+        }
+        (Notes::Array(m), Notes::Array(t)) => {
+            let none = Vec::new();
+            let b = base.as_array().unwrap_or(&none);
+            let mut out: Vec<_> = t.iter().filter(|x| m.contains(x) || !b.contains(x)).cloned().collect();
+            for x in m.iter().filter(|x| !b.contains(x)) {
+                if !out.contains(x) {
+                    out.push(x.clone());
+                }
+            }
+            out.into()
+        }
+        _ if mine == base => theirs.clone(),
+        _ => mine.clone(),
+    }
+}
+
+/// See [`Library::trying`].
+struct Trying(PathBuf, Option<std::fs::File>);
+
+impl Drop for Trying {
+    fn drop(&mut self) {
+        self.1 = None;
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn tag_name(s: &str) -> Option<String> {
+    let s: String = s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
+    (!s.is_empty()).then_some(s)
+}
+
+/// The same for the same contents: size, start and end, which hold a zip's list with checksums.
+fn id(path: &Path) -> Option<String> {
+    const PIECE: u64 = 1 << 20;
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok().filter(|m| m.is_file())?.len();
+    let mut h = Sha256::new();
+    h.update(len.to_le_bytes());
+    let mut b = Vec::new();
+    (&mut f).take(PIECE).read_to_end(&mut b).ok()?;
+    if len > PIECE {
+        f.seek(SeekFrom::Start(len.saturating_sub(PIECE).max(PIECE))).ok()?;
+        f.take(PIECE).read_to_end(&mut b).ok()?;
+    }
+    h.update(&b);
+    Some(h.finalize()[..16].iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// A cover as a small JPEG.
+fn shrink(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    (limits.max_image_width, limits.max_image_height, limits.max_alloc) = (Some(12_000), Some(12_000), Some(400 << 20));
+    r.limits(limits);
+    let img = r.decode().ok()?;
+    if img.width() < 40 || img.height() < 40 {
+        return None;
+    }
+    let mut out = Vec::new();
+    let small = if img.width() > 400 || img.height() > 1200 { img.resize(400, 1200, image::imageops::FilterType::CatmullRom) } else { img };
+    // Transparent covers are meant for white paper.
+    let mut paper = image::RgbaImage::from_pixel(small.width(), small.height(), image::Rgba([255; 4]));
+    image::imageops::overlay(&mut paper, &small.to_rgba8(), 0, 0);
+    let rgb = image::DynamicImage::ImageRgba8(paper).to_rgb8();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 86).encode_image(&rgb).ok()?;
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_books() {
+        let dir = std::env::temp_dir().join(format!("shorui-shelf-{}", std::process::id()));
+        let lib = Library::new(dir.join("data"));
+        let a = dir.join("a.txt");
+        let add = |p: &PathBuf| lib.add_all(&[p.clone()], true, 1).remove(0).unwrap();
+        std::fs::write(&a, "Chapter 1\n\nHello.").unwrap();
+        let e = add(&a);
+        assert_eq!((e.title.as_str(), e.format.as_str(), e.cover), ("a", "txt", false));
+        lib.change(|s| s.books[0].progress = 0.5).unwrap();
+        let note = serde_json::json!({"x": 1});
+        lib.set_notes(&e.id, &Notes::Null, &note).unwrap();
+        lib.tag(&[&e.id], "  Sea   stories ", true).unwrap();
+        lib.tag(&[&e.id, "x"], "Sea stories", true).unwrap();
+        assert!(lib.tag(&[&e.id], " ", true).is_err());
+        // Moved, and added again: still the same book.
+        let b = dir.join("b.txt");
+        std::fs::rename(&a, &b).unwrap();
+        let moved = add(&b);
+        assert_eq!((moved.id.as_str(), moved.progress, lib.shelf().books.len()), (e.id.as_str(), 0.5, 1));
+        assert_eq!(lib.notes(&e.id).unwrap()["x"], 1);
+        assert_eq!(moved.tags, ["Sea stories"]);
+        lib.retag("Sea stories", "Sea").unwrap();
+        assert_eq!(lib.shelf().books[0].tags, ["Sea"]);
+        lib.retag("Sea", "").unwrap();
+        assert!(lib.shelf().books[0].tags.is_empty());
+        for bad in ["../../x", "", "reader.json", "..", &"g".repeat(32)] {
+            assert!(lib.set_notes(bad, &Notes::Null, &Notes::Null).is_err() && lib.cover(bad).is_none());
+        }
+        // A damaged list falls back to the copy before it.
+        std::fs::write(dir.join("data/shelf.json"), "{").unwrap();
+        assert_eq!(lib.shelf().books.len(), 1);
+        // The next look, and the next change, still have it.
+        assert_eq!(lib.shelf().books.len(), 1);
+        lib.change(|s| s.folders.clear()).unwrap();
+        assert_eq!(lib.shelf().books.len(), 1);
+        // A list that another program holds is left alone.
+        let hold = |f: PathBuf| std::fs::File::options().read(true).share_mode(0).open(f).unwrap();
+        let held = hold(dir.join("data/shelf.json"));
+        assert!(lib.change(|s| s.books.clear()).is_err());
+        drop(held);
+        assert_eq!(lib.shelf().books.len(), 1);
+        // Nothing is saved while another window has the lock.
+        let held = hold(dir.join("data/lock"));
+        assert!(lib.change(|s| s.books.clear()).is_err());
+        drop(held);
+        assert_eq!(lib.shelf().books.len(), 1);
+        // So are notes.
+        let held = hold(lib.notes_file(&e.id).unwrap());
+        assert!(lib.notes(&e.id).is_err() && lib.set_notes(&e.id, &Notes::Null, &Notes::Null).is_err());
+        drop(held);
+        assert_eq!(lib.notes(&e.id).unwrap(), note);
+        // The same file, changed: place and notes stay. (The copy knew it by its old name.)
+        add(&b);
+        lib.change(|s| s.books[0].progress = 0.5).unwrap();
+        std::fs::write(&b, "Chapter 1\n\nHello there.").unwrap();
+        let changed = add(&b);
+        assert!(changed.id != e.id && changed.progress == 0.5 && lib.shelf().books.len() == 1);
+        assert_eq!(lib.notes(&changed.id).unwrap(), note);
+        // A book Shorui didn't survive twice is left alone, until it's added by hand.
+        let c = dir.join("more/c.fb2");
+        std::fs::create_dir_all(dir.join("more")).unwrap();
+        std::fs::write(&c, "x").unwrap();
+        for left in [1, 1, 0] {
+            let lib = Library::new(dir.join("data"));
+            assert_eq!(lib.look(&dir.join("more")).len(), left);
+            std::fs::write(dir.join("data/trying-1-x"), c.to_str().unwrap()).unwrap();
+        }
+        let _ = lib.add_all(std::slice::from_ref(&c), true, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two windows, each with threads of its own, lose nothing.
+    #[test]
+    fn many_at_once() {
+        let dir = std::env::temp_dir().join(format!("shorui-many-{}", std::process::id()));
+        let id = "0123456789abcdef0123456789abcdef";
+        std::thread::scope(|s| {
+            for w in 0..2 {
+                let lib = std::sync::Arc::new(Library::new(dir.clone()));
+                for t in 0..2 {
+                    let lib = lib.clone();
+                    s.spawn(move || {
+                        let mut base = Notes::Null;
+                        for i in 0..40 {
+                            let me = format!("{w}-{t}-{i}");
+                            lib.change(|s| s.folders.push(me.clone().into())).unwrap();
+                            let mut mine = if base.is_null() { serde_json::json!({"highlights": []}) } else { base.clone() };
+                            mine["highlights"].as_array_mut().unwrap().push(me.into());
+                            base = lib.set_notes(id, &base, &mine).unwrap();
+                        }
+                    });
+                }
+            }
+        });
+        let lib = Library::new(dir.clone());
+        assert_eq!((lib.shelf().folders.len(), lib.notes(id).unwrap()["highlights"].as_array().unwrap().len()), (160, 160));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merges() {
+        use serde_json::json;
+        let base = json!({"rtl": null, "highlights": [1, 2, 3]});
+        let mine = json!({"rtl": null, "highlights": [1, 3, 4]});
+        let theirs = json!({"rtl": true, "highlights": [2, 3, 5]});
+        assert_eq!(merge(&base, &mine, &theirs), json!({"rtl": true, "highlights": [3, 5, 4]}));
+        assert_eq!(merge(&base, &mine, &base), mine);
+    }
+}

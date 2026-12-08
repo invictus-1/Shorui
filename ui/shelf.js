@@ -1,0 +1,263 @@
+// The shelf: all books, with covers and how far you got.
+
+import { api, askName, closePopup, el, icon, iconButton, menu, percent, popup, say, tell } from './lib.js';
+
+const box = document.getElementById('shelf');
+const FILTERS = { all: 'All', reading: 'Reading', unread: 'Not started', finished: 'Finished' };
+const SORTS = { opened: 'Last read', added: 'Last added', title: 'Title', author: 'Author' };
+
+let books = [], folders = [], missing = new Set(), read = () => {}, prefs;
+// `tag` or `dir`: only the books of one category or folder.
+let show = { filter: 'all', find: '', tag: null, dir: null };
+let busy = null;
+let ui = null;
+
+const state = (b) => (b.finished ? 'finished' : b.progress > 0 ? 'reading' : 'unread');
+const order = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
+export function start(onread, settings) {
+  read = onread;
+  prefs = settings;
+  const input = el('input', { type: 'search', placeholder: 'Find a book', 'aria-label': 'Find a book', spellcheck: false, oninput: () => { show.find = input.value; draw(); } });
+  const sort = el('select', { 'aria-label': 'Sort by', onchange: () => { prefs.set('sort', sort.value); draw(); } }, Object.entries(SORTS).map(([v, t]) => el('option', { value: v }, t)));
+  sort.value = prefs.get('sort') in SORTS ? prefs.get('sort') : 'opened';
+  box.classList.toggle('sideless', !prefs.get('side'));
+  ui = {
+    input,
+    filters: el('div', { className: 'choice', role: 'radiogroup', 'aria-label': 'Show' }, Object.entries(FILTERS).map(([v, t]) =>
+      el('button', { role: 'radio', 'data-v': v, onclick: () => { show.filter = v; draw(); } }, t))),
+    tools: el('div', { className: 'tools' }),
+    status: el('p', { className: 'status', role: 'status' }),
+    body: el('div', { className: 'body' }),
+    side: el('nav', { className: 'side', 'aria-label': 'Categories and folders' }),
+  };
+  ui.tools.append(iconButton('side', 'Categories and folders', toggleSide), input, ui.filters, sort, el('span', { className: 'gap' }),
+    el('button', { onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); folderMenu(r); } }, icon('folder'), 'Folders'),
+    el('button', { className: 'main', onclick: () => tell('files') }, icon('plus'), 'Add books'));
+  box.replaceChildren(ui.tools, ui.status, el('div', { className: 'across' }, ui.side, ui.body));
+}
+
+/** On a narrow window the list is away until it's asked for. */
+function toggleSide() {
+  const on = !ui.side.offsetWidth;
+  box.classList.toggle('sideless', !on);
+  box.classList.toggle('sided', on);
+  prefs.set('side', on);
+}
+
+// ---- categories and folders -----------------------------------------------------------------------
+
+const low = (s) => s.toLowerCase();
+const dirOf = (b) => b.path.slice(0, b.path.lastIndexOf('\\'));
+const within = (dir, of) => low(dir) === low(of) || low(dir).startsWith(low(of).replace(/\\?$/, '\\'));
+const inPlace = (b) => (show.tag === null || b.tags.includes(show.tag)) && (show.dir === null || within(dirOf(b), show.dir));
+const tagList = () => [...new Set(books.flatMap((b) => b.tags))].sort(order.compare);
+
+function pick(tag, dir) {
+  Object.assign(show, { tag, dir });
+  draw();
+  ui.body.scrollTop = 0;
+  ui.side.querySelector('.on')?.focus();
+}
+
+/** Watched folders, and the folders of books added one by one. */
+function roots() {
+  const out = [];
+  for (const f of [...folders, ...new Set(books.map(dirOf))].sort((a, b) => a.length - b.length)) if (!out.some((r) => within(f, r))) out.push(f);
+  return out.filter((r) => books.some((b) => within(dirOf(b), r))).sort((a, b) => order.compare(leaf(a), leaf(b)));
+}
+const leaf = (dir) => dir.replace(/\\$/, '').split('\\').pop();
+
+function drawSide() {
+  const row = (name, count, on, go, options, depth = 0, tip = name) => el('button', {
+    className: on ? 'on' : '', 'aria-current': on && 'true', title: tip, style: `padding-left: ${10 + Math.min(depth, 6) * 14}px`, onclick: go,
+    oncontextmenu: (e) => { e.preventDefault(); if (options) { const r = e.currentTarget.getBoundingClientRect(); options(e.clientX || r.left, e.clientY || r.bottom); } },
+  }, el('span', {}, name), el('small', {}, String(count)));
+  const tops = roots(), only = tops.length === 1 && tops[0];
+  const folder = (dir, inside, depth) => {
+    const open = only === dir || (show.dir !== null && within(show.dir, dir));
+    const start = dir.replace(/\\$/, '').length + 1;
+    const kids = new Map();
+    for (const b of open ? inside : []) {
+      const d = dirOf(b) + '\\';
+      if (d.length <= start) continue;
+      const kid = d.slice(0, d.indexOf('\\', start));
+      if (!kids.has(low(kid))) kids.set(low(kid), [kid, []]);
+      kids.get(low(kid))[1].push(b);
+    }
+    return [row(leaf(dir), inside.length, show.dir !== null && low(show.dir) === low(dir), () => pick(null, dir), (x, y) => menu(x, y, [
+      { name: 'Put these books in a category', do: () => categories(inside, x, y) },
+    ]), depth, dir), ...[...kids.values()].sort((a, b) => order.compare(a[0], b[0])).flatMap(([k, list]) => folder(k, list, depth + 1))];
+  };
+  const tags = tagList();
+  ui.side.replaceChildren(
+    row('All books', books.length, show.tag === null && show.dir === null, () => pick(null, null)),
+    el('h2', {}, 'Categories'),
+    ...tags.map((t) => row(t, books.filter((b) => b.tags.includes(t)).length, show.tag === t, () => pick(t, null), (x, y) => menu(x, y, [
+      { name: 'Rename', do: () => askName(x, y, 'New name', t, (to) => retag(t, to)) },
+      { name: 'Remove this category', danger: true, do: () => retag(t, '') },
+    ]))),
+    ...(tags.length ? [] : [el('p', {}, 'Right-click a book to put it in a category.')]),
+    el('h2', {}, 'Folders'),
+    ...tops.flatMap((r) => folder(r, books.filter((b) => within(dirOf(b), r)), 0)));
+}
+
+async function retag(from, to) {
+  const had = books.filter((b) => b.tags.includes(from)).map((b) => b.id);
+  await api('retag', { from, to });
+  if (show.tag === from) show.tag = to || null;
+  await refresh();
+  if (!to) say('Category removed. The books are still on the shelf.', { name: 'Undo', do: async () => { await api('tag', { ids: had, tag: from, on: true }); refresh(); } });
+}
+
+/** Ticks for every category, and a field for a new one. */
+function categories(list, x, y) {
+  const ids = list.map((b) => b.id);
+  const put = async (tag, on) => {
+    try { await api('tag', { ids, tag, on }); } catch (e) { say(e.message); }
+    await refresh();
+  };
+  const fresh = el('input', { type: 'text', placeholder: 'New category', 'aria-label': 'New category', maxLength: 60, spellcheck: false });
+  popup(x, y, el('form', { className: 'naming tags', onsubmit: async (e) => {
+    e.preventDefault();
+    const tag = fresh.value.trim();
+    closePopup();
+    if (tag) await put(tag, true);
+  } },
+  el('div', { className: 'ticks' }, tagList().map((t) => {
+    const n = list.filter((b) => b.tags.includes(t)).length;
+    const tick = el('input', { type: 'checkbox', checked: n === list.length, indeterminate: n > 0 && n < list.length, onchange: () => put(t, tick.checked) });
+    return el('label', {}, tick, el('span', {}, t));
+  })), fresh, el('button', { className: 'main' }, 'OK')));
+  fresh.focus();
+}
+
+function folderMenu(r) {
+  menu(r.left, r.bottom + 6, [
+    { name: 'Add a folder', do: () => tell('folder') },
+    ...folders.map((f) => ({
+      name: `Stop watching ${f}`,
+      do: async () => {
+        await api('drop-folder', { folder: f });
+        await refresh();
+        say('New books in that folder are no longer added. Those on the shelf stay.');
+      },
+    })),
+  ]);
+}
+
+export async function refresh() {
+  const s = await api('shelf');
+  books = s.books;
+  folders = s.folders;
+  draw();
+}
+
+/** Looks for new books in the folders, and for books whose file is gone. */
+export async function look() {
+  const r = await api('look').catch(() => null);
+  if (!r) return;
+  missing = new Set(r.missing);
+  if (r.new) say(r.new === 1 ? 'One new book.' : `${r.new} new books.`);
+  await refresh();
+}
+
+/** News from the threads that add books. */
+export async function news(e) {
+  busy = e.of > 0 ? `Adding books: ${e.done} of ${e.of}` : null;
+  await refresh();
+  if (e.empty) say('There are no books in that folder yet. New ones will be added when they come.');
+  if (!e.bad?.length) return;
+  say(e.bad.length === 1 ? e.bad[0] : `${e.bad.length} files couldn't be added. The first: ${e.bad[0]}`);
+}
+
+export const focus = () => (box.querySelector('.card') ?? box).focus();
+export const find = () => { ui.input.focus(); ui.input.select(); };
+
+function draw() {
+  ui.status.textContent = busy ?? '';
+  ui.tools.classList.toggle('bare', !books.length);
+  ui.side.hidden = !books.length;
+  for (const b of ui.filters.children) b.setAttribute('aria-checked', String(b.dataset.v === show.filter));
+  if (!books.length) {
+    ui.body.replaceChildren(el('div', { className: 'empty' },
+      el('h1', {}, 'Drop books anywhere'),
+      el('p', {}, 'EPUB, MOBI, AZW3, FB2, CBZ comics and text files'),
+      el('div', { className: 'row' }, el('button', { className: 'main', onclick: () => tell('files') }, 'Add books'), el('button', { onclick: () => tell('folder') }, 'Add a folder')),
+      el('p', { className: 'small' }, 'Books stay where they are on your PC. Copy-protected ones only open in the shop\'s own app.')));
+    return;
+  }
+  // The last book of a category or folder may have gone.
+  if (!books.some(inPlace)) Object.assign(show, { tag: null, dir: null });
+  drawSide();
+  const words = show.find.toLowerCase().split(/\s+/).filter(Boolean);
+  const plain = !words.length && show.filter === 'all' && show.tag === null && show.dir === null;
+  const list = books.filter((b) => {
+    const text = `${b.title} ${b.author} ${b.series} ${b.tags.join(' ')}`.toLowerCase();
+    return inPlace(b) && (show.filter === 'all' || state(b) === show.filter) && words.every((w) => text.includes(w));
+  });
+  const by = {
+    opened: (a, b) => b.opened - a.opened || b.added - a.added || order.compare(a.title, b.title),
+    added: (a, b) => b.added - a.added || order.compare(a.title, b.title),
+    title: (a, b) => order.compare(a.title, b.title),
+    author: (a, b) => order.compare(a.author || '￿', b.author || '￿') || order.compare(a.series, b.series) || a.number - b.number || order.compare(a.title, b.title),
+  }[prefs.get('sort')] ?? ((a, b) => b.opened - a.opened);
+  list.sort(by);
+  const now = plain ? books.filter((b) => state(b) === 'reading').sort((a, b) => b.opened - a.opened).slice(0, 3) : [];
+  ui.body.replaceChildren(...[
+    now.length && el('h2', {}, 'Continue reading'),
+    now.length && el('div', { className: 'now' }, now.map(big)),
+    now.length && el('h2', {}, 'All books'),
+    list.length ? el('div', { className: 'grid' }, list.map(card)) : el('p', { className: 'none' }, 'No books like that.'),
+  ].filter(Boolean));
+}
+
+function cover(b) {
+  if (b.cover) return el('img', { className: 'cover', src: `/cover/${b.id}`, alt: '', loading: 'lazy', draggable: false });
+  return el('div', { className: 'cover made', 'data-hue': parseInt(b.id[0], 16) % 4 }, el('strong', {}, b.title), el('span', {}, b.author));
+}
+
+const bar = (b) => {
+  const p = el('div', { className: 'bar-line' }, el('i', {}));
+  p.firstChild.style.width = percent(b.progress);
+  return p;
+};
+
+function meta(b) {
+  if (missing.has(b.id)) return 'File not found';
+  return { finished: 'Finished', reading: percent(b.progress), unread: b.format.toUpperCase() }[state(b)];
+}
+
+function about(b) {
+  const series = b.series ? `${b.series}${b.number ? ` ${b.number}` : ''}` : '';
+  return [b.title, b.author, series, b.path].filter(Boolean).join('\n');
+}
+
+function options(b, x, y) {
+  const done = async (on) => { await api('finished', { id: b.id, on }); refresh(); };
+  menu(x, y, [
+    { name: b.progress > 0 && !b.finished ? 'Continue reading' : 'Read', do: () => read(b.id) },
+    b.finished ? { name: 'Mark as not finished', do: () => done(false) } : { name: 'Mark as finished', do: () => done(true) },
+    { name: 'Categories', do: () => categories([b], x, y) },
+    { name: 'Show in folder', do: () => api('show', { id: b.id }).catch((e) => say(e.message)) },
+    { name: 'Remove from the shelf', danger: true, do: async () => {
+      await api('remove', { id: b.id });
+      await refresh();
+      say('Removed from the shelf. The file itself is still there.', { name: 'Undo', do: async () => { await api('restore', { id: b.id }); refresh(); } });
+    } },
+  ]);
+}
+
+function card(b) {
+  return el('div', { className: 'book' + (missing.has(b.id) ? ' missing' : '') },
+    el('button', { className: 'card', title: about(b), onclick: () => read(b.id), oncontextmenu: (e) => { e.preventDefault(); options(b, e.clientX, e.clientY); } },
+      el('div', { className: 'slot' }, el('div', { className: 'stand' }, cover(b), state(b) === 'reading' && bar(b))),
+      el('span', { className: 'name' }, b.title),
+      el('small', {}, [b.author, meta(b)].filter(Boolean).join(' · '))),
+    iconButton('more', 'Options', (e) => { const r = e.currentTarget.getBoundingClientRect(); options(b, r.left, r.bottom + 4); }));
+}
+
+function big(b) {
+  return el('button', { className: 'big', title: about(b), onclick: () => read(b.id), oncontextmenu: (e) => { e.preventDefault(); options(b, e.clientX, e.clientY); } },
+    cover(b), el('div', {}, el('span', { className: 'name' }, b.title), el('small', {}, b.author), bar(b), el('small', {}, meta(b))));
+}

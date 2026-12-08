@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod books;
 mod neural;
 mod ocr;
 mod print;
@@ -15,6 +16,15 @@ use std::{ffi::OsString, path::PathBuf, time::Instant};
 
 fn main() -> eframe::Result {
     let t0 = Instant::now();
+    // A thread reading a damaged book may fail, and the book is refused. Any other panic ends
+    // Shorui on the spot.
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        report(info);
+        if std::thread::current().name() != Some(books::THREAD) {
+            std::process::abort();
+        }
+    }));
     let (options, files): (Vec<OsString>, Vec<OsString>) =
         std::env::args_os().skip(1).partition(|a| a.as_encoded_bytes().starts_with(b"--"));
     let mut files: Vec<PathBuf> =
@@ -33,7 +43,8 @@ fn main() -> eframe::Result {
         }
     }
     let saved = settings::Settings::load();
-    let restored = files.is_empty() && first && saved.restore_session;
+    let books: Vec<PathBuf> = files.extract_if(.., |f| books::is_book(f)).collect();
+    let restored = files.is_empty() && books.is_empty() && first && saved.restore_session;
     if restored {
         // Nothing asked for: bring back the tabs from last time.
         files = saved.session.iter().map(|s| s.0.clone()).collect();
@@ -71,6 +82,6 @@ fn main() -> eframe::Result {
         "Shorui",
         native,
         Some(ctx),
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, app::Launch { files, restored, first, show_settings, inbox }, t0, gens, req, resp)))),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, app::Launch { files, books, restored, first, show_settings, inbox }, t0, gens, req, resp)))),
     )
 }

@@ -61,7 +61,10 @@ pub fn apply(ctx: &egui::Context) {
     let mut load = |name: &str, files: &[&str]| -> bool {
         for f in files {
             if let Ok(bytes) = std::fs::read(dir.join(f)) {
-                fonts.font_data.insert(name.to_owned(), Arc::new(FontData::from_owned(bytes)));
+                let mut font = FontData::from_owned(bytes);
+                // Yu Gothic UI is the second font in there. It sits on the same line as Segoe UI.
+                font.index = (*f == "YuGothR.ttc") as u32;
+                fonts.font_data.insert(name.to_owned(), Arc::new(font));
                 return true;
             }
         }
@@ -198,6 +201,7 @@ pub enum Icon {
     Present,
     Star,
     StarFilled,
+    Book,
 }
 
 /// Draws a 16px outline icon centred on `c` with a 1.5px stroke.
@@ -230,6 +234,10 @@ pub fn paint_icon(p: &Painter, c: Pos2, icon: Icon, color: Color32) {
             seg((0.0, -6.5), (0.0, 2.5));
             poly(&[(-3.5, -1.0), (0.0, 2.5), (3.5, -1.0)]);
             poly(&[(-6.5, 3.0), (-6.5, 6.0), (6.5, 6.0), (6.5, 3.0)]);
+        }
+        Icon::Book => {
+            poly(&[(0.0, -4.0), (-2.5, -5.5), (-7.0, -5.5), (-7.0, 4.5), (-2.5, 4.5), (0.0, 6.0), (2.5, 4.5), (7.0, 4.5), (7.0, -5.5), (2.5, -5.5), (0.0, -4.0)]);
+            seg((0.0, -4.0), (0.0, 6.0));
         }
         Icon::Minus => seg((-5.0, 0.0), (5.0, 0.0)),
         Icon::Plus => {

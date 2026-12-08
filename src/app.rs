@@ -12,6 +12,7 @@ use egui::{
 };
 
 use crate::{
+    books::{self, Books, Wish},
     neural,
     ocr::Kind,
     render::{DocId, Edit, Gens, Link, Markup, OutlineItem, PageText, Req, Resp, TILE, line_rects},
@@ -618,6 +619,7 @@ fn ago(when: u64) -> String {
 enum Action {
     OpenDialog,
     Open(PathBuf),
+    OpenFiles(Vec<PathBuf>),
     Save,
     SaveAs,
     Close(usize),
@@ -657,6 +659,11 @@ enum Action {
     ShowInFolder(PathBuf),
     Side(SideTab),
     ShowHit(usize),
+    /// Show the Books section, or the PDFs.
+    Books(bool),
+    FullScreen(bool),
+    /// In Books, Esc and Ctrl+W without the page having the keyboard.
+    BookBack,
 }
 
 enum Confirm {
@@ -667,6 +674,8 @@ enum Confirm {
 /// How Shorui was started.
 pub struct Launch {
     pub files: Vec<PathBuf>,
+    /// Books to open, see [`crate::books`].
+    pub books: Vec<PathBuf>,
     /// `files` are the tabs from last time.
     pub restored: bool,
     /// The first Shorui window, see [`single`].
@@ -791,6 +800,14 @@ pub struct App {
     ocr_error: Option<String>,
     /// The native window, once known. Its saved place is restored on the first frame.
     hwnd: Option<isize>,
+    /// Started when first shown.
+    books: Option<Books>,
+    /// The Books section is in front, not the PDFs.
+    books_open: bool,
+    /// The book being read, for the window's title.
+    book_title: String,
+    /// A book fills the screen.
+    full: bool,
 }
 
 impl App {
@@ -874,7 +891,17 @@ impl App {
             ocr_download: None,
             ocr_error: None,
             hwnd: None,
+            books: None,
+            books_open: false,
+            book_title: String::new(),
+            full: false,
         };
+        // Books was in front last time, and nothing else was asked for.
+        app.books_open = app.selftest.is_none() && app.settings.books && (launch.restored || launch.files.is_empty());
+        if !launch.books.is_empty() {
+            app.books_open = true;
+            app.books(&cc.egui_ctx).add(launch.books, true);
+        }
         app.seen.refresh(&app.settings.recent, &cc.egui_ctx);
         if app.selftest.is_none() {
             std::thread::spawn(updates::tidy);
@@ -957,7 +984,12 @@ impl App {
         }
     }
 
+    fn books(&mut self, ctx: &egui::Context) -> &mut Books {
+        self.books.get_or_insert_with(|| Books::new(ctx))
+    }
+
     fn open(&mut self, path: PathBuf) {
+        self.books_open = false;
         let path = std::path::absolute(&path).unwrap_or(path);
         let key = |p: &Path| p.to_string_lossy().to_lowercase();
         if let Some(i) = self.docs.iter().position(|d| key(&d.path) == key(&path)) {
@@ -980,6 +1012,96 @@ impl App {
         self.docs.push(doc);
         let _ = self.req.send(Req::Open { id, path, password: None });
         self.activate(self.docs.len() - 1);
+    }
+
+    /// PDFs become tabs. Books go on the shelf, and one of them opens.
+    fn open_all(&mut self, ctx: &egui::Context, files: Vec<PathBuf>) {
+        let (books, pdfs): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| books::is_book(f));
+        for f in pdfs {
+            self.open(f);
+        }
+        if !books.is_empty() {
+            self.set_present(ctx, false);
+            self.books_open = true;
+            let read = books.len() == 1;
+            self.books(ctx).add(books, read);
+        }
+    }
+
+    fn set_full(&mut self, ctx: &egui::Context, on: bool) {
+        if self.full != on {
+            self.full = on;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+            if let Some(b) = &self.books {
+                b.event(serde_json::json!({"type": "full", "on": on}));
+            }
+        }
+    }
+
+    /// What the Books page wants from the window.
+    fn book_wishes(&mut self, actions: &mut Vec<Action>) {
+        for w in self.books.as_mut().map(Books::wishes).unwrap_or_default() {
+            let books = self.books.as_ref().expect("it just answered");
+            match w {
+                Wish::AddFiles => {
+                    if let Some(files) = rfd::FileDialog::new().add_filter("Books", &books::KINDS).pick_files() {
+                        let read = files.len() == 1;
+                        books.add(files, read);
+                    }
+                }
+                Wish::AddFolder => {
+                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                        books.add_folder(dir);
+                    }
+                }
+                Wish::SaveNotes(name, text) => {
+                    let name: String = name.chars().map(|c| if c.is_control() || "\\/:*?\"<>|".contains(c) { ' ' } else { c }).take(120).collect();
+                    let dialog = rfd::FileDialog::new().add_filter("Markdown", &["md"]).add_filter("Text", &["txt"]);
+                    if let Some(p) = dialog.set_file_name(format!("{}.md", name.trim())).save_file() {
+                        books.say(&match settings::write_safely(&p, text.as_bytes(), None) {
+                            Ok(()) => "Notes saved.".to_string(),
+                            Err(e) => format!("The notes couldn't be saved: {e}"),
+                        });
+                    }
+                }
+                Wish::Dropped(files) => actions.extend((!files.is_empty()).then_some(Action::OpenFiles(files))),
+                Wish::Title(t) => self.book_title = t,
+                Wish::FullScreen(on) => actions.push(Action::FullScreen(on)),
+                Wish::Key(k) => actions.extend(match k.as_str() {
+                    "open" => Some(Action::OpenDialog),
+                    "settings" => Some(Action::Settings),
+                    "pdfs" => Some(Action::Books(false)),
+                    "tab" if !self.docs.is_empty() => Some(Action::Books(false)),
+                    _ => None,
+                }),
+                Wish::Event(_) | Wish::Ready | Wish::Broken => {}
+            }
+        }
+    }
+
+    /// The Books page, over the whole area below the tabs.
+    fn books_area(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
+        let rect = ui.max_rect();
+        let ctx = ui.ctx().clone();
+        // A page that gets the keyboard before the window is on screen leaves the title bar grey.
+        if ctx.cumulative_pass_nr() < 4 {
+            return ctx.request_repaint();
+        }
+        let covered = self.settings_open || self.update_popup || self.confirm.is_some() || self.password_prompt.is_some();
+        let px = ctx.pixels_per_point();
+        let at = |v: f32| (v * px).round() as i32;
+        let books = self.books(&ctx);
+        books.place(frame, [at(rect.min.x), at(rect.min.y), at(rect.width()), at(rect.height())], !covered);
+        if books.failed {
+            ui.painter().text(rect.center() - vec2(0.0, 24.0), Align2::CENTER_CENTER, "Books need Microsoft's WebView2, which is missing on this PC.", theme::body(), INK);
+            let button = Rect::from_center_size(rect.center() + vec2(0.0, 20.0), vec2(140.0, 32.0));
+            if ui.put(button, egui::Button::new(RichText::new("Get WebView2").font(theme::label()))).clicked() {
+                settings::open_url("https://developer.microsoft.com/microsoft-edge/webview2/consumer/");
+            }
+        } else if !covered && ctx.input(|i| i.viewport().focused == Some(true)) {
+            // Back from another window, say: the page is what you type into.
+            books.focus();
+        }
     }
 
     fn activate(&mut self, i: usize) {
@@ -1106,6 +1228,10 @@ impl App {
     }
 
     fn say(&mut self, text: impl Into<String>, error: bool, now: f64) {
+        if let Some(b) = self.books.as_ref().filter(|_| self.books_open) {
+            // The page would lie over it.
+            return b.say(&text.into());
+        }
         self.toast = Some(Toast { text: text.into(), until: now + if error { 6.0 } else { 2.0 }, error });
     }
 
@@ -1297,6 +1423,28 @@ impl App {
             return;
         }
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+        if self.present.is_none() && ctx.input_mut(|i| i.consume_key(ctrl_shift, Key::B)) {
+            actions.push(Action::Books(!self.books_open));
+            return;
+        }
+        if self.books_open {
+            // The page has its own keys. These are for when it isn't the one typed into.
+            ctx.input_mut(|i| {
+                if i.consume_key(Modifiers::COMMAND, Key::O) {
+                    actions.push(Action::OpenDialog);
+                }
+                if i.consume_key(Modifiers::COMMAND, Key::Comma) {
+                    actions.push(Action::Settings);
+                }
+                if i.consume_key(Modifiers::COMMAND, Key::W) || i.consume_key(Modifiers::NONE, Key::Escape) {
+                    actions.push(Action::BookBack);
+                }
+                if !self.docs.is_empty() && i.consume_key(Modifiers::CTRL, Key::Tab) {
+                    actions.push(Action::Books(false));
+                }
+            });
+            return;
+        }
         if self.present.is_some() {
             // Presentation mode: keys turn pages; Esc or F5 goes back.
             ctx.input_mut(|i| {
@@ -1471,13 +1619,26 @@ impl App {
         for a in actions {
             match a {
                 Action::OpenDialog => {
-                    if let Some(files) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).pick_files() {
-                        for f in files {
-                            self.open(f);
-                        }
+                    let mut kinds = vec!["pdf"];
+                    kinds.extend(books::KINDS);
+                    let dialog = rfd::FileDialog::new().add_filter("PDFs and books", &kinds).add_filter("PDF", &["pdf"]).add_filter("Books", &books::KINDS);
+                    let files = dialog.pick_files().unwrap_or_default();
+                    self.open_all(ctx, files);
+                }
+                Action::Open(p) => self.open_all(ctx, vec![p]),
+                Action::OpenFiles(files) => self.open_all(ctx, files),
+                Action::Books(on) => {
+                    self.books_open = on;
+                    if on {
+                        self.books(ctx);
                     }
                 }
-                Action::Open(p) => self.open(p),
+                Action::FullScreen(on) => self.set_full(ctx, on),
+                Action::BookBack => {
+                    if let Some(b) = &self.books {
+                        b.event(serde_json::json!({"type": "back"}));
+                    }
+                }
                 Action::Save => {
                     if let Some(d) = self.docs.get(self.active) {
                         if d.dirty {
@@ -1754,17 +1915,20 @@ impl App {
     fn tab_bar(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = SPACE_1;
-            if theme::icon_button(ui, Icon::Sidebar, "Thumbnails  Ctrl+B", true, self.sidebar && !self.docs.is_empty())
+            if theme::icon_button(ui, Icon::Sidebar, "Thumbnails  Ctrl+B", true, self.sidebar && !self.docs.is_empty() && !self.books_open)
                 .clicked()
             {
-                actions.push(Action::ToggleSidebar);
+                actions.push(if self.books_open { Action::Books(false) } else { Action::ToggleSidebar });
+            }
+            if theme::icon_button(ui, Icon::Book, "Books  Ctrl+Shift+B", true, self.books_open).clicked() {
+                actions.push(Action::Books(!self.books_open));
             }
             let n = self.docs.len().max(1) as f32;
             let avail = ui.available_width() - 80.0;
             let tab_w = ((avail - SPACE_1 * n) / n).clamp(48.0, 220.0);
             for (i, d) in self.docs.iter().enumerate() {
                 let (rect, resp) = ui.allocate_exact_size(vec2(tab_w, 30.0), Sense::click());
-                let active = i == self.active;
+                let active = i == self.active && !self.books_open;
                 let hovered = resp.hovered();
                 let p = ui.painter();
                 let r = CornerRadius::same(RADIUS_MD);
@@ -1802,7 +1966,8 @@ impl App {
             if theme::icon_button(ui, Icon::Plus, "Open  Ctrl+O", true, false).clicked() {
                 actions.push(Action::OpenDialog);
             }
-            if !self.docs.is_empty() {
+            // Its menu would open behind the Books page.
+            if !self.docs.is_empty() && !self.books_open {
                 let resp = theme::icon_button(ui, Icon::Clock, "Recent files", true, false);
                 egui::Popup::menu(&resp).show(|ui| {
                     ui.set_min_width(260.0);
@@ -1961,8 +2126,10 @@ impl App {
                 }
                 return;
             }
+            // What comes after it has to fit too.
+            let width = (ui.available_width() - 300.0).clamp(64.0, 180.0);
             let field = ui.add(
-                egui::TextEdit::singleline(&mut d.query).desired_width(180.0).hint_text("Find").font(theme::body()),
+                egui::TextEdit::singleline(&mut d.query).desired_width(width).hint_text("Find").font(theme::body()),
             );
             if d.focus_search {
                 d.focus_search = false;
@@ -2004,7 +2171,10 @@ impl App {
                     None => format!("{at} / {}{more}", d.hits.len()),
                 }
             };
-            ui.label(RichText::new(status).font(theme::readout()).color(INK_MUTED));
+            ui.scope(|ui| {
+                ui.set_max_width((ui.available_width() - 128.0).max(0.0));
+                ui.add(egui::Label::new(RichText::new(status).font(theme::readout()).color(INK_MUTED)).truncate());
+            });
             let any = !d.hits.is_empty();
             if theme::icon_button(ui, Icon::Up, "Previous match  Shift+Enter", any, false).clicked() && any {
                 actions.push(Action::SearchStep(-1));
@@ -2313,9 +2483,16 @@ impl App {
         let cx = rect.center().x;
 
         let p = ui.painter();
-        p.text(pos2(cx, top + 20.0), Align2::CENTER_CENTER, "Drop a PDF anywhere", theme::display(), INK);
+        p.text(pos2(cx, top + 20.0), Align2::CENTER_CENTER, "Drop a PDF or a book anywhere", theme::display(), INK);
         p.text(pos2(cx, top + 54.0), Align2::CENTER_CENTER, "or open one with Ctrl+O", theme::body(), INK_MUTED);
-        let button = Rect::from_center_size(pos2(cx, top + 100.0), vec2(96.0, 32.0));
+        let button = Rect::from_center_size(pos2(cx + 54.0, top + 100.0), vec2(96.0, 32.0));
+        let resp = ui.interact(button, Id::unique("empty-books"), Sense::click());
+        ui.painter().rect(button, CornerRadius::same(RADIUS_MD), if resp.hovered() { BG_300 } else { BG_200 }, Stroke::new(1.0, LINE_STRONG), StrokeKind::Inside);
+        ui.painter().text(button.center(), Align2::CENTER_CENTER, "Books", theme::label(), INK);
+        if resp.clicked() {
+            actions.push(Action::Books(true));
+        }
+        let button = button.translate(vec2(-108.0, 0.0));
         let resp = ui.interact(button, Id::unique("empty-open"), Sense::click());
         let p = ui.painter();
         p.rect_filled(button, CornerRadius::same(RADIUS_MD), ACCENT);
@@ -3016,7 +3193,8 @@ impl App {
         let primary =
             |text: &str| egui::Button::new(RichText::new(text).font(theme::label()).color(ON_ACCENT)).fill(ACCENT);
         let plain = |text: &str| egui::Button::new(RichText::new(text).font(theme::label()));
-        let max_h = (ctx.content_rect().height() - 120.0).max(240.0);
+        // The title, "Done" and some air stay outside of what scrolls.
+        let max_h = (ctx.content_rect().height() - 180.0).max(160.0);
         let modal = egui::Modal::new(Id::unique("settings")).frame(theme::modal_frame()).show(ctx, |ui| {
             ui.set_width(460.0);
             ui.spacing_mut().item_spacing.y = SPACE_2;
@@ -3136,12 +3314,12 @@ impl App {
 
             section(ui, "Default app");
             ui.horizontal(|ui| {
-                if ui.add(plain("Make Shorui the default PDF app")).clicked() {
+                if ui.add(plain("Choose what Shorui opens")).clicked() {
                     settings::open_default_apps();
                 }
             });
             ui.label(
-                RichText::new("Opens Windows Settings. Set .pdf to Shorui there; Windows doesn't let apps do it for you.")
+                RichText::new("Opens Windows Settings, where you can set .pdf, .epub and others to Shorui.")
                     .font(theme::caption())
                     .color(INK_MUTED),
             );
@@ -3217,6 +3395,12 @@ impl App {
                 }
             });
         });
+        // It finds its size over a few frames.
+        let height = modal.response.rect.height();
+        let id = Id::unique("settings-height");
+        if ctx.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<f32>(id), height)) != height {
+            ctx.request_repaint();
+        }
         if close || modal.should_close() {
             self.settings_open = false;
         }
@@ -3889,6 +4073,7 @@ impl eframe::App for App {
         } else {
             Vec::new()
         };
+        self.settings.books = self.books_open;
         self.settings.save();
         if let Some(setup) = self.setup.take() {
             let _ = std::process::Command::new(setup).spawn();
@@ -3912,7 +4097,7 @@ impl eframe::App for App {
                 }
                 // Keep track of where it is, so it can be saved when Shorui closes. Presentation
                 // mode's full screen isn't a place to come back to.
-                Some(h) if self.present.is_none() => {
+                Some(h) if self.present.is_none() && !self.full => {
                     if let Some(p) = crate::window::read(h) {
                         self.settings.window = Some(p);
                     }
@@ -3935,9 +4120,11 @@ impl eframe::App for App {
         }
 
         let mut actions = Vec::new();
-        for f in ctx.input(|i| i.raw.dropped_files.clone()) {
-            actions.push(Action::Open(f.path().to_path_buf()));
+        let dropped: Vec<_> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        if !dropped.is_empty() {
+            actions.push(Action::OpenFiles(dropped));
         }
+        self.book_wishes(&mut actions);
         // Files opened from Explorer while this window was already up.
         while let Ok(p) = self.inbox.try_recv() {
             actions.push(if p.as_os_str() == single::SETTINGS { Action::Settings } else { Action::Open(p) });
@@ -3956,12 +4143,12 @@ impl eframe::App for App {
         }
 
         let bar = |fill: Color32| egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(SPACE_2 as i8, 0));
-        if self.present.is_none() {
+        if self.present.is_none() && !self.full {
             egui::Panel::top("tabs").exact_size(40.0).frame(bar(BG_100)).show_separator_line(false).show(ui, |ui| {
                 self.tab_bar(ui, &mut actions);
             });
         }
-        if !self.docs.is_empty() && self.present.is_none() {
+        if !self.docs.is_empty() && self.present.is_none() && !self.books_open {
             egui::Panel::top("toolbar")
                 .exact_size(44.0)
                 .frame(bar(BG_200))
@@ -3976,7 +4163,15 @@ impl eframe::App for App {
                     .show(ui, |ui| self.sidebar(ui, &mut actions));
             }
         }
-        egui::CentralPanel::no_frame().show(ui, |ui| self.viewer(ui, &mut actions));
+        if self.books_open {
+            egui::CentralPanel::no_frame().show(ui, |ui| self.books_area(ui, frame));
+        } else {
+            self.set_full(&ctx, false);
+            if let Some(b) = &mut self.books {
+                b.hide();
+            }
+            egui::CentralPanel::no_frame().show(ui, |ui| self.viewer(ui, &mut actions));
+        }
 
         self.flush_thumbs();
         self.poll_update(&ctx, now);
@@ -3994,6 +4189,8 @@ impl eframe::App for App {
         }
 
         let title = match self.docs.get(self.active) {
+            _ if self.books_open && self.book_title.is_empty() => "Books - Shorui".to_string(),
+            _ if self.books_open => format!("{} - Shorui", self.book_title),
             Some(d) => format!("{}{} - Shorui", d.title, if d.dirty { " (edited)" } else { "" }),
             None => "Shorui".to_string(),
         };

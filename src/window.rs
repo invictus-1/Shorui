@@ -4,12 +4,13 @@
 //! while the window is maximized or minimized, so un-maximizing after a restart goes back to
 //! the right place.
 
+use windows::core::PCWSTR;
 use windows::Win32::{
     Foundation::{HWND, RECT},
     Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect},
     UI::WindowsAndMessaging::{
-        GetWindowPlacement, SW_HIDE, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SetWindowPlacement, WINDOWPLACEMENT,
-        WPF_RESTORETOMAXIMIZED,
+        DestroyWindow, FindWindowExW, GetWindowPlacement, SW_HIDE, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SetWindowPlacement,
+        WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED,
     },
 };
 
@@ -42,6 +43,16 @@ pub fn hwnd(frame: &eframe::Frame) -> Option<isize> {
     match frame.window_handle().ok()?.as_raw() {
         RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
         _ => None,
+    }
+}
+
+/// Removes the window of this class from inside ours, if there is one.
+pub fn remove_child(frame: &eframe::Frame, class: PCWSTR) {
+    let Some(parent) = hwnd(frame) else { return };
+    unsafe {
+        if let Ok(child) = FindWindowExW(Some(HWND(parent as *mut _)), None, class, PCWSTR::null()) {
+            let _ = DestroyWindow(child);
+        }
     }
 }
 

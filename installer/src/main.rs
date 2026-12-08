@@ -222,6 +222,9 @@ fn install(o: &Opts, progress: &dyn Fn(&str, f32)) -> Result<(), String> {
     Ok(())
 }
 
+/// Book files Shorui is offered for.
+const BOOKS: [&str; 7] = [".epub", ".mobi", ".azw3", ".azw", ".fb2", ".fbz", ".cbz"];
+
 fn register(o: &Opts, exe: &Path, uninstaller: &Path, size: u64) -> std::io::Result<()> {
     use winreg::{RegKey, enums::HKEY_CURRENT_USER};
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
@@ -252,10 +255,24 @@ fn register(o: &Opts, exe: &Path, uninstaller: &Path, size: u64) -> std::io::Res
     let (k, _) = hkcu.create_subkey(r"Software\Classes\Applications\shorui.exe\SupportedTypes")?;
     k.set_value(".pdf", &"")?;
 
+    // The same for books.
+    let (k, _) = hkcu.create_subkey(r"Software\Classes\Shorui.book")?;
+    k.set_value("", &"Book")?;
+    let (k, _) = hkcu.create_subkey(r"Software\Classes\Shorui.book\shell\open\command")?;
+    k.set_value("", &open_cmd)?;
+    let (types, _) = hkcu.create_subkey(r"Software\Classes\Applications\shorui.exe\SupportedTypes")?;
+    let (defaults, _) = hkcu.create_subkey(r"Software\Shorui\Capabilities\FileAssociations")?;
+    for ext in BOOKS {
+        let (k, _) = hkcu.create_subkey(format!(r"Software\Classes\{ext}\OpenWithProgids"))?;
+        k.set_value("Shorui.book", &"")?;
+        types.set_value(ext, &"")?;
+        defaults.set_value(ext, &"Shorui.book")?;
+    }
+
     // Lists Shorui on Windows' "Default apps" page, where the user can make it the default.
     let (k, _) = hkcu.create_subkey(r"Software\Shorui\Capabilities")?;
     k.set_value("ApplicationName", &"Shorui")?;
-    k.set_value("ApplicationDescription", &"A fast PDF reader and editor.")?;
+    k.set_value("ApplicationDescription", &"A fast PDF reader and editor, and a bookshelf.")?;
     let (k, _) = hkcu.create_subkey(r"Software\Shorui\Capabilities\FileAssociations")?;
     k.set_value(".pdf", &"Shorui.pdf")?;
     let (k, _) = hkcu.create_subkey(r"Software\RegisteredApplications")?;
@@ -283,9 +300,10 @@ fn uninstall(o: &Opts, progress: &dyn Fn(&str, f32)) -> Result<(), String> {
     }
     let _ = std::fs::remove_dir(o.dir.join("licenses"));
     if o.register {
-        // Text read from scans, and the neural engine. Settings stay, for a later install.
+        // Text read from scans, the neural engine, and what WebView2 kept. Settings and the
+        // bookshelf stay, for a later install.
         if let Some(data) = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Shorui")) {
-            for folder in ["ocr-cache", "ocr"] {
+            for folder in ["ocr-cache", "ocr", "webview"] {
                 let _ = std::fs::remove_dir_all(data.join(folder));
             }
             let _ = std::fs::remove_dir(data);
@@ -300,6 +318,12 @@ fn uninstall(o: &Opts, progress: &dyn Fn(&str, f32)) -> Result<(), String> {
         // Only keys this installer created.
         let _ = hkcu.delete_subkey_all(UNINSTALL_KEY);
         let _ = hkcu.delete_subkey_all(r"Software\Classes\Shorui.pdf");
+        let _ = hkcu.delete_subkey_all(r"Software\Classes\Shorui.book");
+        for ext in BOOKS {
+            if let Ok(k) = hkcu.open_subkey_with_flags(format!(r"Software\Classes\{ext}\OpenWithProgids"), winreg::enums::KEY_SET_VALUE) {
+                let _ = k.delete_value("Shorui.book");
+            }
+        }
         let _ = hkcu.delete_subkey_all(r"Software\Classes\Applications\shorui.exe");
         let _ = hkcu.delete_subkey_all(r"Software\Shorui");
         if let Ok(k) = hkcu.open_subkey_with_flags(r"Software\RegisteredApplications", winreg::enums::KEY_SET_VALUE) {
@@ -603,10 +627,9 @@ impl eframe::App for Setup {
                 Screen::Welcome => {
                     if self.mode == Mode::Install {
                         heading(ui, "Shorui", 52.0);
-                        ui.label(RichText::new("A PDF reader that opens before you finish clicking.").font(theme::body()).color(muted));
+                        ui.label(RichText::new("PDFs, books and comics, open before you finish clicking.").font(theme::body()).color(muted));
                         ui.add_space(SPACE_3);
                         ui.checkbox(&mut self.opts.desktop, RichText::new("Add a desktop shortcut").font(theme::body()));
-                        ui.checkbox(&mut self.launch, RichText::new("Open Shorui when done").font(theme::body()));
                         ui.add_space(SPACE_3);
                         ui.horizontal(|ui| {
                             let label = if self.existing { "Update" } else { "Install" };
@@ -622,7 +645,7 @@ impl eframe::App for Setup {
                         ui.label(RichText::new(note).font(theme::caption()).color(muted));
                     } else {
                         heading(ui, "Remove Shorui?", 32.0);
-                        ui.label(RichText::new("This removes the app, its shortcuts and its \"Open with\" entry. Your PDFs are not touched.").font(theme::body()).color(muted));
+                        ui.label(RichText::new("This removes the app, its shortcuts and its \"Open with\" entry. Your PDFs, books and notes stay.").font(theme::body()).color(muted));
                         ui.add_space(SPACE_4);
                         ui.horizontal(|ui| {
                             if ui.add_sized([112.0, 36.0], primary("Uninstall")).clicked() {
@@ -647,7 +670,7 @@ impl eframe::App for Setup {
                 Screen::Done => {
                     if self.mode == Mode::Install {
                         heading(ui, "Installed.", 40.0);
-                        ui.label(RichText::new("Shorui is in your Start menu, and in \"Open with\" for PDFs.").font(theme::body()).color(muted));
+                        ui.label(RichText::new("Shorui is in your Start menu, and in \"Open with\" for PDFs and books.").font(theme::body()).color(muted));
                     } else {
                         heading(ui, "Removed.", 40.0);
                         ui.label(RichText::new("Shorui is gone from this PC.").font(theme::body()).color(muted));
@@ -870,7 +893,7 @@ fn main() -> eframe::Result {
                 mode,
                 opts,
                 existing,
-                launch: true,
+                launch: false,
                 screen: Screen::Welcome,
                 born: None,
                 entered: 0.0,

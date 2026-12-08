@@ -1,9 +1,9 @@
 [package]
 name = "shorui"
-version = "0.6.2"
+version = "1.0.0"
 edition = "2024"
 license = "GPL-3.0-only"
-description = "A fast PDF reader and editor"
+description = "A fast PDF reader and editor, and a bookshelf"
 
 [dependencies]
 crossbeam-channel = "0.5.17"
@@ -17,6 +17,16 @@ eframe = { version = "0.37.0", default-features = false, features = ["glow", "de
 egui = "0.37.0"
 pdfium-render = { version = "0.9.5", default-features = false, features = ["pdfium_latest", "pdfium_use_win32"] }
 rfd = "0.18.0"
+# The Books section: a page in Windows' own WebView2, and what it takes to read book files.
+wry = { version = "0.58.2", default-features = false, features = ["os-webview"] }
+# The same one wry uses.
+webview2-com = "0.39.1"
+serde = { version = "1.0.229", features = ["derive"] }
+# float_roundtrip: a mark must come back exactly as it was sent.
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
+encoding_rs = "0.8.44"
+miniz_oxide = "0.9.1"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
 windows = { version = "0.62.2", features = ["Foundation", "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_Security", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls_Dialogs"] }
 
 [profile.dev]
@@ -29,7 +39,6 @@ opt-level = 3
 opt-level = 3
 lto = "thin"
 codegen-units = 1
-panic = "abort"
 strip = true
 
 [workspace]
