@@ -238,7 +238,7 @@ impl Settings {
         for (path, page, zoom) in &self.session {
             text += &format!("session={}|{page}|{zoom}\n", path.display());
         }
-        let _ = write_safely(&p, text.as_bytes());
+        let _ = write_safely(&p, text.as_bytes(), None);
     }
 
     /// Puts a file at the top of the recent list, keeping where the reader was in it.
@@ -313,8 +313,20 @@ pub fn open_url(url: &str) {
     });
 }
 
-/// Writes a file so that it is never half there: a complete copy first, then one swap.
-pub fn write_safely(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// Windows' note on a downloaded file that it came from the internet.
+fn web_mark(path: &Path) -> PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(":Zone.Identifier");
+    p.into()
+}
+
+/// Writes a file so that it is never half there: a complete copy first, then one swap. A copy of a
+/// downloaded file (`of`) keeps counting as downloaded.
+pub fn write_safely(path: &Path, bytes: &[u8], of: Option<&Path>) -> std::io::Result<()> {
+    let mut mark = Vec::new();
+    if let Some(f) = of.and_then(|p| std::fs::File::open(web_mark(p)).ok()) {
+        let _ = std::io::Read::read_to_end(&mut std::io::Read::take(f, 64 * 1024), &mut mark);
+    }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}.shorui-tmp", std::process::id()));
     let tmp = PathBuf::from(tmp);
@@ -324,6 +336,9 @@ pub fn write_safely(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         // On the disk before the old file goes, or a power cut could lose both.
         f.sync_all()?;
         drop(f);
+        if !mark.is_empty() {
+            let _ = std::fs::write(web_mark(&tmp), &mark); // some drives can't keep it
+        }
         let mut tries = 0;
         loop {
             match std::fs::rename(&tmp, path) {
@@ -371,8 +386,10 @@ mod tests {
     #[test]
     fn swaps_files() {
         let p = std::env::temp_dir().join(format!("shorui-test-{}", std::process::id()));
-        write_safely(&p, b"one").unwrap();
-        write_safely(&p, b"two").unwrap();
+        write_safely(&p, b"one", None).unwrap();
+        std::fs::write(web_mark(&p), "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+        write_safely(&p, b"two", Some(&p)).unwrap();
+        assert!(std::fs::read_to_string(web_mark(&p)).unwrap().contains("ZoneId=3"));
         assert_eq!(std::fs::read(&p).unwrap(), b"two");
         std::fs::remove_file(&p).unwrap();
     }

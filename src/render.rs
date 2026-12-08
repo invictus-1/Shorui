@@ -1205,7 +1205,7 @@ impl Worker {
                     let mut new = self.pdfium.create_new_pdf()?;
                     let list = pages.iter().map(|p| (p + 1).to_string()).collect::<Vec<_>>().join(",");
                     new.pages_mut().copy_pages_from_document(&d.doc, &list, 0)?;
-                    write_safely(&path, &new.save_to_bytes()?).map_err(PdfiumError::IoError)
+                    write_safely(&path, &new.save_to_bytes()?, Some(&d.path)).map_err(PdfiumError::IoError)
                 })();
                 let count = pages.len();
                 self.send(match result {
@@ -1286,7 +1286,8 @@ impl Worker {
             }
         }
         let bytes = d.doc.save_to_bytes().map_err(|e| explain(&e))?;
-        let mut result = write_safely(path, &bytes);
+        let from = d.path.clone();
+        let mut result = write_safely(path, &bytes, Some(&from));
         if result.is_err() && own && d.file.is_some() {
             // Some drives can't replace a file that is open. Work from memory and let go of it.
             self.drop_pages(id);
@@ -1295,7 +1296,7 @@ impl Worker {
                 d.doc = doc;
                 d.file = None;
             }
-            result = write_safely(path, &bytes);
+            result = write_safely(path, &bytes, Some(&from));
         }
         result.map_err(|e| explain_io(&e))?;
         if let Some(d) = self.docs.get_mut(&id) {
