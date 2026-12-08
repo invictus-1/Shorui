@@ -7,7 +7,7 @@
 // Book pages sit in a frame without scripts (see src/books/mod.rs). All that happens in there is
 // done from here.
 
-import { bookUrl, el } from './lib.js';
+import { bookUrl, droid, el } from './lib.js';
 
 export const PAPERS = {
   white: { name: 'White', bg: '#ffffff', ink: '#1a1820', link: '#5b21b6', dark: false },
@@ -23,6 +23,10 @@ export const FONTS = {
   mincho: ['游明朝 (Yu Mincho)', '"Yu Mincho", "BIZ UDMincho", serif'],
   gothic: ['游ゴシック (Yu Gothic)', '"Yu Gothic", "BIZ UDGothic", sans-serif'],
 };
+if (droid) {
+  for (const k of Object.keys(FONTS)) delete FONTS[k];
+  Object.assign(FONTS, { book: ["The book's own", ''], serif: ['With serifs', 'serif'], sans: ['Without serifs', 'sans-serif'], mono: ['Typewriter', 'monospace'] });
+}
 export const COLORS = { yellow: '255 216 77', green: '134 239 172', pink: '249 168 212', purple: '167 139 250' };
 
 /** Colours for letters: on dark paper, and on light. */
@@ -34,7 +38,14 @@ export const INKS = {
 export const KINDS = { head: 'Headings', bold: 'Bold', italic: 'Italic', under: 'Underlined', link: 'Links', speech: 'Speech' };
 export const inkOf = (v, dark) => INKS[v]?.[dark ? 0 : 1] ?? (/^#[0-9a-f]{6}$/i.test(v) ? v : null);
 
-const SPEECH = /“[^“”]{1,3000}”|„[^„“”]{1,3000}[“”]|«[^«»]{1,3000}»|「[^「」]{1,3000}」|『[^『』]{1,3000}』|"[^"]{1,3000}"|(?<![\p{L}\p{N}])‘[^‘]{1,3000}?[,.!?…—–]’/gu;
+/** Browsers before 2022 can't colour words without changing the page: marks are drawn over it, and
+ * speech keeps its colour. */
+export const canSpeak = !!window.CSS?.highlights;
+// Not every browser knows all selectors used below.
+const knows = (selector) => { try { document.querySelector(selector); return true; } catch { return false; } };
+const NEW = knows(':where(a)') && knows(':not(a *, b)');
+
+const SPEECH = !canSpeak ? null : /“[^“”]{1,3000}”|„[^„“”]{1,3000}[“”]|«[^«»]{1,3000}»|「[^「」]{1,3000}」|『[^『』]{1,3000}』|"[^"]{1,3000}"|(?<![\p{L}\p{N}])‘[^‘]{1,3000}?[,.!?…—–]’/gu;
 
 const GAP = 64;
 const XHTML = 'http://www.w3.org/1999/xhtml';
@@ -44,7 +55,7 @@ const XLINK = 'http://www.w3.org/1999/xlink';
 const PLAIN = `
   :where(body.made, body.kf7) :where(p) { margin: 0; text-indent: 1.4em; }
   :where(body.made:lang(ja)) :where(p), :where(p[align=center]) { text-indent: 0; }
-  :where(body.made) :where(h1, h2, h3, h4, h5, .title) { margin-block: 1.2em 1.4em; text-indent: 0; font-weight: bold; }
+  :where(body.made) :where(h1, h2, h3, h4, h5, .title) { margin-top: 1.2em; margin-bottom: 1.4em; text-indent: 0; font-weight: bold; }
   :where(.title) { font-size: 1.3em; } :where(.h1, .h2) { font-size: 1.6em; }
   :where(.title, .verse, .by, .gap) :where(p), :where(p.verse, p.by, p.gap) { text-indent: 0; }
   :where(p.by) { text-align: end; } :where(body.made) :where(blockquote) { margin: 1em 2em; }`;
@@ -120,7 +131,7 @@ function firstRect(node) {
 function linkAt(e, doc) {
   // Through the element's own class: a form can have a field called "closest".
   const own = Element.prototype;
-  const a = e.composedPath().find((n) => n.nodeType === 1 && own.matches.call(n, 'a, area'));
+  const a = (e.composedPath?.() ?? e.path).find((n) => n.nodeType === 1 && own.matches.call(n, 'a, area'));
   const href = a && (own.getAttribute.call(a, 'href') ?? own.getAttributeNS.call(a, XLINK, 'href'));
   if (href == null) return null;
   e.preventDefault();
@@ -129,8 +140,35 @@ function linkAt(e, doc) {
 
 /** The same for every book page: our keys, and nothing that leads away from it. */
 function tame(doc, hooks) {
+  // Before 2016 there was only touch.
+  if (!window.PointerEvent) for (const [t, p] of [['touchstart', 'pointerdown'], ['touchend', 'pointerup']]) doc.addEventListener(t, (e) => {
+    const x = new Event(p, { bubbles: true }), at = e.changedTouches[0];
+    e.target.dispatchEvent(Object.assign(x, { clientX: at.clientX, clientY: at.clientY }));
+  });
   doc.addEventListener('keydown', hooks.key);
   for (const e of ['contextmenu', 'dragstart', 'submit', 'auxclick']) doc.addEventListener(e, (x) => x.preventDefault());
+}
+
+/** Listens until `off` is called. */
+function listener() {
+  const all = [];
+  return {
+    on: (t, type, f, options) => { t.addEventListener(type, f, options); all.push(() => t.removeEventListener(type, f, options)); },
+    off: () => { for (const f of all) f(); },
+  };
+}
+
+/** A finger drawn across the page turns it. `still`: not now. */
+function swipe(doc, turn, still) {
+  let from = null;
+  doc.addEventListener('touchstart', (e) => { const t = e.touches[0]; from = e.touches.length === 1 ? { x: t.screenX, y: t.screenY, at: performance.now() } : null; }, { passive: true });
+  doc.addEventListener('touchend', (e) => {
+    const t = e.changedTouches[0], was = from;
+    from = null;
+    if (!was || performance.now() - was.at > 800 || still()) return;
+    const x = t.screenX - was.x, y = t.screenY - was.y;
+    if (Math.abs(x) > 40 && Math.abs(x) > Math.abs(y) * 1.5) turn(x < 0);
+  });
 }
 
 // ---- text that flows ----------------------------------------------------------------------------
@@ -145,12 +183,12 @@ export class Flow {
     this.resized = new ResizeObserver(() => this.relayout());
     this.resized.observe(host);
     // The margins around the page.
-    this.off = new AbortController();
-    const { signal } = this.off;
+    this.off = listener();
+    const { on } = this.off;
     let busy = false;
-    host.addEventListener('wheel', (e) => { e.preventDefault(); hooks.wheel(e); }, { passive: false, signal });
-    host.addEventListener('pointerdown', () => { busy = hooks.press(); }, { signal });
-    host.addEventListener('click', (e) => { if (!busy) this.tap(e.clientX); }, { signal });
+    on(host, 'wheel', (e) => { e.preventDefault(); hooks.wheel(e); }, { passive: false });
+    on(host, window.PointerEvent ? 'pointerdown' : 'touchstart', () => { busy = hooks.press(); });
+    on(host, 'click', (e) => { if (!busy) this.tap(e.clientX); });
   }
 
   tap(x) {
@@ -160,7 +198,7 @@ export class Flow {
 
   destroy() {
     this.resized.disconnect();
-    this.off.abort();
+    this.off.off();
     this.token = {};
     this.host.replaceChildren();
   }
@@ -202,14 +240,14 @@ export class Flow {
     Object.assign(this, { frame, doc, win, chapter, own: own.writingMode !== 'horizontal-tb' ? own.writingMode : outer, dir: own.direction });
     this.align();
     this.style = doc.createElementNS(XHTML, 'style');
-    (doc.head ?? root).append(this.style);
+    (doc.head ?? root).appendChild(this.style);
     this.text = textOf(doc);
     this.speech = null;
     this.inks();
     // A cover, say: one picture and no words.
     this.picture = !this.text.nodes.some(({ n }) => n.data.trim()) && doc.querySelectorAll('img, svg').length === 1;
     this.tail = doc.createElementNS(XHTML, 'div');
-    body.append(this.tail);
+    body.appendChild(this.tail);
     this.listen();
     this.restyle();
     // The book's own fonts change how much fits on a page.
@@ -239,7 +277,7 @@ export class Flow {
           : !inline(e) && size > 1 && e.textContent.length < 160 && parseFloat(s.fontSize) >= base * 1.25 ? 'head'
           : s.fontWeight >= 600 ? 'bold' : s.fontStyle !== 'normal' ? 'italic' : null;
         // A line under the words belongs to the element that draws it.
-        for (let u = e; !kind && u && inline(u); u = u.parentElement) if (win.getComputedStyle(u).textDecorationLine.includes('underline')) kind = 'under';
+        for (let u = e; !kind && u && inline(u); u = u.parentElement) if ((win.getComputedStyle(u).textDecorationLine ?? win.getComputedStyle(u).textDecoration).includes('underline')) kind = 'under';
         seen.set(e, kind);
       }
       const kind = seen.get(e);
@@ -262,11 +300,12 @@ export class Flow {
 
   /** Everything said aloud: in quotation marks, within one paragraph. */
   said() {
-    if (!this.settings.colored || !inkOf(this.settings.colors.speech, true)) return [];
+    if (!SPEECH || !this.settings.colored || !inkOf(this.settings.colors.speech, true)) return [];
     if (this.speech) return this.speech;
     const p = plain(this.text);
     this.speech = [];
-    for (const m of p.s.matchAll(SPEECH)) {
+    SPEECH.lastIndex = 0;
+    for (let m = SPEECH.exec(p.s); m; m = SPEECH.exec(p.s)) {
       if (p.broken(m.index, m.index + m[0].length) || this.speech.length >= 5000) continue;
       this.speech.push(this.range(p.place(m.index), p.place(m.index + m[0].length - 1) + 1));
     }
@@ -312,8 +351,8 @@ export class Flow {
       w = this.columns * column + (this.columns - 1) * GAP;
       this.step = w + GAP;
     }
-    if (paged) layout = `column-width: ${column}px !important; column-gap: ${GAP}px !important; column-fill: auto !important; overflow: hidden !important; width: ${w}px !important; height: ${h}px !important;`;
-    else layout = upright ? `overflow: auto hidden !important; height: ${h}px !important;` : 'overflow: hidden auto !important;';
+    if (paged) layout = `column-width: ${column}px !important; column-gap: ${GAP}px !important; column-fill: auto !important; overflow: hidden !important; width: ${w}px !important; height: ${h}px !important; touch-action: none;`;
+    else layout = upright ? `overflow-x: auto !important; overflow-y: hidden !important; height: ${h}px !important;` : 'overflow-x: hidden !important; overflow-y: auto !important;';
     if (paged) [this.axis, this.sign] = upright ? ['y', 1] : ['x', this.dir === 'rtl' ? -1 : 1];
     else [this.axis, this.sign] = upright ? ['x', mode === 'vertical-lr' ? 1 : -1] : ['y', 1];
     this.size = { w, h };
@@ -325,10 +364,12 @@ export class Flow {
       : `margin: 0 auto !important; padding: 48px 0 96px !important; box-sizing: content-box !important; width: ${line}px !important; height: auto !important;`;
     const font = FONTS[s.font]?.[1];
     const centred = paged && this.picture ? 'html body { display: flex !important; flex-direction: column; align-items: center; justify-content: center; height: 100% !important; } body * { text-align: center !important; text-indent: 0 !important; margin: 0 auto !important; } body img, body svg { display: block !important; }' : '';
-    this.style.textContent = `${PLAIN}
+    const faint = NEW ? 'color-mix(in srgb, currentColor 40%, transparent)' : 'rgba(128, 128, 128, .5)';
+    // Without :where a book without a look of its own is asked a little more firmly.
+    this.style.textContent = `${NEW ? PLAIN : PLAIN.replace(/:where/g, ':-webkit-any').replace(/^.*:lang.*$/m, '')}
       html { writing-mode: ${mode} !important; direction: ${this.dir}; box-sizing: border-box !important; margin: 0 !important; padding: 0 !important; border: 0 !important;
         min-width: 0 !important; min-height: 0 !important; max-width: none !important; max-height: none !important; background: ${paper.bg} !important; color: ${paper.ink};
-        font-size: ${s.size}px !important; color-scheme: ${paper.dark ? 'dark' : 'light'}; ${layout} }
+        font-size: ${s.size}px !important; scroll-behavior: auto !important; -webkit-text-size-adjust: none; color-scheme: ${paper.dark ? 'dark' : 'light'}; ${layout} }
       body { writing-mode: ${mode} !important; ${body} font-size: 1em !important; max-width: none !important; max-height: none !important; min-width: 0 !important; min-height: 0 !important;
         columns: auto !important; overflow: visible !important; position: static !important; float: none !important; display: block !important; background: none !important; color: inherit; }
       body, p, li, dd, dt, div, blockquote { line-height: ${s.line} !important; }
@@ -337,14 +378,15 @@ export class Flow {
       pre { white-space: pre-wrap; }
       img, svg, video { max-width: ${line}px !important; max-height: ${Math.round(this.picture ? h : h - (paged ? s.size * 1.2 : 80))}px !important; object-fit: contain; break-inside: avoid; box-sizing: border-box; }
       ${centred}
-      a:any-link { color: ${paper.link}; }
-      rt { font-size: .5em; user-select: none; }
-      ${font ? `body, body *:not(pre, code, kbd, samp, pre *, code *) { font-family: ${font} !important; }` : `:where(html) { font-family: ${FONTS.serif[1]}; }`}
+      iframe { display: none !important; }
+      a:-webkit-any-link { color: ${paper.link}; }
+      rt { font-size: .5em; -webkit-user-select: none; user-select: none; }
+      ${font ? `body, body *${NEW ? ':not(pre, code, kbd, samp, pre *, code *)' : ':not(pre):not(code):not(kbd):not(samp)'} { font-family: ${font} !important; }` : `${NEW ? ':where(html)' : 'html'} { font-family: ${FONTS.serif[1]}; }`}
       ${s.furigana ? '' : 'rt, rp { display: none !important; }'}
-      ${s.paper === 'white' ? '' : `body, body *:not(svg *, a:any-link, a:any-link *) { color: inherit !important; }
-        body *:not(svg *, img) { background-color: transparent !important; border-color: color-mix(in srgb, currentColor 40%, transparent) !important; }`}
+      ${s.paper === 'white' ? '' : `body, body *${NEW ? ':not(svg *, a:any-link, a:any-link *)' : ':not(:-webkit-any-link)'} { color: inherit !important; }
+        body *${NEW ? ':not(svg *, img)' : ':not(img)'} { background-color: transparent !important; border-color: ${faint} !important; }`}
       ${this.inkStyle(paper)}
-      ::selection { background: rgb(124 58 237 / .45); }
+      ::selection { background: rgba(124, 58, 237, .45); }
       ${Object.entries(COLORS).map(([n, c]) => `::highlight(m-${n}) { background-color: rgb(${c} / ${paper.dark ? 0.32 : 0.6}); }`).join(' ')}
       ::highlight(m-note) { text-decoration: underline 2px ${paper.link}; }
       ::highlight(m-found) { background-color: #7c3aed; color: #fff; }`;
@@ -434,8 +476,9 @@ export class Flow {
   }
 
   scrollTo(p) {
-    this.root.scrollTo(this.axis === 'x' ? { left: this.sign * p, behavior: 'instant' } : { top: p, behavior: 'instant' });
+    this.root[this.axis === 'x' ? 'scrollLeft' : 'scrollTop'] = this.axis === 'x' ? this.sign * p : p;
     this.moved = this.scrolled;
+    this.draw();
   }
 
   setPage(n, keep) {
@@ -528,6 +571,7 @@ export class Flow {
 
   paint() {
     const sets = this.win?.CSS?.highlights;
+    if (!sets) this.draw();
     if (!sets || !this.text) return;
     sets.clear();
     const put = (name, marks, priority) => {
@@ -542,6 +586,29 @@ export class Flow {
     for (const c of Object.keys(COLORS)) put('m-' + c, this.highlights.filter((h) => h.color === c), 0);
     put('m-note', this.highlights.filter((h) => h.note), 1);
     put('m-found', [this.found], 2);
+  }
+
+  /** Marks for browsers that can't (see canSpeak): coloured boxes over what you see of the page. */
+  draw() {
+    if (canSpeak || !this.text || !this.frame) return;
+    const over = el('div', { className: 'over' }), { left, top, width, height } = this.frame.style;
+    Object.assign(over.style, { left, top, width, height });
+    const { w, h } = this.size, soft = PAPERS[this.settings.paper].dark ? 0.32 : 0.45;
+    const box = (m, color, line) => {
+      for (const r of m?.chapter === this.chapter ? this.range(m.start, m.end)?.getClientRects() ?? [] : []) {
+        if (r.right < 0 || r.bottom < 0 || r.left > w || r.top > h || !r.width) continue;
+        const b = el('i');
+        b.style.cssText = `left:${r.left}px;top:${line ? r.bottom - 2 : r.top}px;width:${r.width}px;height:${line ? 2 : r.height}px;background:${color}`;
+        over.append(b);
+      }
+    };
+    for (const m of this.highlights) {
+      box(m, `rgba(${(COLORS[m.color] ?? COLORS.yellow).split(' ').join(',')},${soft})`);
+      if (m.note) box(m, PAPERS[this.settings.paper].link, true);
+    }
+    box(this.found, 'rgba(124,58,237,.5)');
+    this.host.querySelector('.over')?.remove();
+    if (over.firstChild) this.host.append(over);
   }
 
   /** The selected text, as a mark. */
@@ -579,6 +646,7 @@ export class Flow {
         if (Math.abs(this.scrolled - this.moved) > 1) this.scrollTo(this.page * this.step);
         return;
       }
+      this.draw();
       clearTimeout(timer);
       timer = setTimeout(() => {
         if (this.frame !== frame || Math.abs(this.scrolled - this.moved) < 2) return;
@@ -587,6 +655,15 @@ export class Flow {
         hooks.moved();
       }, 120);
     });
+    if (droid) {
+      swipe(doc, (left) => { if (this.settings.mode === 'pages') this.turn(left === this.leftward ? -1 : 1); }, () => !!this.selection());
+      // Android moves the ends of a selection itself, without telling the page of any touch.
+      let pause;
+      doc.addEventListener('selectionchange', () => {
+        clearTimeout(pause);
+        pause = setTimeout(() => { const sel = this.frame === frame && this.selection(); if (sel) hooks.selected(sel); }, 350);
+      });
+    }
     let down = null, waiting;
     doc.addEventListener('pointerdown', (e) => { clearTimeout(waiting); down = { x: e.clientX, y: e.clientY, busy: hooks.press() }; });
     // Turning pages quickly is no double click on whatever word ends up under the mouse.
@@ -595,14 +672,16 @@ export class Flow {
       const link = linkAt(e, doc);
       if (link) return hooks.link(link);
       const sel = this.selection();
-      if (sel) return hooks.selected(sel);
+      if (sel) return droid ? this.unselect() : hooks.selected(sel);
       if (!down || down.busy || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) return;
-      const c = doc.caretPositionFromPoint?.(e.clientX, e.clientY);
+      const r = !doc.caretPositionFromPoint && doc.caretRangeFromPoint(e.clientX, e.clientY);
+      const c = r ? { offsetNode: r.startContainer, offset: r.startOffset } : doc.caretPositionFromPoint?.(e.clientX, e.clientY);
       const at = c?.offsetNode?.nodeType === 3 ? this.placeOf(c.offsetNode, c.offset) : -1;
       const h = this.highlights.find((m) => m.chapter === this.chapter && m.start <= at && at <= m.end);
       const on = (r) => e.clientX >= r.left - 2 && e.clientX <= r.right + 2 && e.clientY >= r.top - 2 && e.clientY <= r.bottom + 2;
       const p = this.toWindow({ left: e.clientX, top: e.clientY, width: 0 });
       if (h && [...this.range(h.start, h.end).getClientRects()].some(on)) return hooks.marked(h, { x: p.x, y: p.y - 10 });
+      if (droid) return this.tap(p.x);
       // A click on a word may be the first half of a double click, which selects it.
       const word = doc.createRange();
       if (c?.offsetNode?.nodeType === 3) {
@@ -613,7 +692,7 @@ export class Flow {
       waiting = setTimeout(() => this.frame === frame && this.tap(p.x), 300);
     });
     // Selections that end outside the page don't click it.
-    doc.addEventListener('pointerup', () => setTimeout(() => { const sel = this.frame === frame && this.selection(); if (sel) hooks.selected(sel); }, 0));
+    if (!droid) doc.addEventListener('pointerup', () => setTimeout(() => { const sel = this.frame === frame && this.selection(); if (sel) hooks.selected(sel); }, 0));
   }
 }
 
@@ -624,21 +703,76 @@ export class Pages {
     Object.assign(this, { host, book, settings, hooks, chapter: 0, offset: 0, shown: [], cache: new Map() });
     this.resized = new ResizeObserver(() => this.shown.length && this.draw(true));
     this.resized.observe(host);
-    this.off = new AbortController();
-    const { signal } = this.off;
-    host.addEventListener('wheel', (e) => {
+    this.off = listener();
+    const { on } = this.off;
+    on(host, 'wheel', (e) => {
       const scrolls = host.scrollHeight > host.clientHeight + 2;
       const end = e.deltaY > 0 ? host.scrollTop + host.clientHeight >= host.scrollHeight - 2 : host.scrollTop < 2;
       if (e.ctrlKey || !scrolls) { e.preventDefault(); hooks.wheel(e); } else if (end) hooks.wheel(e, true);
-    }, { passive: false, signal });
+    }, { passive: false });
     let busy = false;
-    host.addEventListener('pointerdown', () => { busy = hooks.press(); }, { signal });
-    host.addEventListener('click', (e) => { if (!busy) hooks.tap(e.clientX); }, { signal });
+    on(host, window.PointerEvent ? 'pointerdown' : 'touchstart', () => { busy = hooks.press(); });
+    on(host, 'click', (e) => { if (!busy) this.tap(e.clientX, e.clientY); });
+    this.near = { k: 1, x: 0, y: 0 };
+    if (droid) this.fingers(host, on);
+  }
+
+  // ---- closer, by touch
+
+  /** A tap in the middle may be the first half of a double tap, which zooms. */
+  tap(x, y) {
+    if (!droid) return this.hooks.tap(x);
+    const r = this.host.getBoundingClientRect(), part = (x - r.left) / r.width;
+    if (this.waiting) {
+      this.waiting = clearTimeout(this.waiting);
+      return this.zoom(this.near.k > 1 ? 1 : 2.5, x - r.left, y - r.top);
+    }
+    if (this.near.k === 1 && (part < 0.3 || part > 0.7)) return this.hooks.tap(x);
+    this.waiting = setTimeout(() => { this.waiting = 0; this.hooks.tap(r.left + r.width / 2); }, 260);
+  }
+
+  /** k times as large, with what is at (x, y) staying there. */
+  zoom(k, x, y) {
+    const n = this.near, f = k / n.k;
+    this.put(k, x - (x - n.x) * f, y - (y - n.y) * f);
+  }
+
+  put(k, x, y) {
+    const { clientWidth: w, clientHeight: h } = this.host, s = this.host.querySelector('.spread');
+    if (!s) return;
+    const high = s.offsetHeight;
+    if (k <= 1.02) [k, x, y] = [1, 0, 0];
+    this.near = { k, x: Math.max(w - w * k, Math.min(0, x)), y: Math.max(Math.min(0, h - high * k), Math.min(0, y)) };
+    s.style.transformOrigin = '0 0';
+    s.style.transform = k === 1 ? '' : `translate(${this.near.x}px, ${this.near.y}px) scale(${k})`;
+    this.host.classList.toggle('near', k > 1);
+  }
+
+  /** Two fingers zoom; one moves a page that is zoomed, and turns one that isn't. */
+  fingers(doc, on) {
+    let was = null;
+    const at = (e) => {
+      const [a, b = a] = e.touches, r = this.host.getBoundingClientRect();
+      // Positions on the screen, because a page can be a frame of its own.
+      return { n: e.touches.length, x: (a.screenX + b.screenX) / 2 - r.left, y: (a.screenY + b.screenY) / 2 - r.top, wide: Math.hypot(a.screenX - b.screenX, a.screenY - b.screenY) };
+    };
+    on(doc, 'touchstart', (e) => { was = at(e); if (was.n > 1) this.pinched = true; }, { passive: true });
+    on(doc, 'touchmove', (e) => {
+      const now = at(e), n = this.near;
+      if (!was || was.n !== now.n || (now.n === 1 && n.k === 1)) return;
+      if (e.cancelable) e.preventDefault();
+      if (now.n > 1) this.zoom(Math.max(1, Math.min(6, (n.k * now.wide) / (was.wide || 1))), was.x, was.y);
+      this.put(this.near.k, this.near.x + now.x - was.x, this.near.y + now.y - was.y);
+      was = now;
+    }, { passive: false });
+    on(doc, 'touchend', (e) => { was = e.touches.length ? at(e) : null; if (!was) setTimeout(() => { this.pinched = false; }, 0); });
+    swipe(doc, (left) => this.turn(left === this.leftward ? -1 : 1), () => this.near.k > 1 || this.pinched);
   }
 
   destroy() {
     this.resized.disconnect();
-    this.off.abort();
+    clearTimeout(this.waiting);
+    this.off.off();
     this.host.classList.remove('tall');
     this.token = {};
     this.host.replaceChildren();
@@ -655,13 +789,14 @@ export class Pages {
     const p = this.cache.get(i) ?? (this.book.kind === 'images' ? this.picture(i) : this.webPage(i));
     this.cache.delete(i);
     this.cache.set(i, p);
-    while (this.cache.size > 12) this.cache.delete(this.cache.keys().next().value);
+    // Phones have less memory.
+    while (this.cache.size > (droid ? 5 : 12)) this.cache.delete(this.cache.keys().next().value);
     return p;
   }
 
   async picture(i) {
     const img = el('img', { alt: `Page ${i + 1}`, draggable: false, src: bookUrl(this.book.entry.id, this.book.spine[i].href) });
-    try { await img.decode(); } catch { return { node: el('div', { className: 'broken' }, "This page can't be shown."), w: 700, h: 1000 }; }
+    try { await (img.decode ? img.decode() : new Promise((done, bad) => { img.onload = done; img.onerror = bad; })); } catch { return { node: el('div', { className: 'broken' }, "This page can't be shown."), w: 700, h: 1000 }; }
     return { node: img, w: img.naturalWidth || 700, h: img.naturalHeight || 1000 };
   }
 
@@ -680,15 +815,16 @@ export class Pages {
         const doc = f.contentDocument;
         const st = doc.createElementNS(XHTML, 'style');
         st.textContent = 'html, body { margin: 0 !important; overflow: hidden !important; }';
-        (doc.head ?? doc.documentElement).append(st);
+        (doc.head ?? doc.documentElement).appendChild(st);
         tame(doc, this.hooks);
         let busy = false;
         doc.addEventListener('wheel', (e) => { e.preventDefault(); this.hooks.wheel(e); }, { passive: false });
         doc.addEventListener('pointerdown', () => { busy = this.hooks.press(); });
         doc.addEventListener('click', (e) => {
           const link = linkAt(e, doc), r = f.getBoundingClientRect();
-          if (link) this.hooks.link(link); else if (!busy) this.hooks.tap(r.left + (e.clientX / w) * r.width);
+          if (link) this.hooks.link(link); else if (!busy) this.tap(r.left + (e.clientX / w) * r.width, r.top + (e.clientY / h) * r.height);
         });
+        if (droid) this.fingers(doc, (t, type, f, o) => t.addEventListener(type, f, o));
       };
       return f;
     };
@@ -735,9 +871,10 @@ export class Pages {
     });
     this.host.replaceChildren(el('div', { className: `spread ${this.settings.light}` }, this.leftward ? nodes.reverse() : nodes));
     if (!quiet) this.host.scrollTop = 0;
+    this.put(1, 0, 0);
     this.hooks.moved(quiet);
-    for (const n of [1, 2, 3, 4]) this.get(i + (two ? 1 : 0) + n);
-    for (const n of [1, 2]) this.get(i - n);
+    for (const n of droid ? [1, 2] : [1, 2, 3, 4]) this.get(i + (two ? 1 : 0) + n);
+    for (const n of droid ? [1] : [1, 2]) this.get(i - n);
   }
 
   async turn(d) {

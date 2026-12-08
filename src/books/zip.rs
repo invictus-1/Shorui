@@ -50,7 +50,7 @@ fn read_at(f: &mut File, at: u64, len: usize) -> Option<Vec<u8>> {
 
 impl Zip {
     pub fn open(path: &Path) -> Option<Self> {
-        let mut f = File::open(path).ok()?;
+        let mut f = super::files::open(path).ok()?;
         let len = f.metadata().ok()?.len();
         // The end record sits in the last 64 KB, behind an optional comment.
         let tail_len = len.min(65_557 + 20) as usize;

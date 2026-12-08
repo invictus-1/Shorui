@@ -7,7 +7,6 @@
 use std::{
     collections::HashMap,
     io::{Read, Seek, SeekFrom},
-    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::Mutex,
     time::Duration,
@@ -16,7 +15,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::book::{self, Book};
+use super::{
+    book::{self, Book},
+    files,
+};
 use crate::settings::write_safely;
 
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
@@ -63,6 +65,16 @@ pub struct Library {
     busy: Mutex<()>,
 }
 
+/// Opens a file so that others can't, or not for writing (`share`), as Windows does it. On Android
+/// there is one Shorui, and [`Library::busy`] is enough.
+fn alone(o: &mut std::fs::OpenOptions, share: u32) -> &mut std::fs::OpenOptions {
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(o, share);
+    #[cfg(not(windows))]
+    let _ = share;
+    o
+}
+
 /// Books found in one folder.
 const MOST_FOUND: usize = 20_000;
 const MOST_NOTES: usize = 16 << 20;
@@ -83,7 +95,7 @@ impl Library {
     fn lock(&self) -> Result<std::fs::File, String> {
         let start = std::time::Instant::now();
         loop {
-            match std::fs::File::options().write(true).create(true).truncate(false).share_mode(0).open(self.dir.join("lock")) {
+            match alone(std::fs::File::options().write(true).create(true).truncate(false), 0).open(self.dir.join("lock")) {
                 Ok(f) => return Ok(f),
                 // 5 and 32: someone has it, or is looking at it.
                 Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) && start.elapsed() < Duration::from_secs(10) => std::thread::sleep(Duration::from_millis(3)),
@@ -162,7 +174,7 @@ impl Library {
         for e in std::fs::read_dir(&self.dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("trying-")) {
             // A window that is still reading holds on to its file.
             let mut name = String::new();
-            let Ok(mut f) = std::fs::File::options().read(true).share_mode(0).open(e.path()) else { continue };
+            let Ok(mut f) = alone(std::fs::File::options().read(true), 0).open(e.path()) else { continue };
             if f.read_to_string(&mut name).is_ok() && !name.is_empty() && before < 10_000 {
                 *trouble.entry(name.into()).or_default() += 1;
                 found = true;
@@ -179,7 +191,7 @@ impl Library {
     fn trying(&self, path: &Path) -> Trying {
         let file = self.dir.join(format!("trying-{}-{:?}", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
         // Others may look at it, but not take it away.
-        let held = std::fs::File::options().write(true).create(true).truncate(true).share_mode(1).open(&file).ok();
+        let held = alone(std::fs::File::options().write(true).create(true).truncate(true), 1).open(&file).ok();
         if let (Some(mut f), Some(p)) = (held.as_ref(), path.to_str()) {
             let _ = std::io::Write::write_all(&mut f, p.as_bytes());
         }
@@ -221,12 +233,12 @@ impl Library {
         let known = self.shelf().books;
         // The book, and whether that is news.
         let read = |path: &PathBuf| -> Result<(Entry, bool), String> {
-            let path = std::path::absolute(path).unwrap_or(path.clone());
+            let path = files::absolute(path);
             // The list couldn't be written with such a name in it.
             path.to_str().ok_or("Windows can't write this file name properly. Rename it and add it again.")?;
             let id = id(&path).ok_or("The file can't be read.")?;
             let k = known.iter().find(|b| b.id == id);
-            if let Some(k) = k.filter(|k| !by_hand && (k.hidden || k.path == path || k.path.is_file())) {
+            if let Some(k) = k.filter(|k| !by_hand && (k.hidden || k.path == path || files::exists(&k.path))) {
                 return Ok((k.clone(), false));
             }
             let _trying = (!by_hand).then(|| self.trying(&path));
@@ -300,21 +312,7 @@ impl Library {
     pub fn look(&self, folder: &Path) -> Vec<PathBuf> {
         let mut known: std::collections::HashSet<PathBuf> = self.shelf().books.into_iter().map(|b| b.path).collect();
         known.extend(self.trouble().into_iter().filter(|t| t.1 > 1).map(|t| t.0));
-        let (mut out, mut todo) = (Vec::new(), vec![(folder.to_path_buf(), 0)]);
-        while let Some((dir, depth)) = todo.pop() {
-            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-                // Links could go round in circles.
-                let Ok(kind) = e.file_type() else { continue };
-                if kind.is_dir() && depth < 8 {
-                    todo.push((e.path(), depth + 1));
-                } else if kind.is_file() && book::format(&e.path()).is_some_and(|f| f != "txt") && !known.contains(&e.path()) {
-                    out.push(e.path());
-                }
-            }
-            if out.len() > MOST_FOUND {
-                break;
-            }
-        }
+        let mut out = files::list(folder, MOST_FOUND, |p| book::format(p).is_some_and(|f| f != "txt") && !known.contains(p));
         out.sort();
         out
     }
@@ -419,7 +417,7 @@ fn tag_name(s: &str) -> Option<String> {
 /// The same for the same contents: size, start and end, which hold a zip's list with checksums.
 fn id(path: &Path) -> Option<String> {
     const PIECE: u64 = 1 << 20;
-    let mut f = std::fs::File::open(path).ok()?;
+    let mut f = files::open(path).ok()?;
     let len = f.metadata().ok().filter(|m| m.is_file())?.len();
     let mut h = Sha256::new();
     h.update(len.to_le_bytes());
@@ -437,7 +435,7 @@ fn id(path: &Path) -> Option<String> {
 fn shrink(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
-    (limits.max_image_width, limits.max_image_height, limits.max_alloc) = (Some(12_000), Some(12_000), Some(400 << 20));
+    (limits.max_image_width, limits.max_image_height, limits.max_alloc) = (Some(12_000), Some(12_000), Some(if cfg!(windows) { 400 << 20 } else { 120 << 20 }));
     r.limits(limits);
     let img = r.decode().ok()?;
     if img.width() < 40 || img.height() < 40 {
@@ -494,7 +492,7 @@ mod tests {
         lib.change(|s| s.folders.clear()).unwrap();
         assert_eq!(lib.shelf().books.len(), 1);
         // A list that another program holds is left alone.
-        let hold = |f: PathBuf| std::fs::File::options().read(true).share_mode(0).open(f).unwrap();
+        let hold = |f: PathBuf| alone(std::fs::File::options().read(true), 0).open(f).unwrap();
         let held = hold(dir.join("data/shelf.json"));
         assert!(lib.change(|s| s.books.clear()).is_err());
         drop(held);

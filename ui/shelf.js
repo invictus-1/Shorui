@@ -1,6 +1,6 @@
 // The shelf: all books, with covers and how far you got.
 
-import { api, askName, closePopup, el, icon, iconButton, menu, percent, popup, say, tell } from './lib.js';
+import { api, askName, closePopup, droid, el, icon, iconButton, menu, percent, popup, say, tell } from './lib.js';
 
 const box = document.getElementById('shelf');
 const FILTERS = { all: 'All', reading: 'Reading', unread: 'Not started', finished: 'Finished' };
@@ -33,7 +33,8 @@ export function start(onread, settings) {
   };
   ui.tools.append(iconButton('side', 'Categories and folders', toggleSide), input, ui.filters, sort, el('span', { className: 'gap' }),
     el('button', { onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); folderMenu(r); } }, icon('folder'), 'Folders'),
-    el('button', { className: 'main', onclick: () => tell('files') }, icon('plus'), 'Add books'));
+    el('button', { className: 'main', onclick: () => tell('files') }, icon('plus'), 'Add books'),
+    ...(droid ? [iconButton('more', 'Shorui', about)] : []));
   box.replaceChildren(ui.tools, ui.status, el('div', { className: 'across' }, ui.side, ui.body));
 }
 
@@ -48,13 +49,27 @@ function toggleSide() {
 // ---- categories and folders -----------------------------------------------------------------------
 
 const low = (s) => s.toLowerCase();
-const dirOf = (b) => b.path.slice(0, b.path.lastIndexOf('\\'));
-const within = (dir, of) => low(dir) === low(of) || low(dir).startsWith(low(of).replace(/\\?$/, '\\'));
+const SLASH = droid ? '/' : '\\';
+const bare = (dir) => (dir.endsWith(SLASH) ? dir.slice(0, -1) : dir);
+/** A path to show. On Android it comes after the address (android/core/src/files.rs), and books
+ * that were added one by one are copies. */
+const shown = (path) => (!droid ? path : path.includes('#') ? path.slice(path.indexOf('#') + 1) : '/Added here/' + path.split('/').pop());
+const dirOf = (b) => shown(b.path).slice(0, shown(b.path).lastIndexOf(SLASH));
+const within = (dir, of) => low(dir) === low(of) || low(dir).startsWith(low(bare(of) + SLASH));
 const inPlace = (b) => (show.tag === null || b.tags.includes(show.tag)) && (show.dir === null || within(dirOf(b), show.dir));
 const tagList = () => [...new Set(books.flatMap((b) => b.tags))].sort(order.compare);
 
+/** Android's back button: from a category or folder to all books. */
+export function back() {
+  if (box.classList.contains('sided')) toggleSide();
+  else if (show.tag !== null || show.dir !== null) pick(null, null);
+  else return false;
+  return true;
+}
+
 function pick(tag, dir) {
   Object.assign(show, { tag, dir });
+  if (droid && box.classList.contains('sided')) toggleSide();
   draw();
   ui.body.scrollTop = 0;
   ui.side.querySelector('.on')?.focus();
@@ -63,10 +78,10 @@ function pick(tag, dir) {
 /** Watched folders, and the folders of books added one by one. */
 function roots() {
   const out = [];
-  for (const f of [...folders, ...new Set(books.map(dirOf))].sort((a, b) => a.length - b.length)) if (!out.some((r) => within(f, r))) out.push(f);
+  for (const f of [...folders.map(shown), ...new Set(books.map(dirOf))].sort((a, b) => a.length - b.length)) if (!out.some((r) => within(f, r))) out.push(f);
   return out.filter((r) => books.some((b) => within(dirOf(b), r))).sort((a, b) => order.compare(leaf(a), leaf(b)));
 }
-const leaf = (dir) => dir.replace(/\\$/, '').split('\\').pop();
+const leaf = (dir) => bare(dir).split(SLASH).pop();
 
 function drawSide() {
   const row = (name, count, on, go, options, depth = 0, tip = name) => el('button', {
@@ -76,12 +91,12 @@ function drawSide() {
   const tops = roots(), only = tops.length === 1 && tops[0];
   const folder = (dir, inside, depth) => {
     const open = only === dir || (show.dir !== null && within(show.dir, dir));
-    const start = dir.replace(/\\$/, '').length + 1;
+    const start = bare(dir).length + 1;
     const kids = new Map();
     for (const b of open ? inside : []) {
-      const d = dirOf(b) + '\\';
+      const d = dirOf(b) + SLASH;
       if (d.length <= start) continue;
-      const kid = d.slice(0, d.indexOf('\\', start));
+      const kid = d.slice(0, d.indexOf(SLASH, start));
       if (!kids.has(low(kid))) kids.set(low(kid), [kid, []]);
       kids.get(low(kid))[1].push(b);
     }
@@ -97,7 +112,7 @@ function drawSide() {
       { name: 'Rename', do: () => askName(x, y, 'New name', t, (to) => retag(t, to)) },
       { name: 'Remove this category', danger: true, do: () => retag(t, '') },
     ]))),
-    ...(tags.length ? [] : [el('p', {}, 'Right-click a book to put it in a category.')]),
+    ...(tags.length ? [] : [el('p', {}, droid ? 'Hold a book to put it in a category.' : 'Right-click a book to put it in a category.')]),
     el('h2', {}, 'Folders'),
     ...tops.flatMap((r) => folder(r, books.filter((b) => within(dirOf(b), r)), 0)));
 }
@@ -128,15 +143,15 @@ function categories(list, x, y) {
     const n = list.filter((b) => b.tags.includes(t)).length;
     const tick = el('input', { type: 'checkbox', checked: n === list.length, indeterminate: n > 0 && n < list.length, onchange: () => put(t, tick.checked) });
     return el('label', {}, tick, el('span', {}, t));
-  })), fresh, el('button', { className: 'main' }, 'OK')));
-  fresh.focus();
+  })), fresh, el('button', { className: 'main' }, 'OK')), { kind: 'high' });
+  if (!droid) fresh.focus();
 }
 
 function folderMenu(r) {
   menu(r.left, r.bottom + 6, [
     { name: 'Add a folder', do: () => tell('folder') },
     ...folders.map((f) => ({
-      name: `Stop watching ${f}`,
+      name: `Stop watching ${shown(f)}`,
       do: async () => {
         await api('drop-folder', { folder: f });
         await refresh();
@@ -181,10 +196,10 @@ function draw() {
   for (const b of ui.filters.children) b.setAttribute('aria-checked', String(b.dataset.v === show.filter));
   if (!books.length) {
     ui.body.replaceChildren(el('div', { className: 'empty' },
-      el('h1', {}, 'Drop books anywhere'),
+      el('h1', {}, droid ? 'Your books go here' : 'Drop books anywhere'),
       el('p', {}, 'EPUB, MOBI, AZW3, FB2, CBZ comics and text files'),
       el('div', { className: 'row' }, el('button', { className: 'main', onclick: () => tell('files') }, 'Add books'), el('button', { onclick: () => tell('folder') }, 'Add a folder')),
-      el('p', { className: 'small' }, 'Books stay where they are on your PC. Copy-protected ones only open in the shop\'s own app.')));
+      el('p', { className: 'small' }, `${droid ? 'Books you add are copied. Those in a folder stay where they are.' : 'Books stay where they are on your PC.'} Copy-protected ones only open in the shop's own app.`)));
     return;
   }
   // The last book of a category or folder may have gone.
@@ -228,9 +243,9 @@ function meta(b) {
   return { finished: 'Finished', reading: percent(b.progress), unread: b.format.toUpperCase() }[state(b)];
 }
 
-function about(b) {
+function facts(b) {
   const series = b.series ? `${b.series}${b.number ? ` ${b.number}` : ''}` : '';
-  return [b.title, b.author, series, b.path].filter(Boolean).join('\n');
+  return [b.title, b.author, series, shown(b.path)].filter(Boolean).join('\n');
 }
 
 function options(b, x, y) {
@@ -239,18 +254,18 @@ function options(b, x, y) {
     { name: b.progress > 0 && !b.finished ? 'Continue reading' : 'Read', do: () => read(b.id) },
     b.finished ? { name: 'Mark as not finished', do: () => done(false) } : { name: 'Mark as finished', do: () => done(true) },
     { name: 'Categories', do: () => categories([b], x, y) },
-    { name: 'Show in folder', do: () => api('show', { id: b.id }).catch((e) => say(e.message)) },
+    !droid && { name: 'Show in folder', do: () => api('show', { id: b.id }).catch((e) => say(e.message)) },
     { name: 'Remove from the shelf', danger: true, do: async () => {
       await api('remove', { id: b.id });
       await refresh();
-      say('Removed from the shelf. The file itself is still there.', { name: 'Undo', do: async () => { await api('restore', { id: b.id }); refresh(); } });
+      say(droid && !b.path.includes('#') ? 'Removed from the shelf.' : 'Removed from the shelf. The file itself is still there.', { name: 'Undo', do: async () => { await api('restore', { id: b.id }); refresh(); } });
     } },
   ]);
 }
 
 function card(b) {
   return el('div', { className: 'book' + (missing.has(b.id) ? ' missing' : '') },
-    el('button', { className: 'card', title: about(b), onclick: () => read(b.id), oncontextmenu: (e) => { e.preventDefault(); options(b, e.clientX, e.clientY); } },
+    el('button', { className: 'card', title: facts(b), onclick: () => read(b.id), oncontextmenu: (e) => { e.preventDefault(); options(b, e.clientX, e.clientY); } },
       el('div', { className: 'slot' }, el('div', { className: 'stand' }, cover(b), state(b) === 'reading' && bar(b))),
       el('span', { className: 'name' }, b.title),
       el('small', {}, [b.author, meta(b)].filter(Boolean).join(' · '))),
@@ -258,6 +273,27 @@ function card(b) {
 }
 
 function big(b) {
-  return el('button', { className: 'big', title: about(b), onclick: () => read(b.id), oncontextmenu: (e) => { e.preventDefault(); options(b, e.clientX, e.clientY); } },
+  return el('button', { className: 'big', title: facts(b), onclick: () => read(b.id), oncontextmenu: (e) => { e.preventDefault(); options(b, e.clientX, e.clientY); } },
     cover(b), el('div', {}, el('span', { className: 'name' }, b.title), el('small', {}, b.author), bar(b), el('small', {}, meta(b))));
+}
+
+// ---- Shorui for Android: its version and updates ----------------------------------------------------
+
+let version = { text: '' };
+/** News from android/app/.../Updater.kt. `found` is a version that can be installed. */
+export function update(e) {
+  Object.assign(version, e);
+  const line = box.parentNode.querySelector('.about output');
+  if (line) line.textContent = version.text;
+  if (e.offer) say(`Shorui ${e.found} is out.`, { name: 'Update', do: () => tell('install') });
+}
+
+function about(e) {
+  const r = e.currentTarget.getBoundingClientRect();
+  const daily = el('input', { type: 'checkbox', checked: version.daily !== false, onchange: () => { version.daily = daily.checked; tell('daily', { on: daily.checked }); } });
+  popup(r.right, r.bottom + 6, el('div', { className: 'about' }, el('strong', {}, `Shorui ${version.version ?? ''}`), el('output', {}, version.text),
+    el('label', {}, daily, 'Look for updates once a day'),
+    el('div', { className: 'row' },
+      el('button', { onclick: () => tell('licences') }, 'Licences'),
+      el('button', { className: 'main', onclick: () => tell(version.found ? 'install' : 'check') }, version.found ? 'Update' : 'Look now'))));
 }

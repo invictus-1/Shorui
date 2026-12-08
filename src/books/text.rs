@@ -1,6 +1,6 @@
 //! Plain text (with Aozora Bunko's furigana marks) and FB2, turned into pages like an EPUB's.
 
-use std::{collections::HashMap, path::Path};
+use std::{collections::HashMap, io::Read, path::Path};
 
 use super::{
     book::{Book, Chapter, DAMAGED, File, Kind, Meta, Source, Toc, decode},
@@ -46,10 +46,13 @@ impl Made {
 }
 
 fn read(path: &Path, most: u64) -> Result<Vec<u8>, String> {
-    if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > most {
+    let mut f = super::files::open(path).map_err(|e| e.to_string())?;
+    if f.metadata().map_err(|e| e.to_string())?.len() > most {
         return Err("This file is too large to be a book.".into());
     }
-    std::fs::read(path).map_err(|e| e.to_string())
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    Ok(bytes)
 }
 
 // ---- plain text ---------------------------------------------------------------------------

@@ -1,0 +1,122 @@
+/* On top of ui/style.css: for fingers, small screens, and whatever Android puts over the edges. */
+.touch {
+  --top: 0px; --bottom: 0px; --left: 0px; --right: 0px; --cut: 0px;
+  font-family: sans-serif; font-size: 15px;
+  -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: none; overscroll-behavior: none;
+}
+.touch, .touch body { -webkit-user-select: none; user-select: none; }
+.touch input, .touch textarea { -webkit-user-select: text; user-select: text; }
+.touch button { height: 44px; padding: 0 14px; }
+.touch button:hover { background: var(--bg-200); }
+.touch button.main, .touch button.main:hover { background: var(--accent); border-color: var(--accent); box-shadow: none; }
+.touch button:active { background: var(--bg-300); }
+.touch .ib, .touch .ib:hover { width: 44px; padding: 0; background: none; }
+.touch .icon { width: 20px; height: 20px; }
+.touch input[type=search], .touch input[type=text], .touch select { height: 44px; font-size: 16px; }
+.touch textarea { font-size: 16px; }
+.touch input[type=range] { -webkit-appearance: none; height: 44px; }
+.touch input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 22px; height: 22px; margin-top: -9px; }
+.touch .choice button, .touch .choice button:hover { height: 38px; background: none; }
+.touch .choice button[aria-checked=true] { background: var(--deep); }
+.touch ::-webkit-scrollbar { width: 0; height: 0; }
+
+/* ---- shelf ---- */
+.touch #shelf { padding: var(--top) var(--right) 0 var(--left); background: var(--bg-200); }
+.touch .tools { padding: 8px 12px; }
+.touch .body { background: #000; padding: 16px 12px calc(24px + var(--bottom)); }
+.touch .across { position: relative; background: #000; }
+.touch .side { width: 260px; max-width: 80%; padding-bottom: calc(16px + var(--bottom)); }
+.touch .side button:hover { background: none; }
+.touch .side button.on { background: var(--deep); }
+.touch .book > .ib, .touch .book > .ib:hover { opacity: 1; right: 4px; top: 150px; background: none; }
+.touch .book > .ib .icon { box-sizing: content-box; width: 18px; height: 18px; padding: 5px; border-radius: 50%; background: rgba(11, 10, 15, .75); }
+.touch .card, .touch .card:hover, .touch .card:active { background: none; height: auto; padding: 4px; }
+.touch .big { height: 136px; }
+.touch .empty .row { flex-wrap: wrap; }
+.about { display: flex; flex-direction: column; padding: 16px; width: 280px; }
+.about output { color: var(--muted); min-height: 24px; margin: 4px 0 8px; }
+.about label { display: flex; align-items: center; min-height: 44px; margin-bottom: 8px; }
+.about input { width: 20px; height: 20px; margin: 0 12px 0 0; accent-color: var(--accent); }
+.about .row { justify-content: flex-end; }
+
+/* ---- reader ---- */
+.touch #reader header { height: calc(56px + var(--top)); padding: var(--top) calc(4px + var(--right)) 0 calc(4px + var(--left)); }
+.touch #reader footer { height: calc(52px + var(--bottom)); padding: 0 calc(16px + var(--right)) var(--bottom) calc(16px + var(--left)); }
+.touch .full aside { padding-top: calc(56px + var(--top)); padding-bottom: calc(52px + var(--bottom)); }
+.touch .middle { position: relative; padding-top: var(--cut); }
+.touch aside { position: absolute; top: 0; bottom: 0; left: 0; z-index: 1; width: 360px; max-width: 100%; }
+.touch aside nav button, .touch aside nav button:hover { height: 40px; font-size: 14px; background: none; }
+.touch aside nav button.on { background: var(--deep); }
+.touch .list > button, .touch .go { min-height: 44px; padding: 10px 12px; height: auto; }
+.touch .list > button:hover, .touch .entry:hover { background: none; }
+.touch .list > button.on { background: var(--deep); }
+.touch .entry .ib { opacity: 1; width: 40px; height: 40px; }
+.touch .return { bottom: calc(64px + var(--bottom)); }
+.touch .host.near { overflow: hidden; }
+.over { position: absolute; overflow: hidden; pointer-events: none; }
+.over i { position: absolute; }
+
+/* ---- pop-ups ---- */
+.touch .popup { max-width: calc(100vw - 16px); }
+.touch .popup.sheet { left: 0 !important; right: 0; top: auto !important; bottom: 0; max-width: 560px; max-height: 62vh; margin: 0 auto; border-radius: 16px 16px 0 0; border-bottom: 0; padding-bottom: var(--bottom); overscroll-behavior: contain; }
+.touch .popup.high { top: calc(8px + var(--top)) !important; }
+.touch .reading { width: auto; }
+.touch .menu button { height: 48px; }
+.touch .menu button:hover { background: none; }
+.touch .swatch, .touch .swatch:hover { width: 44px; padding: 0; background: none; }
+.touch .swatch::before { width: 24px; height: 24px; }
+.touch .bar { gap: 0; }
+.touch .edit { width: 340px; max-width: 100%; }
+.touch .edit .bar { justify-content: space-between; }
+.touch .edit .swatch, .touch .edit .ib { width: 36px; }
+.touch .ticks label { min-height: 44px; }
+.touch .ticks input { width: 20px; height: 20px; }
+.touch .inks button, .touch .inks input, .touch .inks button:hover { width: 24px; height: 24px; padding: 0; background: var(--c); }
+.touch .inks button[data-v=off] { background: linear-gradient(135deg, transparent 45%, var(--danger) 45%, var(--danger) 55%, transparent 55%), var(--bg-300); }
+.touch .inks input { -webkit-appearance: none; background: linear-gradient(135deg, #fb7185, #fbbf24, #86efac, #7cb7ff, #f9a8d4); }
+.touch .set { min-height: 44px; }
+.touch #says { bottom: calc(64px + var(--bottom)); padding: 0 12px; }
+.touch .say { max-width: 640px; }
+
+@media (max-width: 820px) {
+  /* The list of categories lies over the books until one is picked. */
+  .touch .sided .side { position: absolute; top: 0; bottom: 0; left: 0; z-index: 2; }
+}
+@media (max-width: 600px) {
+  .touch .tools input { flex: 1 1 140px; }
+  .touch .tools .choice { flex: 1 1 100%; order: 3; }
+  .touch .tools .choice button { flex: 1; justify-content: center; padding: 0 4px; font-size: 14px; }
+  .touch .tools select { flex: 0 1 112px; order: 0; min-width: 0; padding-left: 10px; font-size: 15px; }
+  .touch .tools .ib { order: 0; }
+  .touch .tools > button:not(.ib) { flex: 1 1 120px; justify-content: center; order: 2; }
+  .touch .grid { grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 16px 8px; }
+  .touch .slot { height: 156px; }
+  .touch .book > .ib, .touch .book > .ib:hover { top: 116px; }
+  .touch .cover { max-height: 156px; }
+  .touch .made { width: 104px; height: 156px; padding: 10px 8px; font-size: 13px; }
+  .touch .big .made { width: 74px; height: 110px; font-size: 10px; }
+  .touch .where { font-size: 12px; }
+}
+
+/* ---- browsers without gaps between things in a row (before 2020) ---- */
+.no-gap button > * + *, .no-gap .row > * + *, .no-gap .naming > * + *, .no-gap .ticks label > * + *, .no-gap .say > * + * { margin-left: 8px; }
+.no-gap button > svg { margin-right: 6px; }
+.no-gap .ib > svg { margin: 0; }
+.no-gap .card > * + *, .no-gap .go > * + * { margin-left: 0; }
+.no-gap .tools > * { margin: 4px; }
+.no-gap .tools { padding: 4px 8px; }
+.no-gap .big > .cover { margin-right: 16px; }
+.no-gap .big > div:last-child > * { margin-bottom: 4px; }
+.no-gap .empty > * { margin: 6px 0; }
+.no-gap #reader footer > * + * { margin-left: 16px; }
+/* and those without grids (before 2017) */
+.no-grid .grid { display: flex; flex-wrap: wrap; }
+.no-grid .book { width: 33.3%; padding: 0 4px 16px; }
+@media (min-width: 601px) { .no-grid .book { width: 160px; } }
+.no-grid .now { display: flex; }
+.no-grid .now > * { flex: 1; margin-right: 12px; }
+.no-grid .set, .no-grid .papers { display: flex; align-items: center; }
+.no-grid .set > span { width: 92px; flex: none; }
+.no-grid .set > .choice, .no-grid .set > select, .no-grid .set > .inks, .no-grid .set > input { flex: 1; }
+.no-grid .set output { width: 36px; }
+.no-grid .papers button { flex: 1; margin-right: 8px; }

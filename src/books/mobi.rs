@@ -6,6 +6,7 @@
 use std::{
     cell::Cell,
     collections::{BTreeSet, HashMap},
+    io::Read,
     path::Path,
 };
 
@@ -54,10 +55,12 @@ impl Db {
 }
 
 pub fn open(path: &Path) -> Result<Book, String> {
-    if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > MOST {
+    let mut f = super::files::open(path).map_err(|e| e.to_string())?;
+    if f.metadata().map_err(|e| e.to_string())?.len() > MOST {
         return Err("This file is too large to be a book.".into());
     }
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     if bytes.starts_with(b"TPZ") || bytes.starts_with(b"\xeaDRMION") || bytes.starts_with(b"CONT") {
         return Err(PROTECTED.into());
     }

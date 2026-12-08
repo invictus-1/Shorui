@@ -1,6 +1,6 @@
 // Starts the page, and switches between the shelf and the open book.
 
-import { closePopup, say, tell } from './lib.js';
+import { closePopup, droid, insets, say, tell } from './lib.js';
 import * as reader from './reader.js';
 import * as shelf from './shelf.js';
 
@@ -22,7 +22,10 @@ async function read(id) {
   }
 }
 
-const back = () => { if (reader.isOpen()) reader.back(); else closePopup(); };
+const back = () => {
+  if (reader.isOpen()) reader.back();
+  else if (!closePopup() && droid && !shelf.back()) tell('leave');
+};
 
 // What Shorui's window has to say.
 window.shorui = (e) => {
@@ -31,6 +34,12 @@ window.shorui = (e) => {
   else if (e.type === 'say') say(e.text);
   else if (e.type === 'full') reader.setFull(e.on);
   else if (e.type === 'back') back();
+  else if (e.type === 'turn') reader.turn(e.by);
+  else if (e.type === 'update') shelf.update(e);
+  else if (e.type === 'insets') {
+    Object.assign(insets, { top: e.top, bottom: e.bottom });
+    for (const k of ['top', 'bottom', 'left', 'right', 'cut']) document.documentElement.style.setProperty('--' + k, e[k] + 'px');
+  }
 };
 
 // Shortcuts that belong to the window, wherever the keyboard is.
@@ -51,12 +60,15 @@ function key(e) {
 addEventListener('keydown', key);
 // Whatever couldn't be done says so.
 addEventListener('unhandledrejection', (e) => say(e.reason?.message ?? 'Something went wrong.'));
-addEventListener('pointermove', (e) => reader.nearEdge(e.clientY));
+if (!droid) addEventListener('pointermove', (e) => reader.nearEdge(e.clientY));
 addEventListener('contextmenu', (e) => { if (!e.target.matches('input, textarea')) e.preventDefault(); });
 
-reader.onKey(windowKey);
-await reader.loadSettings();
-shelf.start(read, reader.prefs);
-await shelf.refresh();
-tell('ready');
-shelf.look();
+async function start() {
+  reader.onKey(windowKey);
+  await reader.loadSettings();
+  shelf.start(read, reader.prefs);
+  await shelf.refresh();
+  tell('ready');
+  shelf.look();
+}
+start();

@@ -1,10 +1,11 @@
 // The open book: its bars, contents, search, marks and reading settings.
 
-import { api, closePopup, el, hush, icon, iconButton, percent, popup, say, tell } from './lib.js';
-import { chapterDoc, COLORS, Flow, FONTS, INKS, inkOf, KINDS, Pages, PAPERS, plain, textOf } from './view.js';
+import { api, closePopup, droid, el, hush, icon, iconButton, percent, popup, say, tell } from './lib.js';
+import { canSpeak, chapterDoc, COLORS, Flow, FONTS, INKS, inkOf, KINDS, Pages, PAPERS, plain, textOf } from './view.js';
 
 const DEFAULTS = { font: 'book', size: 19, line: 1.6, width: 640, margin: 64, align: 'book', paper: 'dark', mode: 'pages', columns: 'auto', direction: 'auto', furigana: true, fit: 'page', light: 'normal', sort: 'opened', side: true,
   colored: true, colors: { head: 'violet', bold: 'amber', italic: 'teal', under: 'pink', link: 'blue', speech: 'off' } };
+if (droid) Object.assign(DEFAULTS, { size: 18, margin: 24, volume: false, side: false });
 const RANGES = { size: [12, 40, 1], line: [1.1, 2.4, 0.1], width: [420, 1000, 20], margin: [0, 200, 8] };
 
 const box = document.getElementById('reader');
@@ -62,7 +63,7 @@ function shut() {
 export async function close() {
   if (!book) return;
   opening++;
-  if (box.classList.contains('full')) tell('full', { on: false });
+  if (droid || box.classList.contains('full')) tell('full', { on: false });
   shut();
   tell('title', { title: '' });
   await savePlace.done;
@@ -74,11 +75,20 @@ export async function close() {
 export function back() {
   if (closePopup()) return;
   if (!ui.panel.hidden) return showPanel(null);
-  if (box.classList.contains('full')) return tell('full', { on: false });
+  if (!droid && box.classList.contains('full')) return tell('full', { on: false });
   close();
 }
 
 export const setFull = (on) => box.classList.toggle('full', on);
+
+/** By touch the page has the whole screen, and the bars come and go with a tap. */
+function bars(on) {
+  box.classList.toggle('bars', on);
+  tell('full', { on: !on });
+}
+
+/** Android's volume buttons. */
+export const turn = (by) => { if (view && !document.querySelector('.popup')) view.turn(by); };
 
 const viewSettings = () => ({ ...settings, rtl: marks.rtl });
 
@@ -105,17 +115,23 @@ function build() {
       ui.title,
       ui.mark,
       iconButton('Aa', 'Reading settings  Ctrl+T', (e) => showSettings(e.currentTarget)),
-      iconButton('full', 'Full screen  F11', toggleFull)),
+      !droid && iconButton('full', 'Full screen  F11', toggleFull)),
     el('div', { className: 'middle' }, ui.panel, ui.host),
     el('footer', {}, ui.where, ui.slider, ui.part),
     ui.returnTo);
   box.tabIndex = -1;
+  if (droid) {
+    box.classList.add('full');
+    bars(false);
+    tell('volume', { on: settings.volume });
+  }
   colours();
 }
 
 function colours() {
   const p = book.kind === 'flow' ? PAPERS[settings.paper] : PAPERS.black;
   box.style.setProperty('--paper', p.bg);
+  box.style.background = p.bg;
 }
 
 const toggleFull = () => tell('full', { on: !box.classList.contains('full') });
@@ -185,6 +201,8 @@ function current() {
 
 let jumping = 0;
 async function jump(go) {
+  // It covers the page you want to see.
+  if (droid && !ui.panel.hidden) { hidePanel(); bars(false); }
   clearTimeout(jumping);
   jumping = -1;
   trail.push({ chapter: view.chapter, offset: view.offset });
@@ -232,7 +250,8 @@ function edge(d) {
 
 function tap(x) {
   const r = ui.host.getBoundingClientRect(), part = (x - r.left) / r.width;
-  if (settings.mode === 'scroll' && book.kind === 'flow') return;
+  if (droid && (box.classList.contains('bars') || (part >= 0.3 && part <= 0.7))) return bars(!box.classList.contains('bars'));
+  if (settings.mode === 'scroll' && book.kind === 'flow') return droid && bars(true);
   if (part < 0.3) view.turn(view.leftward ? 1 : -1);
   else if (part > 0.7) view.turn(view.leftward ? -1 : 1);
 }
@@ -297,7 +316,7 @@ let saving = Promise.resolve();
 /** One save after the other. What another window added meanwhile comes back with the answer. */
 function saveMarks() {
   showMarks();
-  const b = book, mine = structuredClone(marks);
+  const b = book, mine = JSON.parse(JSON.stringify(marks));
   saving = saving.then(async () => {
     try { b.saved = await api('marks', { id: b.entry.id, base: b.saved, marks: mine }); } catch (e) { return say(`That couldn't be saved: ${e.message}`); }
     if (book !== b || canon(b.saved) === canon(mine) || canon(marks) !== canon(mine)) return;
@@ -327,7 +346,7 @@ function toggleBookmark() {
 }
 
 const copySelection = () => { const s = view.selection(); if (s) copy(s.text); };
-const copy = (text) => navigator.clipboard.writeText(text).then(() => say('Copied.'), () => say("It couldn't be copied."));
+const copy = (text) => (droid ? tell('copy', { text }) : navigator.clipboard.writeText(text).then(() => say('Copied.'), () => say("It couldn't be copied.")));
 
 const swatches = (on, pick) => Object.entries(COLORS).map(([name, c]) =>
   el('button', { className: 'swatch' + (on === name ? ' on' : ''), title: `Highlight in ${name}`, 'aria-label': `Highlight in ${name}`, style: `--c: rgb(${c})`, onclick: () => pick(name) }));
@@ -367,8 +386,8 @@ function marked(h, at) {
     swatches(h.color, (c) => { h.color = localColor = c; closePopup(); saveMarks(); }),
     iconButton('copy', 'Copy', () => { copy(h.text); closePopup(); }),
     iconButton('trash', 'Remove highlight', () => { drop(h); closePopup(); }),
-    iconButton('check', 'Done', closePopup))), { above: true, onclose: keep });
-  text.focus();
+    iconButton('check', 'Done', closePopup))), { above: true, kind: 'high', onclose: keep });
+  if (!droid || !h.note) text.focus();
 }
 
 function drop(h) {
@@ -397,9 +416,8 @@ const TABS = { contents: 'Contents', bookmarks: 'Bookmarks', notes: 'Notes', sea
 function showPanel(tab, refresh) {
   const { panel } = ui;
   if (!tab || (!refresh && !panel.hidden && panel.dataset.tab === tab)) {
-    panel.hidden = true;
+    hidePanel();
     if (found) { found = null; view.mark(marks.highlights, null); }
-    box.focus();
     return;
   }
   if (refresh && tab === 'search') return;
@@ -412,6 +430,11 @@ function showPanel(tab, refresh) {
   const on = panel.querySelector('input') ?? panel.querySelector('.list .on');
   on?.scrollIntoView({ block: 'center' });
   (panel.querySelector('input') ?? box).focus();
+}
+
+function hidePanel() {
+  ui.panel.hidden = true;
+  box.focus();
 }
 
 const empty = (text) => el('p', { className: 'none' }, text);
@@ -429,13 +452,13 @@ function contentsList() {
 const entry = (m, go, ...inside) => el('div', { className: 'entry' }, el('button', { className: 'go', onclick: go }, inside), iconButton('close', 'Remove', () => drop(m)));
 
 function bookmarkList() {
-  if (!marks.bookmarks.length) return empty('Ctrl+D or the ribbon above keeps the page you are on.');
+  if (!marks.bookmarks.length) return empty(droid ? 'The ribbon above keeps the page you are on.' : 'Ctrl+D or the ribbon above keeps the page you are on.');
   return el('div', { className: 'list' }, inOrder(marks.bookmarks).map((b) =>
     entry(b, () => jump(() => view.go({ chapter: b.chapter, offset: b.offset })), el('span', {}, b.text || 'Picture'), el('small', {}, [b.in, percent(b.progress ?? 0)].filter(Boolean).join(' · ')))));
 }
 
 function noteList() {
-  if (!marks.highlights.length) return empty('Select some text to highlight it or write a note.');
+  if (!marks.highlights.length) return empty(droid ? 'Hold a word to highlight it or write a note.' : 'Select some text to highlight it or write a note.');
   return el('div', { className: 'list' },
     el('button', { className: 'plain', onclick: exportNotes }, icon('export'), 'Save as a text file'),
     inOrder(marks.highlights).map((h) =>
@@ -531,7 +554,7 @@ function inkRows() {
     show();
     return el('div', { className: 'set' }, el('span', {}, KINDS[kind]), dots);
   };
-  const rows = el('div', { className: 'kinds', hidden: !settings.colored }, Object.keys(KINDS).map(row));
+  const rows = el('div', { className: 'kinds', hidden: !settings.colored }, Object.keys(KINDS).filter((k) => k !== 'speech' || canSpeak).map(row));
   return [choice('Coloured text', 'colored', [[true, 'On'], [false, 'Off']], undefined, (v) => { set('colored', v); rows.hidden = !v; }), rows];
 }
 
@@ -548,11 +571,13 @@ function showSettings(button) {
   font.value = settings.font;
   const columns = choice('Side by side', 'columns', [['auto', 'Auto'], ['1', 'One'], ['2', 'Two']]);
   const inks = el('div', { className: 'kinds' }, book.kind === 'flow' && inkRows());
+  const size = slider('Size', 'size', (v) => v);
   const rows = book.kind === 'flow' ? [
     papers,
+    droid && size, // at hand on a small screen
     inks,
     el('label', { className: 'set' }, el('span', {}, 'Font'), font),
-    slider('Size', 'size', (v) => v),
+    !droid && size,
     slider('Line height', 'line', (v) => v.toFixed(1)),
     slider('Line length', 'width', (v) => v),
     slider('Margins', 'margin', (v) => v),
@@ -567,5 +592,6 @@ function showSettings(button) {
     choice('Pages', 'light', [['normal', 'Normal'], ['dim', 'Dim'], ['invert', 'Invert']]),
     choice('Pages turn', '', [[false, 'Left to right'], [true, 'Right to left']], () => view.leftward, (v) => { marks.rtl = v; view.apply(viewSettings()); saveMarks(); }),
   ];
-  popup(r.right - 340, r.bottom + 8, el('div', { className: 'reading' }, rows));
+  if (droid) rows.push(choice('Volume keys', 'volume', [[false, 'Volume'], [true, 'Turn pages']], undefined, (v) => { prefs.set('volume', v); tell('volume', { on: v }); }));
+  popup(r.right - 340, r.bottom + 8, el('div', { className: 'reading' }, rows), { kind: 'sheet' });
 }

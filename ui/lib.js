@@ -1,5 +1,10 @@
 // Small things everything else uses. Text always goes in as text, never as HTML.
 
+/** On Android the same pages run in a WebView (android/web), by touch. */
+export const droid = location.protocol === 'https:';
+/** What Android's own bars and the camera cover, in pixels. */
+export const insets = { top: 0, bottom: 0 };
+
 export function el(tag, props = {}, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
@@ -47,14 +52,18 @@ export function iconButton(name, tip, onclick, more = {}) {
 }
 
 export async function api(name, data = {}) {
-  const r = await fetch('/api/' + name, { method: 'POST', body: JSON.stringify(data) });
+  // Android's WebView doesn't hand over what is posted. A header can only come from a script, too.
+  const r = await fetch('/api/' + name, droid ? { headers: { 'x-shorui': encodeURIComponent(JSON.stringify(data)) } } : { method: 'POST', body: JSON.stringify(data) });
   const v = await r.json().catch(() => null);
   if (!r.ok) throw new Error(v?.error ?? 'Something went wrong.');
   return v;
 }
 
 /** Ask something of Shorui's window. */
-export const tell = (what, more = {}) => window.ipc.postMessage(JSON.stringify({ do: what, ...more }));
+export const tell = (what, more = {}) => {
+  if (droid) api('tell', { do: what, ...more }).catch(() => {});
+  else window.ipc.postMessage(JSON.stringify({ do: what, ...more }));
+};
 
 let sayTimer;
 export function say(text, action) {
@@ -69,17 +78,19 @@ export const hush = () => document.getElementById('says').replaceChildren();
 
 let closeOpen = null;
 
-/** A pop-up at a place in the window. Clicking elsewhere or Esc closes it. */
-export function popup(x, y, node, { above = false, onclose } = {}) {
+/** A pop-up at a place in the window. Clicking elsewhere or Esc closes it. By touch, a "sheet"
+ * comes up from below instead, and a "high" one stays clear of the keyboard. */
+export function popup(x, y, node, { above = false, kind = '', onclose } = {}) {
   closePopup();
   const back = document.activeElement;
-  const box = el('div', { className: 'popup' }, node);
+  const box = el('div', { className: `popup ${kind}` }, node);
   document.body.append(box);
   const r = box.getBoundingClientRect();
   let top = above ? y - r.height - 8 : y;
-  if (top < 8) top = y + 32;
+  const least = 8 + insets.top;
+  if (top < least) top = y + 32;
   box.style.left = Math.max(8, Math.min(above ? x - r.width / 2 : x, innerWidth - r.width - 8)) + 'px';
-  box.style.top = Math.max(8, Math.min(top, innerHeight - r.height - 8)) + 'px';
+  box.style.top = Math.max(least, Math.min(top, innerHeight - insets.bottom - r.height - 8)) + 'px';
   const down = (e) => { if (!box.contains(e.target)) close(); };
   const close = () => {
     if (!box.isConnected) return;
@@ -117,7 +128,8 @@ export function menu(x, y, items) {
 /** Asks for a name. */
 export function askName(x, y, label, value, done) {
   const input = el('input', { type: 'text', value, 'aria-label': label, placeholder: label, maxLength: 60, spellcheck: false });
-  popup(x, y, el('form', { className: 'naming', onsubmit: (e) => { e.preventDefault(); const v = input.value.trim(); closePopup(); if (v) done(v); } }, input, el('button', { className: 'main' }, 'OK')));
+  popup(x, y, el('form', { className: 'naming', onsubmit: (e) => { e.preventDefault(); const v = input.value.trim(); closePopup(); if (v) done(v); } }, input, el('button', { className: 'main' }, 'OK')), { kind: 'high' });
+  input.focus();
   input.select();
 }
 

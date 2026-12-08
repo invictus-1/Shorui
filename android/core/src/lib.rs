@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
+//! Shorui for Android: the native half. The book engine is the one of the Windows app (src/books);
+//! here is only what connects it to the app (Native.kt).
+
+mod settings;
+
+// Some of it is only for the window on Windows.
+#[allow(dead_code)]
+mod books {
+    #[path = "../../../../src/books/book.rs"]
+    pub mod book;
+    #[path = "../../../../src/books/comic.rs"]
+    mod comic;
+    #[path = "../../../../src/books/epub.rs"]
+    mod epub;
+    #[path = "../files.rs"]
+    pub mod files;
+    #[path = "../../../../src/books/library.rs"]
+    mod library;
+    #[path = "../../../../src/books/mobi.rs"]
+    mod mobi;
+    #[path = "../../../../src/books/serve.rs"]
+    pub mod serve;
+    #[path = "../../../../src/books/text.rs"]
+    mod text;
+    #[path = "../../../../src/books/xml.rs"]
+    mod xml;
+    #[path = "../../../../src/books/zip.rs"]
+    mod zip;
+}
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, OnceLock,
+        mpsc::{Receiver, channel},
+    },
+    time::Duration,
+};
+
+use books::{
+    book,
+    serve::{Answer, Ask, Shared, Wish, fail, serve},
+};
+use jni::{
+    JNIEnv,
+    objects::{JByteArray, JClass, JString},
+    sys::{jboolean, jbyteArray, jstring},
+};
+use serde_json::{Value, json};
+
+struct App {
+    shared: Arc<Shared>,
+    wishes: Mutex<Receiver<Wish>>,
+}
+
+static APP: OnceLock<App> = OnceLock::new();
+
+fn text(env: &mut JNIEnv, s: &JString) -> Option<String> {
+    env.get_string(s).ok().map(|s| s.into())
+}
+
+/// Books are read on a thread of their own, with room for deeply nested ones. One that makes it
+/// panic is refused.
+fn apart<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let run = move || std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok();
+    std::thread::Builder::new().name("books".into()).stack_size(8 << 20).spawn(run).ok()?.join().ok()?
+}
+
+/// Copies that nobody can get back to any more: of books taken off the shelf, and old ones that
+/// were replaced by the same book under another name.
+fn tidy(shared: &Shared, own: &Path) {
+    let books = shared.library.shelf().books;
+    if books.is_empty() {
+        return;
+    }
+    for dir in std::fs::read_dir(own).into_iter().flatten().flatten() {
+        let Some(file) = std::fs::read_dir(dir.path()).ok().and_then(|mut d| d.next()?.ok()) else {
+            let _ = std::fs::remove_dir(dir.path());
+            continue;
+        };
+        let old = || file.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > Duration::from_secs(7 * 86_400));
+        let gone = match books.iter().find(|b| b.path == file.path()) {
+            Some(b) => b.hidden,
+            None => old(),
+        };
+        if gone {
+            let _ = std::fs::remove_file(file.path());
+            let _ = std::fs::remove_dir(dir.path());
+        }
+    }
+}
+
+/// `data`: the app's own folder. `own`: where copies of added books are, each in a folder of its own.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_invictus1_shorui_Native_start(mut env: JNIEnv, class: JClass, data: JString, own: JString) {
+    let (Some(data), Some(own)) = (text(&mut env, &data), text(&mut env, &own)) else { return };
+    if APP.get().is_some() || !books::files::init(&mut env, class) {
+        return;
+    }
+    let (send, wishes) = channel();
+    let shared = Shared::new(PathBuf::from(data).join("books"), move |w| {
+        let _ = send.send(w);
+    });
+    let s = shared.clone();
+    if APP.set(App { shared, wishes: Mutex::new(wishes) }).is_ok() {
+        apart(move || tidy(&s, Path::new(&own)));
+    }
+}
+
+/// Answers the page. A line of JSON with the code, the kind of file and the rules, then the file.
+/// `api` is what our own page sent along, or null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_invictus1_shorui_Native_serve(mut env: JNIEnv, _: JClass, path: JString, query: JString, api: JByteArray) -> jbyteArray {
+    let none = std::ptr::null_mut();
+    let Some(app) = APP.get() else { return none };
+    let Some(path) = text(&mut env, &path) else { return none };
+    let query = if query.is_null() { None } else { text(&mut env, &query) };
+    let body = if api.is_null() { None } else { env.convert_byte_array(&api).ok() };
+    let s = app.shared.clone();
+    let a: Answer = apart(move || serve(&s, &Ask { path: &path, query: query.as_deref(), api: body.as_deref() })).unwrap_or_else(|| fail(book::DAMAGED));
+    let headers: serde_json::Map<String, Value> = a.headers().into_iter().map(|(k, v)| (k.to_string(), v.into())).collect();
+    let mut out = json!({"code": a.code, "mime": a.mime, "headers": headers}).to_string().into_bytes();
+    out.push(b'\n');
+    out.extend_from_slice(&a.bytes);
+    env.byte_array_from_slice(&out).map_or(none, |b| b.into_raw())
+}
+
+/// Waits for the next thing the page or the engine wants, as JSON.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_invictus1_shorui_Native_next(env: JNIEnv, _: JClass) -> jstring {
+    let none = std::ptr::null_mut();
+    let Some(app) = APP.get() else { return none };
+    let Ok(w) = app.wishes.lock().unwrap_or_else(|e| e.into_inner()).recv() else { return none };
+    let v = match w {
+        Wish::Event(e) => json!({"do": "event", "event": e}),
+        Wish::Ready => json!({"do": "ready"}),
+        Wish::AddFiles => json!({"do": "files"}),
+        Wish::AddFolder => json!({"do": "folder"}),
+        Wish::Title(t) => json!({"do": "title", "title": t}),
+        Wish::FullScreen(on) => json!({"do": "full", "on": on}),
+        Wish::SaveNotes(name, text) => json!({"do": "notes", "name": name, "text": text}),
+        Wish::Link(url) => json!({"do": "link", "url": url}),
+        Wish::Other(v) => v,
+        Wish::Key(_) | Wish::Dropped(_) | Wish::Broken => json!({"do": ""}),
+    };
+    env.new_string(v.to_string()).map_or(none, |s| s.into_raw())
+}
+
+/// Adds files (one a line), and opens the last of them when `read`. Takes as long as it takes.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_invictus1_shorui_Native_add(mut env: JNIEnv, _: JClass, files: JString, read: jboolean) {
+    let (Some(app), Some(files)) = (APP.get(), text(&mut env, &files)) else { return };
+    let s = app.shared.clone();
+    apart(move || s.add(&files.lines().map(PathBuf::from).collect::<Vec<_>>(), read != 0));
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_invictus1_shorui_Native_addFolder(mut env: JNIEnv, _: JClass, folder: JString) {
+    let (Some(app), Some(folder)) = (APP.get(), text(&mut env, &folder)) else { return };
+    let s = app.shared.clone();
+    apart(move || s.add_folder(folder.into()));
+}

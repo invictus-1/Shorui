@@ -1,3 +1,20 @@
 /target
 *.shorui-tmp
 /dist
+
+# Android build output and generated inputs (android/build.ps1 fills them)
+/android/core/target
+/android/.gradle
+/android/.kotlin
+/android/build
+/android/app/build
+/android/app/src/main/jniLibs
+/android/app/src/main/assets
+/android/local.properties
+/android/web/dist
+/android/web/node_modules
+
+# Android signing keys never go in the repo
+*.jks
+*.keystore
+*.pass

@@ -1,0 +1,30 @@
+[package]
+name = "shorui-android"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Shorui for Android: the native half. Shares the book engine with the Windows app."
+publish = false
+
+[lib]
+name = "shorui"
+crate-type = ["cdylib"]
+
+# The same as in the Windows app.
+[dependencies]
+jni = "0.21.1"
+sha2 = "0.10.9"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
+encoding_rs = "0.8.44"
+miniz_oxide = "0.9.1"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
+
+# Panics unwind: a book that makes the engine panic is refused, and Shorui goes on.
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+
+[workspace]

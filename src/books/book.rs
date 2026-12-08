@@ -70,17 +70,20 @@ pub struct Book {
 pub const PROTECTED: &str = "This book is copy-protected (DRM), so only the shop's own app can open it.";
 pub const DAMAGED: &str = "This file is damaged or isn't really a book.";
 
+/// Files that can be books, by the end of their name.
+pub const KINDS: [&str; 9] = ["epub", "azw3", "mobi", "azw", "prc", "cbz", "fb2", "fbz", "txt"];
+
 pub fn format(path: &Path) -> Option<&'static str> {
     let name = path.file_name()?.to_string_lossy().to_lowercase();
     if name.ends_with(".fb2.zip") {
         return Some("fbz");
     }
     let ext = name.rsplit_once('.')?.1;
-    super::KINDS.into_iter().find(|f| *f == ext)
+    KINDS.into_iter().find(|f| *f == ext)
 }
 
 pub fn open(path: &Path) -> Result<Book, String> {
-    if !path.is_file() {
+    if !super::files::exists(path) {
         return Err("The file isn't there any more. If it was moved, add it again: your place and notes come back.".into());
     }
     let mut book = match format(path) {
