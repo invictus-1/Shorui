@@ -1,6 +1,6 @@
 # Shorui
 
-A fast PDF reader and editor for Windows, with a bookshelf for your ebooks and comics. Rust, PDFium (the PDF engine in Chrome) and a GPU-drawn native UI. No account, no telemetry.
+A fast PDF reader and editor for Windows, with a bookshelf for your ebooks and comics. The bookshelf is an Android app, too. Rust, PDFium (the PDF engine in Chrome) and a GPU-drawn native UI. No account, no telemetry.
 
 ![Shorui with a document open](docs/screenshots/reader.png)
 
@@ -38,6 +38,17 @@ The installer is not code-signed, so Windows SmartScreen may warn the first time
 
 <img src="docs/screenshots/installer.png" alt="The Shorui installer" width="420">
 
+### Android
+
+![The shelf, a novel and a Japanese book on a small tablet](docs/screenshots/android.png)
+
+Each release from 1.1.0 on also has `Shorui-<version>.apk`: the bookshelf and reader for phones and tablets, without the PDF part. Open the file on the device (your browser or file manager asks once to allow installing apps from it).
+
+- Android 5 or newer, with "Android System WebView" 51 or newer. If yours is older, Shorui says so, and the Play Store has the update.
+- It asks for no permission to your files. Add single books, which are copied, or pick a folder, which is read where it is.
+- Tap the sides or swipe to turn pages, tap the middle for the menu, hold a word to highlight it. The volume buttons can turn pages.
+- It looks for updates once a day, which can be turned off, and Android asks you before anything is installed.
+
 ## Build from source
 
 You need Rust (stable, MSVC toolchain) on Windows.
@@ -53,6 +64,8 @@ cargo run --release -- "C:\path\to\file.pdf"
 ```
 
 The built app is `target\release\shorui.exe`. It needs `pdfium.dll` beside it; the build copies it there from `vendor\pdfium`.
+
+The Android app is in `android`, and `android\build.ps1` builds it. What it needs is listed at the top of that file. The book engine (`src/books`) and the pages (`ui`) are the same as on Windows.
 
 ## What it does
 
@@ -78,6 +91,7 @@ The built app is `target\release\shorui.exe`. It needs `pdfium.dll` beside it; t
 - Contents, bookmarks, highlights in four colours, notes, and search through the whole book. Notes can be saved as a text file.
 - Japanese as it should be: vertical lines, furigana (which can be hidden, and don't get in the way of search), right-to-left pages, and Aozora Bunko text files with their ruby.
 - Comics and picture books: two pages side by side, double pages alone, left to right or right to left, whole page or full width. Pages can be dimmed or inverted for reading in the dark.
+- Copy books to an e-ink Kindle over USB: right-click a book, a category or a folder. MOBI and AZW3 go as they are, everything else is turned into MOBI, which the old ones read too.
 - Your place, bookmarks and notes belong to the book's contents: move or rename the file, add it again, and they are back.
 
 **Annotate**
@@ -143,6 +157,7 @@ Books are made of web pages, so Shorui shows them with WebView2, the browser eng
 - Scripts in a book never run, and a book can't load anything from the internet: no pictures, fonts or trackers from outside. Links to the web open in your browser, after asking.
 - Every format is read by Shorui's own code in safe Rust, with limits on sizes and depth. A book that makes it fail is refused, and Shorui goes on. One in a watched folder that brings Shorui down twice is left alone.
 - The shelf, your places and notes are in `%APPDATA%\Shorui\books`. Nothing about what you read leaves your PC.
+- On Android the same rules hold, in Android's WebView, which is cut off from the internet. Everything stays in the app's own storage, so uninstalling it removes the shelf, your places and notes.
 
 ## Scanned PDFs
 

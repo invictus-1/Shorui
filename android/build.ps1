@@ -46,7 +46,7 @@ foreach ($abi in $kinds.Keys) {
 }
 $assets = Join-Path $here 'app\src\main\assets'
 New-Item -ItemType Directory -Force $assets | Out-Null
-$all = foreach ($f in 'ADDITIONAL-TERMS.md', 'LICENSE', 'assets\rust-libraries.txt') { Get-Content -LiteralPath (Join-Path $root $f) -Raw -Encoding utf8 }
+$all = foreach ($f in 'ADDITIONAL-TERMS.md', 'LICENSE', 'THIRD_PARTY.md', 'assets\rust-libraries.txt') { Get-Content -LiteralPath (Join-Path $root $f) -Raw -Encoding utf8 }
 [IO.File]::WriteAllText((Join-Path $assets 'licences.txt'), ($all -join "`n`n"))
 
 # 3. the APK

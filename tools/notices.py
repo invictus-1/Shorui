@@ -1,21 +1,25 @@
-"""Collects the licence texts of everything built into shorui.exe and its setup.
+"""Collects the licence texts of everything built into shorui.exe, its setup and the Android app.
 
 Run after changing dependencies:  python tools/notices.py
 """
 import json, pathlib, subprocess
 
 root = pathlib.Path(__file__).resolve().parent.parent
-meta = json.loads(subprocess.check_output(
-    ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", "x86_64-pc-windows-msvc"], cwd=root))
-packages = {p["id"]: p for p in meta["packages"]}
-nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
-todo = [i for i, p in packages.items() if p["name"] in ("shorui", "shorui-setup")]
-used = set()
-while todo:
-    at = todo.pop()
-    if at not in used:
-        used.add(at)
-        todo += [d["pkg"] for d in nodes[at]["deps"] if any(k["kind"] is None for k in d["dep_kinds"])]
+packages, used = {}, set()
+for where, platform in (root, "x86_64-pc-windows-msvc"), (root / "android" / "core", "armv7-linux-androideabi"):
+    meta = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", platform], cwd=where))
+    here = {p["id"]: p for p in meta["packages"]}
+    packages.update(here)
+    nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
+    todo = [i for i, p in here.items() if p["name"] in ("shorui", "shorui-setup", "shorui-android")]
+    done = set()
+    while todo:
+        at = todo.pop()
+        if at not in done:
+            done.add(at)
+            todo += [d["pkg"] for d in nodes[at]["deps"] if any(k["kind"] is None for k in d["dep_kinds"])]
+    used |= done
 
 texts, missing = {}, []
 for package in sorted((packages[i] for i in used if packages[i]["source"]), key=lambda p: p["name"]):

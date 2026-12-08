@@ -8,6 +8,8 @@ Shorui's own code, pictures and text are under the GPLv3 with additional terms (
 | **Microsoft Visual C++ runtime** 14.44 | `msvcp140.dll`, `msvcp140_1.dll`, `vcruntime140.dll`, `vcruntime140_1.dll` | Microsoft Visual Studio redistributable files |
 | Rust libraries | inside `shorui.exe` and the installer | listed with their licences in `assets/rust-libraries.txt` (`licenses\Rust libraries.txt` where Shorui is installed) |
 
+The Android app has the Rust libraries in `libshorui.so` (its licences are in the app's menu), Kotlin's standard library (Apache-2.0), and the public certificate "ISRG Root X1" of Let's Encrypt, so old Android versions can download updates.
+
 The optional neural OCR engine is downloaded only when you choose it, from the [ocr-models-1](https://github.com/invictus-1/Shorui/releases/tag/ocr-models-1) release. Its notices are in the download:
 
 | Component | Licence |

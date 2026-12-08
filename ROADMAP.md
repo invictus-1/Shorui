@@ -49,10 +49,8 @@ Shipped in 0.5.0: page and zoom remembered for every recent file, a start screen
 
 ## Books
 
-Shipped in 1.0.0: the bookshelf and reader.
+Shipped in 1.0.0: the bookshelf and reader. In 1.1.0: the Android app, and copying books to an e-ink Kindle.
 
-- An Android app with the same shelf and reader, for phones, tablets and Kindle Fire, including old Android versions as far back as is practical.
-- Put a book on an e-ink Kindle over USB, in a format old ones read.
 - A dictionary for the word you select, Japanese first.
 - Scrambled (not protected) fonts inside EPUBs. The reader uses its own font for those now.
 - CBR and CB7 comics.
