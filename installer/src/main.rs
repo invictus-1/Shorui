@@ -23,13 +23,18 @@ use std::{
 
 use windows::{
     Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
         System::{
             Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile},
             LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories},
         },
         UI::Shell::{
-            FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHCNE_ASSOCCHANGED, SHCNF_IDLIST,
-            SHChangeNotify, SHGetKnownFolderPath, ShellLink,
+            DefSubclassProc, FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHCNE_ASSOCCHANGED,
+            SHCNF_IDLIST, SHChangeNotify, SHGetKnownFolderPath, SetWindowSubclass, ShellLink,
+        },
+        UI::WindowsAndMessaging::{
+            IDYES, MB_OK, MB_YESNO, MESSAGEBOX_STYLE, MessageBoxW, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+            SetWindowPos, WM_NCCALCSIZE,
         },
     },
     core::{GUID, HSTRING, Interface},
@@ -770,6 +775,46 @@ fn write_bmp(path: &Path, img: &egui::ColorImage) -> std::io::Result<()> {
     std::fs::write(path, out)
 }
 
+/// AMD's OpenGL driver can show nothing at all in a window that is all content and no frame, so one row of
+/// pixels at the bottom counts as frame.
+fn leave_a_row_free(cc: &eframe::CreationContext) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    if let Ok(h) = cc.window_handle()
+        && let RawWindowHandle::Win32(w) = h.as_raw()
+    {
+        let window = HWND(w.hwnd.get() as _);
+        unsafe {
+            let _ = SetWindowSubclass(window, Some(leave_a_row), 1, 0);
+            let same = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED;
+            let _ = SetWindowPos(window, None, 0, 0, 0, 0, same);
+        }
+    }
+}
+
+extern "system" fn leave_a_row(h: HWND, message: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+    unsafe {
+        if message == WM_NCCALCSIZE && w.0 != 0 {
+            (*(l.0 as *mut RECT)).bottom -= 1;
+            return LRESULT(0);
+        }
+        DefSubclassProc(h, message, w, l)
+    }
+}
+
+/// Some PCs have no OpenGL 2 for the window. Windows' own message boxes always work.
+fn without_window(mode: Mode, opts: &Opts, e: &eframe::Error) {
+    let say = |text: String, kind: MESSAGEBOX_STYLE| unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from("Shorui Setup"), kind) };
+    let (what, done) = if mode == Mode::Install { ("Install", "installed") } else { ("Uninstall", "uninstalled") };
+    if say(format!("This PC's graphics driver can't show the setup window ({e}).\n\n{what} Shorui without it?"), MB_YESNO) != IDYES {
+        return;
+    }
+    let result = match mode {
+        Mode::Install => install(opts, &|_, _| {}).map(|_| ()),
+        Mode::Uninstall => uninstall(opts, &|_, _| {}).map(|_| remove_self_later(&opts.dir)),
+    };
+    say(result.map_or_else(|e| e.to_string(), |()| format!("Shorui is {done}.")), MB_OK);
+}
+
 fn main() -> eframe::Result {
     // See build.rs: the same for libraries loaded later on.
     let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
@@ -814,10 +859,12 @@ fn main() -> eframe::Result {
         centered: true,
         ..Default::default()
     };
-    eframe::run_native(
+    let blind = (shots.is_none()).then(|| Opts { dir: opts.dir.clone(), ..opts });
+    let result = eframe::run_native(
         "Shorui Setup",
         options,
         Box::new(move |cc| {
+            leave_a_row_free(cc);
             theme::apply(&cc.egui_ctx);
             Ok(Box::new(Setup {
                 mode,
@@ -836,5 +883,9 @@ fn main() -> eframe::Result {
                 shots,
             }))
         }),
-    )
+    );
+    if let (Err(e), Some(opts)) = (&result, &blind) {
+        without_window(mode, opts, e);
+    }
+    result
 }
