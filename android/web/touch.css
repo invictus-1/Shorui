@@ -28,7 +28,7 @@
 .touch .side { width: 260px; max-width: 80%; padding-bottom: calc(16px + var(--bottom)); }
 .touch .side button:hover { background: none; }
 .touch .side button.on { background: var(--deep); }
-.touch .book > .ib, .touch .book > .ib:hover { opacity: 1; right: 4px; top: 150px; background: none; }
+.touch .book > .ib, .touch .book > .ib:hover { opacity: 1; left: 87px; right: auto; top: 150px; background: none; }
 .touch .book > .ib .icon { box-sizing: content-box; width: 18px; height: 18px; padding: 5px; border-radius: 50%; background: rgba(11, 10, 15, .75); }
 .touch .card, .touch .card:hover, .touch .card:active { background: none; height: auto; padding: 4px; }
 .touch .big { height: 136px; }
@@ -91,7 +91,7 @@
   .touch .tools > button:not(.ib) { flex: 1 1 120px; justify-content: center; order: 2; }
   .touch .grid { grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 16px 8px; }
   .touch .slot { height: 156px; }
-  .touch .book > .ib, .touch .book > .ib:hover { top: 116px; }
+  .touch .book > .ib, .touch .book > .ib:hover { left: 64px; top: 116px; }
   .touch .cover { max-height: 156px; }
   .touch .made { width: 104px; height: 156px; padding: 10px 8px; font-size: 13px; }
   .touch .big .made { width: 74px; height: 110px; font-size: 10px; }
@@ -109,10 +109,11 @@
 .no-gap .big > div:last-child > * { margin-bottom: 4px; }
 .no-gap .empty > * { margin: 6px 0; }
 .no-gap #reader footer > * + * { margin-left: 16px; }
+@media (min-width: 900px) { .no-grid .grid .book { width: 12.5%; } }
 /* and those without grids (before 2017) */
 .no-grid .grid { display: flex; flex-wrap: wrap; }
 .no-grid .book { width: 33.3%; padding: 0 4px 16px; }
-@media (min-width: 601px) { .no-grid .book { width: 160px; } }
+@media (min-width: 601px) { .no-grid .book { width: 25%; } }
 .no-grid .now { display: flex; }
 .no-grid .now > * { flex: 1; margin-right: 12px; }
 .no-grid .set, .no-grid .papers { display: flex; align-items: center; }

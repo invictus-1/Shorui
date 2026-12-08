@@ -3,7 +3,10 @@
 use std::{
     borrow::Cow,
     path::PathBuf,
-    sync::{Arc, Condvar, Mutex},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
 };
 
 use serde_json::{Value, json};
@@ -49,12 +52,14 @@ pub struct Shared {
     /// Files of books being unpacked. A page can ask for hundreds at once.
     unpacking: (Mutex<usize>, Condvar),
     tell: Box<dyn Fn(Wish) + Send + Sync>,
+    /// For old browsers on Android, see `LOCK` in ui/lib.js.
+    loose: AtomicBool,
 }
 
 impl Shared {
     /// `tell` gets what the page and the book threads want from the window.
     pub fn new(dir: PathBuf, tell: impl Fn(Wish) + Send + Sync + 'static) -> Arc<Self> {
-        Arc::new(Self { library: Library::new(dir), open: Mutex::new(None), unpacking: Default::default(), tell: Box::new(tell) })
+        Arc::new(Self { library: Library::new(dir), open: Mutex::new(None), unpacking: Default::default(), tell: Box::new(tell), loose: AtomicBool::new(false) })
     }
 
     pub fn wish(&self, w: Wish) {
@@ -161,6 +166,7 @@ const APP_RULES: &str = "default-src 'none'; script-src http://shorui.localhost/
 /// A book's files: no scripts, and nothing from outside the book.
 const BOOK_RULES: &str = "default-src 'none'; style-src 'self' 'unsafe-inline' data:; img-src 'self' data:; font-src 'self' data:; media-src 'self' data:; \
      base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-same-origin";
+const SANDBOX: &str = "; sandbox allow-same-origin";
 
 /// What a request gets. Every answer has its rules (see [`Answer::headers`]).
 pub struct Answer {
@@ -239,7 +245,7 @@ pub fn serve(s: &Shared, req: &Ask) -> Answer {
                 "application/xhtml+xml" if req.query == Some("html") => "text/html; charset=utf-8",
                 m => m,
             };
-            let bytes = if mime.starts_with("text/html") {
+            let mut bytes = if mime.starts_with("text/html") {
                 let text = book::decode(&f.bytes);
                 // Without a doctype, browsers lay pages out like it's 1998.
                 let has = text.get(..text.floor_char_boundary(1000)).is_some_and(|h| h.to_lowercase().contains("<!doctype"));
@@ -247,7 +253,17 @@ pub fn serve(s: &Shared, req: &Ask) -> Answer {
             } else {
                 f.bytes
             };
-            answer(200, mime, BOOK_RULES, bytes)
+            let loose = s.loose.load(Relaxed);
+            if loose && mime.contains("html") {
+                // A page that sends itself elsewhere would be gone. The frame's rules stop that, too.
+                const WORD: &[u8] = b"http-equiv";
+                for i in 0..bytes.len().saturating_sub(WORD.len()) {
+                    if bytes[i] | 32 == b'h' && bytes[i..i + WORD.len()].eq_ignore_ascii_case(WORD) {
+                        bytes[i] = b'x';
+                    }
+                }
+            }
+            answer(200, mime, BOOK_RULES.strip_suffix(SANDBOX).filter(|_| loose).unwrap_or(BOOK_RULES), bytes)
         }
         "api" if req.api.is_some() => {
             let v = req.api.and_then(|b| serde_json::from_slice(b).ok()).unwrap_or(Value::Null);
@@ -348,6 +364,11 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
             settings::open_url(url);
             #[cfg(target_os = "android")]
             s.wish(Wish::Link(url.into()));
+            Ok(Value::Null)
+        }
+        #[cfg(target_os = "android")]
+        "loose" => {
+            s.loose.store(true, Relaxed);
             Ok(Value::Null)
         }
         // Android's page has no other way to talk to its window.

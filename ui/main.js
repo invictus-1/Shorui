@@ -1,6 +1,6 @@
 // Starts the page, and switches between the shelf and the open book.
 
-import { closePopup, droid, insets, say, tell } from './lib.js';
+import { LOCK, api, closePopup, droid, insets, say, tell } from './lib.js';
 import * as reader from './reader.js';
 import * as shelf from './shelf.js';
 
@@ -64,6 +64,7 @@ if (!droid) addEventListener('pointermove', (e) => reader.nearEdge(e.clientY));
 addEventListener('contextmenu', (e) => { if (!e.target.matches('input, textarea')) e.preventDefault(); });
 
 async function start() {
+  if (LOCK.includes('scripts')) await api('loose');
   reader.onKey(windowKey);
   await reader.loadSettings();
   shelf.start(read, reader.prefs);

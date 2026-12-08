@@ -51,6 +51,21 @@ export function iconButton(name, tip, onclick, more = {}) {
   return el('button', { className: 'ib', title: tip, 'aria-label': tip.split('  ')[0], onclick, ...more }, name === 'Aa' ? 'Aa' : icon(name));
 }
 
+/** What book pages may do. Their scripts are forbidden twice: by the frame they are in, and by the
+ * rules they are sent with (src/books/serve.rs). Old browsers on Android don't tell us about touches
+ * in such a frame, so there only the rules are left. */
+export const LOCK = (() => {
+  const strict = 'allow-same-origin';
+  if (!droid) return strict;
+  const f = el('iframe', { sandbox: strict, hidden: true });
+  document.documentElement.append(f);
+  let heard = false;
+  f.contentDocument.addEventListener('test', () => { heard = true; });
+  f.contentDocument.dispatchEvent(new Event('test'));
+  f.remove();
+  return heard ? strict : strict + ' allow-scripts';
+})();
+
 export async function api(name, data = {}) {
   // Android's WebView doesn't hand over what is posted. A header can only come from a script, too.
   const r = await fetch('/api/' + name, droid ? { headers: { 'x-shorui': encodeURIComponent(JSON.stringify(data)) } } : { method: 'POST', body: JSON.stringify(data) });

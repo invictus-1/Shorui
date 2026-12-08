@@ -10,5 +10,7 @@ await build({
   legalComments: 'none',
   format: 'iife',
   target: 'chrome51',
+  // esbuild's own code asks for this before old.js has run.
+  banner: { js: 'Object.getOwnPropertyDescriptors||(Object.getOwnPropertyDescriptors=function(o){var d={};Reflect.ownKeys(o).forEach(function(k){d[k]=Object.getOwnPropertyDescriptor(o,k)});return d});' },
   logOverride: { 'unsupported-regexp': 'silent' },
 });

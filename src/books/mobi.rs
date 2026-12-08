@@ -651,7 +651,7 @@ fn kf8(db: &Db, head: &Head, raw: &[u8], made: &mut Made) -> Option<Vec<Toc>> {
     // A page is a skeleton with its fragments put back where they were cut out.
     let (mut pages, mut used, mut starts): (Vec<Vec<u8>>, usize, Vec<usize>) = (Vec::new(), 0, Vec::new());
     // Putting a piece in moves what comes after it. So much of that is fine for any real book.
-    let mut moves = 8usize << 30;
+    let mut moves = 8u64 << 30;
     if skels.len() > MOST_PAGES {
         return None;
     }
@@ -664,7 +664,7 @@ fn kf8(db: &Db, head: &Head, raw: &[u8], made: &mut Made) -> Option<Vec<Toc>> {
             let Some(piece) = (at + len).checked_add(f.at).and_then(|a| part(html, a, f.len)) else { continue };
             let i = f.insert.saturating_sub(at).min(page.len());
             db.spend(f.len)?;
-            moves = moves.checked_sub(page.len() - i)?;
+            moves = moves.checked_sub((page.len() - i) as u64)?;
             page.splice(i..i, piece.iter().copied());
         }
         used = used.saturating_add(n);

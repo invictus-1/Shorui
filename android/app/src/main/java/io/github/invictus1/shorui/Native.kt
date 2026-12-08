@@ -54,7 +54,12 @@ object Files {
     fun uri(address: String): Uri = Uri.parse(address.substringBefore('#'))
 
     /** The address of a folder, with the name to show behind it. */
-    fun folder(tree: Uri): String = "$tree#/" + clean(name(DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))) ?: "Folder")
+    fun folder(tree: Uri): String {
+        val id = DocumentsContract.getTreeDocumentId(tree)
+        // Old Android calls all of its storage "0".
+        val name = name(DocumentsContract.buildDocumentUriUsingTree(tree, id))?.takeIf { it != "0" || id != "primary:" }
+        return "$tree#/" + clean(name ?: if (id == "primary:") "Storage" else "Folder")
+    }
 
     private fun clean(name: String) = name.replace(Regex("[/\\x00-\\x1f]"), " ").trim()
 

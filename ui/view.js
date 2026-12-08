@@ -7,7 +7,7 @@
 // Book pages sit in a frame without scripts (see src/books/mod.rs). All that happens in there is
 // done from here.
 
-import { bookUrl, droid, el } from './lib.js';
+import { LOCK, bookUrl, droid, el } from './lib.js';
 
 export const PAPERS = {
   white: { name: 'White', bg: '#ffffff', ink: '#1a1820', link: '#5b21b6', dark: false },
@@ -27,7 +27,7 @@ if (droid) {
   for (const k of Object.keys(FONTS)) delete FONTS[k];
   Object.assign(FONTS, { book: ["The book's own", ''], serif: ['With serifs', 'serif'], sans: ['Without serifs', 'sans-serif'], mono: ['Typewriter', 'monospace'] });
 }
-export const COLORS = { yellow: '255 216 77', green: '134 239 172', pink: '249 168 212', purple: '167 139 250' };
+export const COLORS = { yellow: '255, 216, 77', green: '134, 239, 172', pink: '249, 168, 212', purple: '167, 139, 250' };
 
 /** Colours for letters: on dark paper, and on light. */
 export const INKS = {
@@ -222,17 +222,30 @@ export class Flow {
   }
 
   async load(chapter, token) {
-    const frame = el('iframe', { sandbox: 'allow-same-origin', title: 'Book page', tabIndex: -1 });
-    frame.style.visibility = 'hidden';
+    const make = () => {
+      const f = el('iframe', { sandbox: LOCK, title: 'Book page', tabIndex: -1 });
+      f.style.visibility = 'hidden';
+      return f;
+    };
+    let frame = make();
     const url = bookUrl(this.book.entry.id, this.book.spine[chapter].href);
     const show = (src) => new Promise((done) => {
       frame.onload = done;
       frame.src = src;
       if (!frame.isConnected) this.host.append(frame);
     });
+    const empty = () => !frame.contentDocument?.documentElement;
     await show(url);
-    if (frame.contentDocument?.querySelector('parsererror')) await show(url + '?html');
     if (token !== this.token) { frame.remove(); return false; }
+    // Broken, or nothing at all, which a page with a style sheet of the XSL kind comes to.
+    if (empty() || frame.contentDocument.querySelector('parsererror')) await show(url + '?html');
+    if (token !== this.token) { frame.remove(); return false; }
+    // Still nothing: an empty page, so the chapters after it can be reached.
+    if (empty()) {
+      frame.remove();
+      frame = make();
+      this.host.append(frame);
+    }
     const doc = frame.contentDocument, win = frame.contentWindow, root = doc.documentElement;
     if (!root.lang && this.book.entry.language) root.setAttribute('lang', this.book.entry.language);
     const body = doc.body ?? root;
@@ -275,7 +288,7 @@ export class Flow {
         const s = win.getComputedStyle(e);
         let kind = e.closest('a[href]') ? 'link' : e.closest('h1, h2, h3, h4, h5, h6') ? 'head'
           : !inline(e) && size > 1 && e.textContent.length < 160 && parseFloat(s.fontSize) >= base * 1.25 ? 'head'
-          : s.fontWeight >= 600 ? 'bold' : s.fontStyle !== 'normal' ? 'italic' : null;
+          : s.fontWeight >= 600 || s.fontWeight === 'bold' ? 'bold' : s.fontStyle !== 'normal' ? 'italic' : null;
         // A line under the words belongs to the element that draws it.
         for (let u = e; !kind && u && inline(u); u = u.parentElement) if ((win.getComputedStyle(u).textDecorationLine ?? win.getComputedStyle(u).textDecoration).includes('underline')) kind = 'under';
         seen.set(e, kind);
@@ -387,7 +400,7 @@ export class Flow {
         body *${NEW ? ':not(svg *, img)' : ':not(img)'} { background-color: transparent !important; border-color: ${faint} !important; }`}
       ${this.inkStyle(paper)}
       ::selection { background: rgba(124, 58, 237, .45); }
-      ${Object.entries(COLORS).map(([n, c]) => `::highlight(m-${n}) { background-color: rgb(${c} / ${paper.dark ? 0.32 : 0.6}); }`).join(' ')}
+      ${Object.entries(COLORS).map(([n, c]) => `::highlight(m-${n}) { background-color: rgba(${c}, ${paper.dark ? 0.32 : 0.6}); }`).join(' ')}
       ::highlight(m-note) { text-decoration: underline 2px ${paper.link}; }
       ::highlight(m-found) { background-color: #7c3aed; color: #fff; }`;
   }
@@ -603,7 +616,7 @@ export class Flow {
       }
     };
     for (const m of this.highlights) {
-      box(m, `rgba(${(COLORS[m.color] ?? COLORS.yellow).split(' ').join(',')},${soft})`);
+      box(m, `rgba(${COLORS[m.color] ?? COLORS.yellow}, ${soft})`);
       if (m.note) box(m, PAPERS[this.settings.paper].link, true);
     }
     box(this.found, 'rgba(124,58,237,.5)');
@@ -809,7 +822,7 @@ export class Pages {
     const src = bookUrl(this.book.entry.id, this.book.spine[i].href) + (d.contentType === 'text/html' ? '?html' : '');
     // A frame that is moved loads again, so it's only made when it's shown.
     const make = () => {
-      const f = el('iframe', { sandbox: 'allow-same-origin', title: `Page ${i + 1}`, tabIndex: -1, src });
+      const f = el('iframe', { sandbox: LOCK, title: `Page ${i + 1}`, tabIndex: -1, src });
       f.style.cssText = `width:${w}px;height:${h}px;transform-origin:0 0;background:#fff`;
       f.onload = () => {
         const doc = f.contentDocument;

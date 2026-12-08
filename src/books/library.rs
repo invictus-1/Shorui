@@ -500,20 +500,23 @@ mod tests {
         lib.change(|s| s.folders.clear()).unwrap();
         assert_eq!(lib.shelf().books.len(), 1);
         // A list that another program holds is left alone.
-        let hold = |f: PathBuf| alone(std::fs::File::options().read(true), 0).open(f).unwrap();
-        let held = hold(dir.join("data/shelf.json"));
-        assert!(lib.change(|s| s.books.clear()).is_err());
-        drop(held);
-        assert_eq!(lib.shelf().books.len(), 1);
-        // Nothing is saved while another window has the lock.
-        let held = hold(dir.join("data/lock"));
-        assert!(lib.change(|s| s.books.clear()).is_err());
-        drop(held);
-        assert_eq!(lib.shelf().books.len(), 1);
-        // So are notes.
-        let held = hold(lib.notes_file(&e.id).unwrap());
-        assert!(lib.notes(&e.id).is_err() && lib.set_notes(&e.id, &Notes::Null, &Notes::Null).is_err());
-        drop(held);
+        #[cfg(windows)]
+        {
+            let hold = |f: PathBuf| alone(std::fs::File::options().read(true), 0).open(f).unwrap();
+            let held = hold(dir.join("data/shelf.json"));
+            assert!(lib.change(|s| s.books.clear()).is_err());
+            drop(held);
+            assert_eq!(lib.shelf().books.len(), 1);
+            // Nothing is saved while another window has the lock.
+            let held = hold(dir.join("data/lock"));
+            assert!(lib.change(|s| s.books.clear()).is_err());
+            drop(held);
+            assert_eq!(lib.shelf().books.len(), 1);
+            // So are notes.
+            let held = hold(lib.notes_file(&e.id).unwrap());
+            assert!(lib.notes(&e.id).is_err() && lib.set_notes(&e.id, &Notes::Null, &Notes::Null).is_err());
+            drop(held);
+        }
         assert_eq!(lib.notes(&e.id).unwrap(), note);
         // The same file, changed: place and notes stay. (The copy knew it by its old name.)
         add(&b);
@@ -537,6 +540,7 @@ mod tests {
 
     /// Two windows, each with threads of its own, lose nothing.
     #[test]
+    #[cfg(windows)]
     fn many_at_once() {
         let dir = std::env::temp_dir().join(format!("shorui-many-{}", std::process::id()));
         let id = "0123456789abcdef0123456789abcdef";

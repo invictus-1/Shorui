@@ -130,6 +130,7 @@ class MainActivity : Activity() {
     private fun startWeb() {
         val w = try { Page(this) } catch (e: Exception) {
             // It is being updated this very moment, or turned off.
+            Log.w("Shorui", "WebView", e)
             return tooOld("Shorui needs \"Android System WebView\", which isn't working right now. It may be updating. Try again in a minute, or turn it on in Android's settings under Apps.")
         }
         val chrome = Regex("Chrome/(\\d+)").find(w.settings.userAgentString)?.groupValues?.get(1)?.toIntOrNull() ?: 0
@@ -293,6 +294,8 @@ class MainActivity : Activity() {
 
     @Suppress("DEPRECATION")
     private fun ask(i: Intent, code: Int, or: Intent?) {
+        // Old Android hides its own storage unless it's asked for.
+        i.putExtra("android.content.extra.SHOW_ADVANCED", true)
         try { startActivityForResult(i, code) } catch (e: Exception) {
             if (or != null) ask(or, code, null) else say("This device has no file manager for that.")
         }
