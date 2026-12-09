@@ -13,6 +13,8 @@ pub enum Kind {
     Fixed,
     /// Pages that are pictures.
     Images,
+    /// A PDF, which has a view of its own (pdf.rs).
+    Pdf,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -68,12 +70,28 @@ pub struct Book {
 }
 
 pub const PROTECTED: &str = "This book is copy-protected (DRM), so only the shop's own app can open it.";
+pub const GONE: &str = "The file isn't there any more. If it was moved, add it again: your place and notes come back.";
 pub const DAMAGED: &str = "This file is damaged or isn't really a book.";
 
 /// Files that can be books, by the end of their name.
 pub const KINDS: [&str; 9] = ["epub", "azw3", "mobi", "azw", "prc", "cbz", "fb2", "fbz", "txt"];
 
+/// What else the shelf takes: PDFs and documents, which the PDF side and the converter know too.
+pub const PAPERS: [&str; 21] = [
+    "pdf", "docx", "docm", "doc", "odt", "rtf", "pptx", "pptm", "odp", "xlsx", "xlsm", "xls", "ods", "csv", "tsv", "html", "htm", "xhtml", "md", "markdown", "log",
+];
+
+/// A file for the shelf, by the end of its name.
 pub fn format(path: &Path) -> Option<&'static str> {
+    book_format(path).or_else(|| {
+        let name = path.file_name()?.to_string_lossy().to_lowercase();
+        let ext = name.rsplit_once('.')?.1;
+        PAPERS.into_iter().find(|f| *f == ext)
+    })
+}
+
+/// The same, for real books only.
+pub fn book_format(path: &Path) -> Option<&'static str> {
     let name = path.file_name()?.to_string_lossy().to_lowercase();
     if name.ends_with(".fb2.zip") {
         return Some("fbz");
@@ -84,13 +102,15 @@ pub fn format(path: &Path) -> Option<&'static str> {
 
 pub fn open(path: &Path) -> Result<Book, String> {
     if !super::files::exists(path) {
-        return Err("The file isn't there any more. If it was moved, add it again: your place and notes come back.".into());
+        return Err(GONE.into());
     }
     let mut book = match format(path) {
         Some("epub") => super::epub::open(path),
         Some("cbz") => super::comic::open(path),
         Some("fb2" | "fbz") => super::text::open_fb2(path),
         Some("txt") => super::text::open_txt(path),
+        Some("pdf") => super::pdf::book(path),
+        Some(f) if PAPERS.contains(&f) => crate::convert::read::book(path),
         Some(_) => super::mobi::open(path),
         None => Err("Shorui doesn't know this kind of book.".into()),
     }?;

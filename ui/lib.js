@@ -40,6 +40,15 @@ const PATHS = {
   trash: 'M2.5 4.5h11M6 4V2.5h4V4M4 4.5l.6 9h6.8l.6-9',
   export: 'M8 10V2M5 5l3-3 3 3M2.5 9.5v4h11v-4',
   check: 'm3 8.5 3.5 3.5L13 4.5',
+  pen: 'M2.5 13.5l.8-3.2L11 2.6l2.4 2.4-7.7 7.7ZM9.5 4.1l2.4 2.4',
+  rubber: 'M6 13.5 2.5 10 9.5 3 13.5 7 7 13.5ZM5.8 6.7l4 4M6 13.5h7.5',
+  undo: 'M5.5 3 2.5 6l3 3M2.5 6H10a3.5 3.5 0 0 1 0 7H6',
+  redo: 'm10.5 3 3 3-3 3M13.5 6H6a3.5 3.5 0 0 0 0 7h4',
+  under: 'M4.5 2v5a3.5 3.5 0 0 0 7 0V2M3 13.5h10',
+  strike: 'M2 8h12M11.5 4.5C11 3 9.7 2.5 8 2.5c-2 0-3.5 1-3.5 2.7M4.5 11c.4 1.7 1.8 2.5 3.5 2.5 2.2 0 3.6-1.1 3.6-2.8',
+  left: 'M3 3v3.5h3.5M3.4 6.3a5.5 5.5 0 1 1-.6 3.5',
+  right: 'M13 3v3.5H9.5M12.6 6.3a5.5 5.5 0 1 0 .6 3.5',
+  gear: 'M8 5.6a2.4 2.4 0 1 1 0 4.8 2.4 2.4 0 0 1 0-4.8ZM8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4',
   more: 'M3 8h.01M8 8h.01M13 8h.01',
 };
 
@@ -121,6 +130,11 @@ export function popup(x, y, node, { above = false, kind = '', onclose } = {}) {
   const down = (e) => {
     if (box.contains(e.target)) return;
     close();
+    // By touch the tap only closes it: nothing underneath is pressed or gets the keyboard.
+    if (droid) { // removed by hand: WebViews before 55 don't know "once"
+      const eat = (t) => { removeEventListener('touchend', eat, true); if (t.cancelable) t.preventDefault(); };
+      return addEventListener('touchend', eat, { capture: true, passive: false });
+    }
     if (!opener || !opener.contains(e.target)) return;
     const stop = (c) => { if (opener.contains(c.target)) { c.stopPropagation(); c.preventDefault(); } };
     addEventListener('click', stop, { capture: true, once: true });

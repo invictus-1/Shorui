@@ -1,9 +1,11 @@
 // The open book: its bars, contents, search, marks and reading settings.
 
-import { menu, api, closePopup, droid, el, hush, icon, iconButton, percent, popup, say, tell } from './lib.js';
-import { canSpeak, chapterDoc, COLORS, Flow, FONTS, INKS, inkOf, KINDS, Pages, PAPERS, plain, textOf } from './view.js';
+import { menu, api, askName, closePopup, droid, el, hush, icon, iconButton, bookUrl, percent, popup, say, tell } from './lib.js';
+import { Sheets, inside } from './pdf.js';
+import { canSpeak, chapterDoc, COLORS, Flow, FONTS, INKS, inkOf, KINDS, Pages, PAPERS, plain, textOf, written } from './view.js';
+import { BLOCKS, colours as around, editor, paragraph } from './write.js';
 
-const DEFAULTS = { font: 'book', size: 19, line: 1.6, width: 640, margin: 64, align: 'book', paper: 'dark', mode: 'pages', fill: false, columns: 'auto', direction: 'auto', furigana: true, fit: 'page', light: 'normal', sort: 'opened', side: true,
+const DEFAULTS = { font: 'book', size: 19, line: 1.6, width: 640, margin: 64, align: 'book', paper: 'dark', mode: 'pages', fill: false, columns: 'auto', direction: 'auto', furigana: true, fit: 'page', light: 'normal', editing: false, sort: 'opened', side: true,
   colored: true, colors: { head: 'violet', bold: 'amber', italic: 'teal', under: 'pink', link: 'blue', speech: 'off' } };
 if (droid) Object.assign(DEFAULTS, { size: 18, margin: 24, volume: false, side: false });
 const RANGES = { size: [12, 40, 1], line: [1.1, 2.4, 0.1], width: [420, 1000, 20], margin: [0, 200, 8] };
@@ -34,9 +36,31 @@ export const prefs = { get: (k) => settings[k], set: (k, v) => { settings[k] = v
 
 export const isOpen = () => !!book;
 
+/** Opens a book, and asks for the password of a PDF as often as it takes. */
+async function unlock(id) {
+  let password;
+  for (;;) {
+    try { return await api('open', { id, password }); } catch (e) {
+      if (e.message !== 'password') throw e;
+      password = await askPassword(password != null);
+      if (password == null) throw new Error('This PDF stays closed without its password.');
+    }
+  }
+}
+
+const askPassword = (again) => new Promise((done) => {
+  const input = el('input', { type: 'password', placeholder: 'Password', 'aria-label': 'Password', autocomplete: 'off' });
+  let given = null;
+  const form = el('form', { className: 'ask', onsubmit: (e) => { e.preventDefault(); given = input.value; closePopup(); } },
+    el('p', {}, again ? "That isn't the password." : 'This PDF has a password.'), input,
+    el('div', { className: 'row' }, el('button', { type: 'button', onclick: closePopup }, 'Cancel'), el('button', { className: 'main' }, 'Open')));
+  popup(innerWidth / 2, innerHeight / 3, form, { above: true, kind: 'high', onclose: () => done(given) });
+  input.focus();
+});
+
 export async function open(id, onleave) {
   const turn = ++opening;
-  const b = await api('open', { id });
+  const b = await unlock(id);
   if (turn !== opening) return;
   if (book) shut();
   leave = onleave;
@@ -45,13 +69,14 @@ export async function open(id, onleave) {
   book.places = new Map(b.spine.map((c, i) => [c.href, i]));
   const m = b.marks && typeof b.marks === 'object' ? b.marks : {};
   marks = { bookmarks: [], highlights: [], rtl: null, ...m };
+  if (book.kind === 'images') { book.all = book.spine; lay(book.edits); }
   found = null;
   trail = [];
   zoom = 1;
   build();
   tell('title', { title: book.entry.title });
-  const hooks = { key, moved, edge, link, selected, marked, tap, wheel, context, press: closePopup };
-  view = new (book.kind === 'flow' ? Flow : Pages)(ui.host, book, viewSettings(), hooks);
+  const hooks = { key, moved, edge, link, selected, marked, tap, wheel, context, press: closePopup, write, touched, chosen, held, zoomed: (k) => { zoom = k; moved(true); } };
+  view = new ({ flow: Flow, pdf: Sheets }[book.kind] ?? Pages)(ui.host, book, viewSettings(), hooks);
   view.mark(marks.highlights, null);
   box.focus();
   // A finished book starts over.
@@ -60,6 +85,7 @@ export async function open(id, onleave) {
 }
 
 function shut() {
+  picked = new Set();
   closePopup();
   hush(); // an Undo belongs to this book
   savePlace.now();
@@ -82,6 +108,8 @@ export async function close() {
 /** Esc: the innermost thing that is open. */
 export function back() {
   if (closePopup()) return;
+  if (ui.pen) return pen(false);
+  if (ui.write) return writing(false);
   if (!ui.panel.hidden) return showPanel(null);
   if (!droid && box.classList.contains('full')) return tell('full', { on: false });
   close();
@@ -121,7 +149,7 @@ function build() {
     el('header', {},
       iconButton('back', 'All books  Ctrl+W', close),
       iconButton('list', 'Contents, bookmarks and notes  Ctrl+B', () => showPanel('contents')),
-      flow && iconButton('search', 'Find in this book  Ctrl+F', () => showPanel('search')),
+      canFind() && iconButton('search', 'Find in this book  Ctrl+F', () => showPanel('search')),
       ui.title,
       ui.hot,
       ui.mark,
@@ -140,7 +168,11 @@ function build() {
   colours();
 }
 
+/** Not in comics. */
+const canFind = () => book.kind === 'flow' || book.kind === 'pdf';
+
 function colours() {
+  ui.host.dataset.light = settings.light;
   const p = book.kind === 'flow' ? PAPERS[settings.paper] : PAPERS.black;
   box.style.setProperty('--paper', p.bg);
   box.style.background = p.bg;
@@ -263,6 +295,7 @@ function edge(d) {
 
 function tap(x) {
   const r = ui.host.getBoundingClientRect(), part = (x - r.left) / r.width;
+  if (book.kind === 'pdf') return droid && !ui.pen && bars(!box.classList.contains('bars'));
   if (droid && (box.classList.contains('bars') || (part >= 0.3 && part <= 0.7))) return bars(!box.classList.contains('bars'));
   if (settings.mode === 'scroll' && book.kind === 'flow') return droid && bars(true);
   if (part < 0.3) view.turn(view.leftward ? 1 : -1);
@@ -299,16 +332,16 @@ export function key(e) {
   const scroll = settings.mode === 'scroll' && book.kind === 'flow' && !view.vertical;
   const by = (n) => () => { view.root.scrollBy({ top: n }); };
   // First along a page that is larger than the window.
-  const step = (d, by = innerHeight * 0.8) => () => { if (!view.along?.(d, by)) view.turn(d); };
+  const on1 = (d, by = innerHeight * 0.8) => () => { if (!view.along?.(d, by)) view.turn(d); };
   const left = () => view.turn(view.leftward ? 1 : -1), right = () => view.turn(view.leftward ? -1 : 1);
   const f = {
     ArrowLeft: left, ArrowRight: right,
-    ArrowDown: scroll ? by(80) : step(1, 120), ArrowUp: scroll ? by(-80) : step(-1, 120),
-    PageDown: step(1), PageUp: step(-1), ' ': step(1),
+    ArrowDown: scroll ? by(80) : on1(1, 120), ArrowUp: scroll ? by(-80) : on1(-1, 120),
+    PageDown: on1(1), PageUp: on1(-1), ' ': on1(1),
     Home: () => jump(() => view.go({ chapter: 0, offset: 0 })), End: () => jump(() => view.goProgress(1)),
     Escape: back, F11: toggleFull, Backspace: goBack,
     'Ctrl+w': close, 'Ctrl+d': toggleBookmark, 'Ctrl+b': () => showPanel('contents'), 'Ctrl+t': () => showSettings(),
-    'Ctrl+f': () => book.kind === 'flow' && showPanel('search'), 'Ctrl+c': copySelection,
+    'Ctrl+f': () => canFind() && showPanel('search'), 'Ctrl+z': () => step('undo'), 'Ctrl+y': () => step('redo'), 'Ctrl+c': copySelection,
     'Ctrl++': () => larger(1), 'Ctrl+=': () => larger(1), 'Ctrl+-': () => larger(-1), 'Ctrl+0': () => larger(0),
   }[on];
   if (!f) return;
@@ -356,7 +389,7 @@ function bookmarkHere() {
 function toggleBookmark() {
   const b = bookmarkHere();
   if (b) marks.bookmarks = marks.bookmarks.filter((x) => x !== b);
-  else marks.bookmarks.push({ chapter: view.chapter, offset: view.offset, progress: view.progress, text: view.snippet(view.offset), in: current()?.title ?? '', at: Date.now() });
+  else marks.bookmarks.push({ chapter: book.kind === 'pdf' ? view.shown[0] : view.chapter, offset: book.kind === 'pdf' ? 0 : view.offset, progress: view.progress, text: view.snippet(view.offset), in: current()?.title ?? '', at: Date.now() });
   saveMarks();
 }
 
@@ -429,20 +462,22 @@ function exportNotes() {
 
 // ---- contents, bookmarks, notes, search -------------------------------------------------------------
 
-const TABS = { contents: 'Contents', bookmarks: 'Bookmarks', notes: 'Notes', search: 'Find' };
+const TABS = { contents: 'Contents', pages: 'Pages', bookmarks: 'Bookmarks', notes: 'Notes', search: 'Find' };
 
 function showPanel(tab, refresh) {
   const { panel } = ui;
   if (!tab || (!refresh && !panel.hidden && panel.dataset.tab === tab)) {
     hidePanel();
     if (found) { found = null; view.mark(marks.highlights, null); }
+    if (view.hit) { view.hit = null; view.drawAll(); }
     return;
   }
   if (refresh && tab === 'search') return;
   panel.hidden = false;
   panel.dataset.tab = tab;
-  const tabs = Object.entries(TABS).filter(([t]) => book.kind === 'flow' || t === 'contents' || t === 'bookmarks');
-  const body = { contents: contentsList, bookmarks: bookmarkList, notes: noteList, search: searchBox }[tab]();
+  const pdf = book.kind === 'pdf';
+  const tabs = Object.entries(TABS).filter(([t]) => (t === 'pages' ? pdf || book.kind === 'images' : t === 'search' ? canFind() : book.kind === 'flow' || t !== 'notes'));
+  const body = { contents: contentsList, pages: pageList, bookmarks: bookmarkList, notes: noteList, search: pdf ? pdfSearch : searchBox }[tab]();
   panel.replaceChildren(el('nav', {}, tabs.map(([t, name]) => el('button', { className: t === tab ? 'on' : '', onclick: () => t !== tab && showPanel(t) }, name))), body);
   if (refresh) return;
   const on = panel.querySelector('input') ?? panel.querySelector('.list .on');
@@ -459,6 +494,8 @@ const empty = (text) => el('p', { className: 'none' }, text);
 
 function contentsList() {
   if (!book.toc.length) {
+    if (book.kind === 'pdf') return empty('This PDF has no contents. "Pages" shows them all.');
+    if (book.kind === 'images') return empty('This comic has no contents. "Pages" shows them all.');
     if (book.kind !== 'flow') return empty('This book has no contents. The slider below goes to any page.');
     return el('div', { className: 'list' }, book.spine.map((_, i) => el('button', { onclick: () => jump(() => view.go({ chapter: i, offset: 0 })) }, `Part ${i + 1}`)));
   }
@@ -516,18 +553,538 @@ function searchBox() {
   return el('div', { className: 'find' }, input, status, list);
 }
 
+// ---- PDFs -------------------------------------------------------------------------------------------
+
+const ask = (what, more = {}) => api(what, { id: book.entry.id, ...more });
+const PENS = { black: '26, 24, 32', red: '225, 29, 72', blue: '37, 99, 235', green: '22, 163, 74' };
+const rgb = (s) => s.split(',').map(Number);
+let penColor = 'red', penWidth = 2;
+
+/** What a change to the PDF did (src/books/pdf.rs, `state`). */
+function applied(v, quiet) {
+  if (!v || !book) return;
+  Object.assign(book.pdf, { undo: v.undo, redo: v.redo, changed: v.changed });
+  if (v.spine) {
+    Object.assign(book, { spine: v.spine, toc: v.toc });
+    book.places = new Map(v.spine.map((c, i) => [c.href, i]));
+  }
+  view.changed(v);
+  moved(true);
+  if (v.spine && !ui.panel.hidden) showPanel(ui.panel.dataset.tab, true);
+  if (v.note && !quiet) say(v.note, v.undo && v.note !== 'Undone.' && { name: 'Undo', do: () => step('undo') });
+}
+
+/** From the window: a PDF was put into this one. */
+export const pdfNow = (e) => { if (book?.entry.id === e.id) applied(e.now); };
+
+const editPdf = (what, quiet) => ask('pdf-edit', what).then((v) => applied(v, quiet), (e) => say(e.message));
+const step = (way) => (book.kind === 'pdf' ? ask(`pdf-${way}`).then((v) => applied(v, !!ui.pen), (e) => say(e.message)) : settings.editing && change({ do: way }));
+document.addEventListener('visibilitychange', () => { if (document.hidden && book?.kind === 'pdf') ask('pdf-keep').catch(() => {}); });
+
+function pen(on) {
+  ui.pen?.remove();
+  ui.pen = null;
+  view.setTool(null);
+  if (!on) return moved(true);
+  closePopup();
+  hush();
+  if (!ui.panel.hidden) hidePanel();
+  if (droid) bars(false);
+  const pick = (how) => {
+    const draws = how === 'pen';
+    view.setTool(draws
+      ? { draws, color: PENS[penColor], width: penWidth, drawn: (ink) => editPdf({ do: 'ink', page: ink.page, points: ink.points, color: rgb(PENS[penColor]), width: penWidth }, true) }
+      : { draws, tap: (at) => editPdf({ do: 'erase', page: at.page, at: [at.x, at.y] }, true) });
+    for (const b of ui.pen.querySelectorAll('[data-how]')) b.classList.toggle('on', b.dataset.how === how);
+    for (const b of ui.pen.querySelectorAll('.swatch')) b.classList.toggle('on', draws && b.dataset.c === penColor);
+    thick.textContent = `${penWidth} pt`;
+  };
+  const thick = el('button', { className: 'now-size', title: 'Thickness', onclick: () => { penWidth = { 1: 2, 2: 4, 4: 8, 8: 1 }[penWidth]; pick('pen'); } });
+  ui.pen = el('div', { className: 'pens', role: 'toolbar', 'aria-label': 'Pen' },
+    iconButton('pen', 'Pen', () => pick('pen'), { 'data-how': 'pen' }), iconButton('rubber', 'Take marks away', () => pick('rubber'), { 'data-how': 'rubber' }),
+    Object.entries(PENS).map(([name, c]) => el('button', { className: 'swatch', title: name, 'aria-label': name, 'data-c': name, style: `--c: rgb(${c})`, onclick: () => { penColor = name; pick('pen'); } })), thick,
+    iconButton('undo', 'Undo  Ctrl+Z', () => step('undo')), iconButton('redo', 'Redo  Ctrl+Y', () => step('redo')),
+    iconButton('check', 'Done', () => pen(false)));
+  box.append(ui.pen);
+  pick('pen');
+}
+
+/** A note to write on a page. */
+function writeNote(at, x, y) {
+  const text = el('textarea', { placeholder: 'Write a note', rows: 3 });
+  const done = () => { const t = text.value.trim(); closePopup(); if (t) editPdf({ do: 'note', page: at.page, at: [at.x, at.y], text: t }); };
+  popup(x, y, el('div', { className: 'edit' }, text, el('div', { className: 'bar' }, el('span', { className: 'gap' }), el('button', { onclick: closePopup }, 'Cancel'), el('button', { className: 'main', onclick: done }, 'Add'))), { above: true, kind: 'high' });
+  text.focus();
+}
+
+/** Something on a page was tapped. False if there is nothing. */
+function touched(t, at, x, y) {
+  const r = ui.host.getBoundingClientRect(), X = x + r.left, Y = y + r.top, by = droid ? 5 : 1;
+  const remove = (hit) => iconButton('trash', 'Remove', () => { closePopup(); editPdf({ do: 'erase', page: at.page, at: hit }); });
+  const note = t.notes.find((n) => inside(n.at, at.x, at.y, by));
+  if (note) {
+    popup(X, Y, el('div', { className: 'edit' }, el('p', { className: 'said' }, note.text || 'An empty note.'), el('div', { className: 'bar' }, el('span', { className: 'gap' }), iconButton('copy', 'Copy', () => { closePopup(); copy(note.text); }), remove([(note.at[0] + note.at[2]) / 2, (note.at[1] + note.at[3]) / 2]))), { above: true });
+    return true;
+  }
+  const l = t.links.find((n) => inside(n.at, at.x, at.y, by));
+  if (l) {
+    let url = null;
+    if (l.page != null) jump(() => view.go({ chapter: l.page }));
+    else {
+      try { url = new URL(l.url); } catch { /* not an address */ }
+      if (url) link(url); else say("Shorui doesn't open this kind of link.");
+    }
+    return true;
+  }
+  if (!t.marks.some((m) => inside(m, at.x, at.y, by / 2))) return false;
+  popup(X, Y, el('div', { className: 'bar' }, remove([at.x, at.y])), { above: true });
+  return true;
+}
+
+/** Text was selected: what to do with it? */
+function chosen(sel, at) {
+  const mark = (how, color) => { closePopup(); editPdf({ do: how, from: sel.from, to: sel.to, color: rgb(color) }); };
+  popup(at.x, at.y, el('div', { className: 'bar' },
+    swatches('', (name) => { localColor = name; mark('highlight', COLORS[name]); }),
+    iconButton('under', 'Underline', () => mark('underline', PENS.red)),
+    iconButton('strike', 'Strike out', () => mark('strike', PENS.red)),
+    iconButton('copy', 'Copy  Ctrl+C', () => { copy(sel.text); closePopup(); view.unselect(); })), { above: true });
+}
+
+const saveCopy = (more = {}) => { say(more.print ? 'Getting it ready to print.' : 'Making the copy.'); ask('pdf-copy', more).then(hush, (e) => say(e.message)); };
+
+/** Leaves what was done to the PDF or book, and opens the file as it is. */
+function original(x, y) {
+  const pdf = book.kind === 'pdf';
+  popup(x, y, el('div', { className: 'ask' }, el('p', {}, `Throw away everything you ${pdf ? 'marked and ' : ''}changed in this ${pdf ? 'PDF' : book.kind === 'images' ? 'comic' : 'book'}? The file itself was never touched.`),
+    el('div', { className: 'row' }, el('button', { onclick: closePopup }, 'Cancel'), el('button', { className: 'main', onclick: async () => {
+      const { id } = book.entry, back = leave;
+      closePopup();
+      try { await ask(pdf ? 'forget' : 'book-forget'); await open(id, back); } catch (e) { say(e.message); }
+    } }, 'Throw away'))));
+}
+
+const editItem = () => ({ name: 'Editing', on: settings.editing, do: () => {
+  const on = !settings.editing, { kind } = book;
+  prefs.set('editing', on);
+  if (!on) writing(false);
+  if (kind !== 'flow' && (on ? kind === 'pdf' || !ui.panel.hidden : !ui.panel.hidden)) showPanel(on ? 'pages' : ui.panel.dataset.tab, true);
+  moved(true);
+  say(!on ? 'Editing is off.' : kind === 'pdf' ? 'Editing is on: pages can be moved, turned and deleted.' : 'Editing is on. The pen starts it. The file itself stays as it is.');
+} });
+
+/** What can be done with the whole PDF. */
+const pdfItems = (x, y) => [
+  { name: 'Save a copy', do: () => saveCopy() },
+  { name: 'Print', do: () => saveCopy({ print: true }) },
+  editItem(),
+  book.pdf.changed && { name: 'Back to the original', danger: true, do: () => original(x, y) },
+];
+
+/** A page was held where there are no words. */
+function held(at, x, y) {
+  const r = ui.host.getBoundingClientRect();
+  menu(x + r.left, y + r.top, [
+    { name: 'Add a note here', do: () => writeNote(at, x + r.left, y + r.top) },
+    { name: 'Pen', do: () => pen(true) },
+    { name: 'Save this page as a PDF', do: () => saveCopy({ pages: [at.page] }) },
+  ]);
+}
+
+let picked = new Set();
+/** All pages, small. With editing on they can be picked and changed. */
+function pageList() {
+  const { editing } = settings, n = book.spine.length, pdf = book.kind === 'pdf';
+  const size = (i) => (pdf ? view.sizes[i] : [2, 3]);
+  const edit = pdf ? editPdf : (v) => movePages(v);
+  picked = new Set([...picked].filter((i) => editing && i < n));
+  const list = el('div', { className: 'list thumbs' });
+  const cell = (i) => {
+    const [w, h] = size(i);
+    const pic = el('div', { className: pdf ? 'thumb' : 'thumb whole', style: `padding-bottom: ${Math.min(200, (h / w) * 100)}%` });
+    return el('button', { 'data-page': i, className: ((pdf ? i === view.shown[0] : view.shown.includes(i)) ? 'on' : '') + (picked.has(i) ? ' picked' : ''), 'aria-label': `Page ${i + 1}`, 'aria-pressed': editing && String(picked.has(i)), onclick: (e) => {
+      if (!editing) return jump(() => view.go({ chapter: i }));
+      if (picked.has(i)) picked.delete(i); else picked.add(i);
+      e.currentTarget.classList.toggle('picked', picked.has(i));
+      bar();
+    } }, pic, el('small', {}, String(i + 1)));
+  };
+  list.append(...book.spine.map((_, i) => cell(i)));
+  const show = () => {
+    const top = list.scrollTop - 400, end = list.scrollTop + list.clientHeight + 400;
+    for (const b of list.children) {
+      const pic = b.firstChild;
+      if (pic.firstChild || b.offsetTop > end || b.offsetTop + b.offsetHeight < top) continue;
+      const i = +b.dataset.page;
+      pic.append(el('img', { alt: '', draggable: false, src: pdf ? view.url(i, Math.min(1, 220 / size(i)[0])) : `/thumb/${book.entry.id}/${book.order[i]}` }));
+    }
+  };
+  list.addEventListener('scroll', show);
+  setTimeout(() => { list.querySelector('.on')?.scrollIntoView({ block: 'center' }); show(); }, 0);
+  if (!editing) return list;
+
+  const tools = el('div', { className: 'pagetools' });
+  function bar() {
+    const p = [...picked].sort((a, b) => a - b);
+    const move = (e) => {
+      const r = e.currentTarget.getBoundingClientRect();
+      askName(r.left, r.top, `Before which page? 1 to ${n + 1}`, '', (v) => {
+        const to = parseInt(v, 10) - 1;
+        if (!(to >= 0 && to <= n)) return say('There is no such page.');
+        picked = new Set();
+        edit({ do: 'move', pages: p, before: to });
+      });
+    };
+    tools.replaceChildren(...(p.length ? [
+      el('span', {}, p.length === 1 ? `Page ${p[0] + 1}` : `${p.length} pages`),
+      pdf && iconButton('left', 'Turn left', () => edit({ do: 'rotate', right: false, pages: p })),
+      pdf && iconButton('right', 'Turn right', () => edit({ do: 'rotate', right: true, pages: p })),
+      iconButton('scroll', 'Move', move),
+      pdf && iconButton('export', 'Save as a new PDF', () => saveCopy({ pages: p })),
+      iconButton('trash', 'Delete', () => {
+        if (p.length >= n) return say(`A ${pdf ? 'PDF' : 'comic'} can't be without pages.`);
+        picked = new Set();
+        edit({ do: 'delete', pages: p }).then(() => say('Deleted.', { name: 'Undo', do: () => step('undo') }));
+      }),
+    ] : [el('span', {}, droid ? 'Tap pages to change them' : 'Click pages to change them')]).concat(!pdf ? [] : iconButton('plus', p.length ? `Insert a PDF before page ${p[0] + 1}` : 'Insert a PDF at the end', () => tell('insert', { at: p.length ? p[0] : n }))).filter(Boolean));
+  }
+  bar();
+  return el('div', { className: 'find' }, list, tools);
+}
+
+function pdfSearch() {
+  const list = el('div', { className: 'list' }), status = el('p', { className: 'none' }), b = book;
+  let timer;
+  const input = el('input', { type: 'search', placeholder: 'Find in this PDF', spellcheck: false, oninput: () => { clearTimeout(timer); timer = setTimeout(run, 250); } });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(timer); (list.querySelector('button') ?? { click: run }).click(); } });
+  const line = (h) => el('button', { onclick: (e) => {
+    list.querySelector('.on')?.classList.remove('on');
+    e.currentTarget.classList.add('on');
+    jump(() => {
+      view.hit = h;
+      view.drawAll();
+      const down = h.rects[0][1] / view.sizes[h.page][1] - 180 / view.places[h.page].h;
+      return view.go({ chapter: h.page, offset: Math.max(1, Math.round(down * 1000)) });
+    });
+  } }, h.before, el('mark', {}, h.matched), h.after, el('small', {}, `Page ${h.page + 1}`));
+  async function run() {
+    const me = ++searching, want = input.value.trim();
+    list.replaceChildren();
+    status.textContent = want ? 'Looking' : '';
+    let n = 0;
+    for (let from = want ? 0 : null; from != null && n < 1000;) {
+      const r = await api('pdf-find', { id: b.entry.id, find: want, from }).catch(() => null);
+      if (me !== searching || book !== b) return;
+      if (!r) break;
+      n += r.hits.length;
+      list.append(...r.hits.map(line));
+      from = r.next;
+      if (from != null) status.textContent = `${n || 'None'} so far, page ${from} of ${b.spine.length}`;
+    }
+    if (me === searching) status.textContent = !want ? '' : n === 0 ? 'Not in this PDF. Scanned pages have no text to find.' : n === 1 ? '1 place' : `${n} places`;
+  }
+  return el('div', { className: 'find' }, input, status, list);
+}
+
+// ---- changing books and comics (src/books/edit.rs) --------------------------------------------------
+
+const editable = () => book.kind === 'flow' || book.kind === 'images';
+
+/** What can be done with the whole book. */
+const bookItems = (x, y) => [
+  editItem(),
+  settings.editing && { name: book.kind === 'flow' ? 'Change the text' : 'Write on the pages', on: !!ui.write, do: () => writing(!ui.write) },
+  settings.editing && book.kind === 'images' && { name: 'Move or delete pages', do: () => showPanel('pages', true) },
+  book.edits.changed && { name: 'Save a copy with your changes', do: saveBook },
+  book.edits.changed && { name: 'Back to the original', danger: true, do: () => original(x, y) },
+].filter(Boolean);
+
+/** Puts the pages of a comic in their order. Bookmarks go along. */
+function lay(now) {
+  book.edits = now;
+  if (book.kind !== 'images') return;
+  const was = book.order, order = now.order ?? book.all.map((_, i) => i);
+  if (was && canon(was) === canon(order)) return;
+  book.order = order;
+  book.spine = order.map((i) => book.all[i]);
+  book.places = new Map(book.spine.map((c, i) => [c.href, i]));
+  if (!was) return;
+  const to = (i) => order.indexOf(was[i]);
+  const here = to(view.chapter);
+  if (marks.bookmarks.length) {
+    marks.bookmarks = marks.bookmarks.map((b) => ({ ...b, chapter: to(b.chapter), text: `Page ${to(b.chapter) + 1}` })).filter((b) => b.chapter >= 0);
+    saveMarks();
+  }
+  return here < 0 ? Math.min(view.chapter, order.length - 1) : here;
+}
+
+const words = (text) => text.nodes.map(({ n }) => n.data).join('');
+
+/** Marks after a change stay with their words. `a` and `b`: the text of the chapter before and now. */
+function shift(chapter, a, b) {
+  let start = 0, end = 0;
+  const most = Math.min(a.length, b.length);
+  while (start < most && a[start] === b[start]) start++;
+  while (end < most - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+  const to = (x) => (x <= start ? x : x >= a.length - end ? x + b.length - a.length : Math.min(x, b.length - end));
+  let any = false;
+  const all = (list, keys) => list.map((m) => {
+    if (m.chapter !== chapter || keys.every((k) => to(m[k]) === m[k])) return m;
+    any = true;
+    return { ...m, ...Object.fromEntries(keys.map((k) => [k, to(m[k])])) };
+  });
+  const highlights = all(marks.highlights, ['start', 'end']).filter((h) => h.end > h.start), bookmarks = all(marks.bookmarks, ['offset']);
+  if (any) { Object.assign(marks, { highlights, bookmarks }); saveMarks(); }
+}
+
+/** Changes something, and shows it. False if it didn't work. */
+async function change(what) {
+  const b = book;
+  b.texts = b.texts ?? new Map();
+  if (what.href && b.kind === 'flow') b.texts.set(what.href, words(view.text));
+  let now;
+  try { now = await ask('edit', what); } catch (e) { say(e.message); return false; }
+  if (book !== b) return false;
+  const page = lay(now), at = now.at ? b.places.get(now.at) ?? -1 : -1;
+  if (b.kind === 'images') {
+    if (page != null) { view.cache.clear(); await view.go({ chapter: page, quiet: true, exact: true }); savePlace(); }
+    else if (at >= 0) {
+      view.cache.delete(at);
+      if (view.shown.includes(at)) await view.redraw(at); else await view.go({ chapter: at });
+    }
+    if (book === b && !ui.panel.hidden) showPanel(ui.panel.dataset.tab, true);
+  } else if (at >= 0) {
+    await view.go({ chapter: at, offset: at === view.chapter ? view.offset : 0, reload: true, quiet: true });
+    if (book !== b) return false;
+    const text = words(view.text), old = b.texts.get(now.at);
+    if (old != null) shift(at, old, text);
+    b.texts.set(now.at, text);
+  }
+  if (book !== b) return false;
+  moved(true);
+  return true;
+}
+
+/** Writing: a tap on a paragraph changes it, and on a comic you draw a box and type. */
+function writing(on) {
+  ui.write?.remove();
+  ui.layer?.remove();
+  ui.write = ui.layer = null;
+  if (!on) return moved(true);
+  closePopup();
+  hush();
+  if (!ui.panel.hidden) hidePanel();
+  if (droid) bars(false);
+  const flow = book.kind === 'flow';
+  const can = (way) => {
+    const b = iconButton(way, way === 'undo' ? 'Undo  Ctrl+Z' : 'Redo  Ctrl+Y', () => step(way));
+    ui.fresh.push(() => { b.disabled = !book.edits[way]; });
+    return b;
+  };
+  ui.write = el('div', { className: 'pens', role: 'toolbar', 'aria-label': 'Writing' },
+    el('span', { className: 'how' }, flow ? (droid ? 'Tap a paragraph' : 'Click a paragraph to change it') : droid ? 'Draw a box' : 'Draw a box over a speech bubble'),
+    iconButton('back', flow ? 'Page back' : 'Page to the left', () => view.turn(view.leftward ? 1 : -1)), iconButton('next', flow ? 'Page on' : 'Page to the right', () => view.turn(view.leftward ? -1 : 1)),
+    can('undo'), can('redo'), iconButton('check', 'Done', () => writing(false)));
+  box.append(ui.write);
+  if (!flow) layer();
+  moved(true);
+}
+
+/** A paragraph was clicked while writing. */
+function write(e) {
+  if (!ui.write) return false;
+  const p = paragraph(e.target);
+  if (!p) return false;
+  writeParagraph(p);
+  return true;
+}
+
+/** All paragraphs of the chapter that can be changed. */
+const paragraphs = () => [...view.doc.querySelectorAll(BLOCKS)].filter((e) => e !== view.tail && !e.querySelector(BLOCKS) && e.textContent.trim());
+
+async function writeParagraph(p) {
+  const b = book, href = b.spine[view.chapter].href, place = { href, tag: p.tag, n: p.n, old: p.old }, i = paragraphs().indexOf(p.node);
+  let got;
+  try { got = await ask('edit', { do: 'get', ...place }); } catch (e) { return say(e.message); }
+  if (book !== b || !ui.write) return;
+  const text = editor(got.inside, got.xml), before = text.source();
+  let what = 'keep';
+  const end = (how) => () => { what = how; closePopup(); };
+  const bold = (how) => (e) => { e.preventDefault(); text.focus(); document.execCommand(how); };
+  const hold = { onmousedown: (e) => e.preventDefault() }; // the selection stays
+  const r = view.toWindow(p.node.getBoundingClientRect());
+  text.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); end('keep')(); }
+    if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); end('next')(); }
+  });
+  popup(droid ? innerWidth / 2 : r.x, droid ? 0 : Math.max(60, r.y), el('div', { className: 'edit wide' }, text, el('div', { className: 'bar' },
+    el('button', { className: 'ib', title: 'Bold  Ctrl+B', 'aria-label': 'Bold', ...hold, onclick: bold('bold') }, el('b', {}, 'B')),
+    el('button', { className: 'ib', title: 'Italic  Ctrl+I', 'aria-label': 'Italic', ...hold, onclick: bold('italic') }, el('i', {}, 'I')),
+    iconButton('plus', 'Add a paragraph after this one', end('after')),
+    iconButton('trash', 'Delete this paragraph', end('remove')),
+    el('span', { className: 'gap' }),
+    ...(droid ? [iconButton('close', 'Cancel', end('drop')), iconButton('next', 'Keep it and go to the next paragraph', end('next'))] : [
+      el('button', { onclick: end('drop') }, 'Cancel'),
+      el('button', { title: 'Keep it and go to the next paragraph  Ctrl+Enter', onclick: end('next') }, 'Next')]),
+    el('button', { className: 'main', onclick: end('keep') }, 'Done'))), { above: true, kind: 'high', onclose: () => done(text.source()) });
+  text.focus();
+  async function done(source) {
+    if (book !== b || what === 'drop') return;
+    const open = (k) => {
+      const node = paragraphs()[k];
+      if (!node || !ui.write) return say('That was the last paragraph of this chapter.');
+      view.toOffset(view.placeOf(node, 0));
+      moved();
+      writeParagraph(paragraph(node));
+    };
+    if (what === 'remove') {
+      if (await change({ do: 'text', ...place, how: 'remove' })) say('Paragraph deleted.', { name: 'Undo', do: () => step('undo') });
+      return;
+    }
+    if (source !== before && !(await change({ do: 'text', ...place, how: '', new: source }))) return;
+    if (book !== b) return;
+    if (what === 'next') return open(i + 1);
+    if (what === 'after') {
+      const now = paragraph(paragraphs()[i]);
+      if (now && (await change({ do: 'text', href, tag: now.tag, n: now.n, old: now.old, how: 'after', new: 'New paragraph' }))) open(i + 1);
+    }
+  }
+}
+
+/** Lies over the pages of a comic while you write on them. */
+function layer() {
+  const frame = el('i', { hidden: true });
+  const node = (ui.layer = el('div', { className: 'layer' }, frame));
+  const touch = !window.PointerEvent;
+  let from = null;
+  const at = (e) => e.changedTouches?.[0] ?? e;
+  const start = (e) => {
+    if (e.button || (e.isPrimary === false)) { from = null; frame.hidden = true; return; }
+    const { clientX: x, clientY: y } = at(e);
+    from = closePopup() ? null : { x, y, spot: view.spot(x, y) };
+    if (from && node.setPointerCapture && e.pointerId != null) node.setPointerCapture(e.pointerId);
+  };
+  const cut = (e) => {
+    const { clientX, clientY } = at(e), { r } = from.spot;
+    const x = Math.max(r.left, Math.min(r.right, clientX)), y = Math.max(r.top, Math.min(r.bottom, clientY));
+    return { left: Math.min(x, from.x), top: Math.min(y, from.y), width: Math.abs(x - from.x), height: Math.abs(y - from.y) };
+  };
+  const move = (e) => {
+    if (!from?.spot || view.pinched) { frame.hidden = true; return; }
+    if (e.cancelable) e.preventDefault();
+    const c = cut(e), o = node.getBoundingClientRect();
+    frame.hidden = c.width < 8 && c.height < 8;
+    frame.style.cssText = `left:${c.left - o.left}px;top:${c.top - o.top}px;width:${c.width}px;height:${c.height}px`;
+  };
+  const stop = (e) => {
+    const was = from;
+    if (!was?.spot || view.pinched) { from = null; frame.hidden = true; return; }
+    const c = cut(e), { r, i } = was.spot, { href } = book.spine[i], boxes = book.edits.boxes[href] ?? [];
+    from = null;
+    frame.hidden = true;
+    if (c.width >= 14 && c.height >= 14) return writeBox(i, null, { x: (c.left - r.left) / r.width, y: (c.top - r.top) / r.height, w: c.width / r.width, h: c.height / r.height });
+    const on = (b) => was.spot.x >= b.x && was.spot.x <= b.x + b.w && was.spot.y >= b.y && was.spot.y <= b.y + b.h;
+    let hit = boxes.length - 1;
+    while (hit >= 0 && !on(boxes[hit])) hit--;
+    if (hit >= 0) writeBox(i, hit, boxes[hit]);
+  };
+  node.addEventListener(touch ? 'touchstart' : 'pointerdown', start);
+  node.addEventListener(touch ? 'touchmove' : 'pointermove', move);
+  node.addEventListener(touch ? 'touchend' : 'pointerup', stop);
+  node.addEventListener(touch ? 'touchcancel' : 'pointercancel', () => { from = null; frame.hidden = true; });
+  node.addEventListener('wheel', (e) => view.roll(e, true), { passive: false });
+  if (droid) view.fingers(node, (t, type, f, o) => t.addEventListener(type, f, o), true);
+  ui.host.parentNode.append(node);
+  const fit = () => { const { offsetLeft: l, offsetTop: t, offsetWidth: w, offsetHeight: h } = ui.host; node.style.cssText = `left:${l}px;top:${t}px;width:${w}px;height:${h}px`; };
+  ui.fresh.push(() => { if (ui.layer === node) fit(); });
+  fit();
+}
+
+/** The picture of a page as it is in the file. */
+const picture = (href) => new Promise((done, bad) => {
+  const img = el('img', { alt: '' });
+  img.onload = () => done(img);
+  img.onerror = () => bad(new Error("This page can't be read."));
+  img.src = bookUrl(book.entry.id, href);
+});
+
+/** The text of a box on a page. `n`: which one, or null for a new one. */
+async function writeBox(i, n, b) {
+  const { href } = book.spine[i], own = book;
+  let look = b.paper ? { paper: b.paper, ink: b.ink } : null;
+  if (!look) {
+    try {
+      const img = await picture(href), c = written(img, []);
+      look = around(c.getContext('2d'), b, c.width, c.height);
+    } catch { look = { paper: '#fff', ink: '#111' }; }
+  }
+  if (book !== own || !ui.write) return;
+  let what = 'keep', scale = b.scale ?? 1;
+  const text = el('textarea', { placeholder: 'Type the text', rows: 3, value: b.text ?? '' });
+  const end = (how) => () => { what = how; closePopup(); };
+  const size = el('button', { className: 'now-size', title: 'Size of the letters', onclick: () => { scale = { 1: 0.8, 0.8: 0.6, 0.6: 1 }[scale] ?? 1; show(); } });
+  const show = () => { size.textContent = `${Math.round(scale * 100)}%`; text.style.background = look.paper; text.style.color = look.ink; };
+  show();
+  text.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); e.stopPropagation(); end('keep')(); } });
+  const r = ui.host.getBoundingClientRect();
+  popup(r.left + r.width / 2, droid ? 0 : r.top + r.height / 2, el('div', { className: 'edit' }, text, el('div', { className: 'bar' },
+    size,
+    iconButton('paper', 'Black and white the other way round', () => { look = { paper: look.ink === '#fff' ? '#fff' : '#111', ink: look.ink === '#fff' ? '#111' : '#fff' }; show(); }),
+    n != null && iconButton('trash', 'Delete', end('remove')),
+    el('span', { className: 'gap' }),
+    el('button', { onclick: end('drop') }, 'Cancel'), el('button', { className: 'main', onclick: end('keep') }, 'Done'))), { above: true, kind: 'high', onclose: () => {
+    if (book !== own || what === 'drop') return;
+    const boxes = [...(book.edits.boxes[href] ?? [])], t = text.value.trim();
+    if (n == null && !t) return; // nothing was written
+    const now = { x: b.x, y: b.y, w: b.w, h: b.h, text: t, scale, ...look };
+    if (what === 'remove') boxes.splice(n, 1); else if (n == null) boxes.push(now); else boxes[n] = now;
+    if (canon(boxes) !== canon(book.edits.boxes[href] ?? [])) change({ do: 'boxes', href, boxes });
+  } });
+  text.focus();
+}
+
+/** Moves or deletes pages of a comic. */
+function movePages(v) {
+  const gone = new Set(v.pages), part = (a, b) => book.order.slice(a, b).filter((_, i) => !gone.has(a + i));
+  const order = v.do === 'delete' ? part(0) : [...part(0, v.before), ...v.pages.map((i) => book.order[i]), ...part(v.before)];
+  return change({ do: 'order', order });
+}
+
+async function saveBook() {
+  const b = book, { boxes } = b.edits;
+  say('Making the copy.');
+  try {
+    let fresh = true;
+    for (let i = 0; b.kind === 'images' && i < b.spine.length; i++) {
+      const { href } = b.spine[i];
+      if (!boxes[href]) continue;
+      const data = written(await picture(href), boxes[href]).toDataURL('image/jpeg', 0.93).split(',')[1];
+      // In pieces: Android's page can't send much at once.
+      for (let at = 0; at < data.length; at += 96000, fresh = false) await api('drawn', { id: b.entry.id, n: b.order[i], fresh, data: data.slice(at, at + 96000) });
+      if (book !== b) return;
+    }
+    await ask('book-copy');
+    hush();
+  } catch (e) { say(e.message); }
+}
+
 // ---- reading settings -------------------------------------------------------------------------------
 
 /** Larger letters, or pages. 0: as usual. */
 function larger(d) {
   if (book.kind === 'flow') return set('size', d ? settings.size + d : DEFAULTS.size);
   if (droid) return; // two fingers do that
+  if (book.kind === 'pdf') {
+    view.closer(d ? view.zoomed * (d > 0 ? 1.25 : 0.8) : 1, view.W / 2, view.H / 2);
+    zoom = view.zoomed;
+    return moved(true);
+  }
   zoom = d ? (d > 0 ? ZOOMS.find((z) => z > zoom) : ZOOMS.findLast((z) => z < zoom)) ?? zoom : 1;
   view.apply(viewSettings());
 }
 
 const fit = (how) => { zoom = 1; set('fit', how); };
-const isTwo = () => (book.kind === 'flow' ? settings.mode === 'pages' && view.columns === 2 : view.shown.length === 2);
+const isTwo = () => (book.kind === 'pdf' ? settings.columns === '2' : book.kind === 'flow' ? settings.mode === 'pages' && view.columns === 2 : view.shown.length === 2);
 function two() {
   const on = !isTwo();
   if (book.kind === 'flow' && settings.mode !== 'pages') settings.mode = 'pages';
@@ -553,24 +1110,63 @@ function hotbar() {
   ui.fresh.push(() => { now.textContent = flow ? settings.size : Math.round(zoom * 100) + '%'; });
   const size = flow || !droid ? [quick('minus', flow ? 'Smaller text  Ctrl+-' : 'Zoom out  Ctrl+-', () => larger(-1)), now, quick('plus', flow ? 'Larger text  Ctrl++' : 'Zoom in  Ctrl++', () => larger(1)), gap()] : [];
   const pair = quick('two', 'Two pages side by side', two, isTwo);
+  const can = (way) => {
+    const b = quick(way, way === 'undo' ? 'Undo  Ctrl+Z' : 'Redo  Ctrl+Y', () => step(way));
+    ui.fresh.push(() => { b.hidden = !book.pdf.undo && !book.pdf.redo; b.disabled = !book.pdf[way]; });
+    return b;
+  };
+  const write = quick('pen', flow ? 'Change the text' : 'Write on the pages', () => writing(!ui.write), () => !!ui.write);
+  ui.fresh.push(() => { write.hidden = !settings.editing || !editable(); });
+  const more = quick('more', 'More', (e) => { const at = below(e); menu(...at, bookItems(...at)); });
   ui.fresh.push(() => { pair.hidden = flow && view.vertical; });
+  if (book.kind === 'pdf') {
+    return [...size, ...(droid ? [] : FITS.slice(0, 2).map(([v, name, pic]) => quick(pic, name, () => fit(v), () => (settings.fit === 'page') === (v === 'page')))),
+      pair, gap(), quick('pen', 'Pen', () => pen(!ui.pen), () => !!ui.pen), can('undo'), can('redo'), gap(),
+      quick('paper', 'Brightness', (e) => menu(...below(e), lights())),
+      quick('more', 'Save, print and edit', (e) => { const at = below(e); menu(...at, pdfItems(...at)); })];
+  }
   return [...size, ...(flow ? [
-    quick('wide', 'Fill the window', () => set('fill', !settings.fill), () => settings.fill),
+    ...(droid ? [] : [quick('wide', 'Fill the window', () => set('fill', !settings.fill), () => settings.fill)]), // a phone has no room for it
     pair,
     quick('scroll', 'Scroll instead of turning pages', () => set('mode', settings.mode === 'pages' ? 'scroll' : 'pages'), () => settings.mode !== 'pages'),
     gap(),
     quick('paper', 'Paper', (e) => popup(...below(e), paperDots())),
+    write, more,
   ] : [
     ...FITS.map(([v, name, pic]) => quick(pic, name, () => fit(v), () => settings.fit === v)),
     pair,
     gap(),
     quick('paper', 'Brightness', (e) => menu(...below(e), lights())),
+    ...(editable() ? [write, more] : []),
   ])];
+}
+
+function pdfMenu(x, y, sel) {
+  const r = ui.host.getBoundingClientRect(), at = view.spot(x - r.left, y - r.top);
+  const mark = (name, how, color) => ({ name, do: () => editPdf({ do: how, from: sel.from, to: sel.to, color: rgb(color) }) });
+  menu(x, y, [
+    ...(sel ? [{ name: 'Copy', key: 'Ctrl+C', do: copySelection }, mark('Highlight', 'highlight', COLORS[localColor]), mark('Underline', 'underline', PENS.red), mark('Strike out', 'strike', PENS.red), '-'] : []),
+    { name: 'Add a note here', do: () => writeNote(at, x, y) },
+    { name: 'Pen', do: () => pen(true) },
+    { name: 'Bookmark', on: !!bookmarkHere(), do: toggleBookmark, key: 'Ctrl+D' },
+    { name: 'Find', do: () => showPanel('search'), key: 'Ctrl+F' },
+    { name: 'All pages', do: () => showPanel('pages') },
+    '-',
+    ...FITS.slice(0, 2).map(([v, name]) => ({ name, on: (settings.fit === 'page') === (v === 'page'), do: () => fit(v) })),
+    { name: 'Two pages side by side', on: isTwo(), do: two },
+    ...lights(),
+    '-',
+    ...pdfItems(x, y),
+    '-',
+    { name: 'Full screen', on: box.classList.contains('full'), do: toggleFull, key: 'F11' },
+    { name: 'All books', do: close, key: 'Ctrl+W' },
+  ]);
 }
 
 /** The right-click menu. */
 function context(x, y) {
   const flow = book.kind === 'flow', sel = view.selection();
+  if (book.kind === 'pdf') return pdfMenu(x, y, sel);
   const go = (name, f, key) => ({ name, do: f, key });
   menu(x, y, [
     ...(sel ? [go('Copy', () => { copy(sel.text); view.unselect(); }, 'Ctrl+C'), go('Highlight', () => highlight(sel, localColor)), go('Add a note', () => marked(highlight(sel, localColor), { x, y })), '-'] : []),
@@ -593,6 +1189,7 @@ function context(x, y) {
       ...lights(),
     ]),
     '-',
+    ...(editable() ? [...bookItems(x, y), '-'] : []),
     { name: 'Full screen', on: box.classList.contains('full'), do: toggleFull, key: 'F11' },
     go('All reading settings', () => showSettings(), 'Ctrl+T'),
     go('All books', close, 'Ctrl+W'),
@@ -602,21 +1199,19 @@ function context(x, y) {
 const turnsLeft = (on) => { marks.rtl = on; view.apply(viewSettings()); saveMarks(); };
 
 /** Back to how the reading settings were at first. */
-function usual() {
-  const b = book, flow = b.kind === 'flow', keys = LOOK[flow ? 'flow' : 'pages'], rtl = marks.rtl;
+function usual(kind, again) {
+  const b = book, flow = kind === 'flow', keys = LOOK[flow ? 'flow' : 'pages'], rtl = marks?.rtl;
   const before = Object.fromEntries(keys.map((k) => [k, settings[k]]));
   const put = (from, way) => {
     for (const k of keys) settings[k] = from[k];
     settings.colors = { ...settings.colors };
     zoom = 1;
-    if (!flow && marks.rtl !== way) { marks.rtl = way; saveMarks(); }
-    colours();
-    view.apply(viewSettings(), true);
-    keep();
+    if (b && !flow && marks.rtl !== way) { marks.rtl = way; saveMarks(); }
+    look(true);
   };
   put(DEFAULTS, null);
   closePopup();
-  showSettings();
+  again();
   say('The reading settings are back to their defaults.', { name: 'Undo', do: () => { if (book === b) put(before, rtl); } });
 }
 
@@ -627,10 +1222,46 @@ function set(name, value) {
     value = Math.max(a, Math.min(b, +(Math.round(value / step) * step).toFixed(2)));
   }
   settings[name] = value;
-  colours();
-  view.apply(viewSettings(), name === 'align' || name === 'direction');
+  look(name === 'align' || name === 'direction');
+}
+
+/** Shows the settings in the open book, if there is one, and keeps them. */
+function look(again) {
+  if (book) {
+    colours();
+    view.apply(viewSettings(), again);
+  }
+  document.querySelector('.sample')?.fresh();
   keep();
 }
+
+/** A few lines as they will look, for when no book is open. */
+function sample() {
+  const p = el('div', { className: 'sample', 'aria-hidden': 'true' }, 'The keeper counted the ships every evening, and wrote them down in a green book.');
+  p.fresh = () => {
+    const paper = PAPERS[settings.paper];
+    Object.assign(p.style, { background: paper.bg, color: paper.ink, fontFamily: FONTS[settings.font]?.[1] || 'serif', fontSize: `${settings.size}px`, lineHeight: settings.line, textAlign: settings.align === 'justify' ? 'justify' : 'left', padding: `12px ${settings.fill ? 12 : Math.min(48, settings.margin)}px` });
+  };
+  p.fresh();
+  return p;
+}
+
+/** The phone's settings, from the shelf. `rest`: what isn't about reading. */
+export function allSettings(rest) {
+  const again = () => allSettings(rest);
+  const open = (kind) => () => { closePopup(); showSettings(kind, again); };
+  popup(0, 0, el('div', { className: 'reading all' },
+    el('strong', {}, 'Settings'),
+    el('button', { className: 'go', onclick: open('flow') }, icon('paper'), el('span', {}, 'Books', el('small', {}, 'Paper, colours, font, size and margins'))),
+    el('button', { className: 'go', onclick: open('pages') }, icon('page'), el('span', {}, 'PDFs and comics', el('small', {}, 'Brightness, and pages side by side'))),
+    volumeKeys(),
+    editSwitch(),
+    rest), { kind: 'sheet' });
+}
+
+const volumeKeys = () => choice('Volume keys', 'volume', [[false, 'Volume'], [true, 'Turn pages']], undefined, (v) => { prefs.set('volume', v); tell('volume', { on: v }); });
+const editSwitch = () => el('div', {}, choice('Editing', 'editing', [[false, 'Off'], [true, 'On']], undefined, (v) => prefs.set('editing', v)),
+  el('p', { className: 'hint' }, 'For changing the text of books, and the pages of comics and PDFs. Highlights, notes and drawing always work.'));
 
 function keep() {
   clearTimeout(settingsTimer);
@@ -678,9 +1309,9 @@ function inkRows() {
   return [choice('Coloured text', 'colored', [[true, 'On'], [false, 'Off']], undefined, (v) => { set('colored', v); rows.hidden = !v; }), rows];
 }
 
-function showSettings() {
+function showSettings(kind = book.kind, again = showSettings) {
   if (document.querySelector('.reading')) return closePopup();
-  const r = ui.aa.getBoundingClientRect();
+  const r = book ? ui.aa.getBoundingClientRect() : { right: 0, bottom: 0 };
   const papers = el('div', { className: 'papers' }, Object.entries(PAPERS).map(([id, p]) =>
     el('button', { 'aria-pressed': String(settings.paper === id), style: `background: ${p.bg}; color: ${p.ink}`, onclick: (e) => {
       for (const b of papers.children) b.setAttribute('aria-pressed', String(b === e.currentTarget));
@@ -690,12 +1321,13 @@ function showSettings() {
   const font = el('select', { 'aria-label': 'Font', onchange: () => set('font', font.value) }, Object.entries(FONTS).map(([id, [name]]) => el('option', { value: id }, name)));
   font.value = settings.font;
   const columns = choice('Side by side', 'columns', [['auto', 'Auto'], ['1', 'One'], ['2', 'Two']]);
-  const inks = el('div', { className: 'kinds' }, book.kind === 'flow' && inkRows());
+  const inks = el('div', { className: 'kinds' }, kind === 'flow' && inkRows());
   const size = slider('Size', 'size', (v) => v);
   const length = slider('Line length', 'width', (v) => v);
   const margins = slider('Margins', 'margin', (v) => v);
   length.hidden = margins.hidden = settings.fill;
-  const rows = book.kind === 'flow' ? [
+  const rows = kind === 'flow' ? [
+    !book && sample(),
     papers,
     droid && size, // at hand on a small screen
     inks,
@@ -712,11 +1344,12 @@ function showSettings() {
     choice('Furigana', 'furigana', [[true, 'Show'], [false, 'Hide']]),
   ] : [
     columns,
-    choice('Fit', 'fit', [['page', 'Page'], ['width', 'Width'], ...(droid ? [] : [['height', 'Height'], ['cover', 'Fill']])], undefined, fit),
+    !(droid && kind === 'pdf') && choice('Fit', 'fit', [['page', 'Page'], ['width', 'Width'], ...(droid || kind === 'pdf' ? [] : [['height', 'Height'], ['cover', 'Fill']])], undefined, fit),
     choice('Pages', 'light', [['normal', 'Normal'], ['dim', 'Dim'], ['invert', 'Invert']]),
-    choice('Pages turn', '', [[false, 'Left to right'], [true, 'Right to left']], () => view.leftward, turnsLeft),
+    book && kind !== 'pdf' && choice('Pages turn', '', [[false, 'Left to right'], [true, 'Right to left']], () => view.leftward, turnsLeft),
   ];
-  if (droid) rows.push(choice('Volume keys', 'volume', [[false, 'Volume'], [true, 'Turn pages']], undefined, (v) => { prefs.set('volume', v); tell('volume', { on: v }); }));
-  rows.push(el('button', { className: 'usual', onclick: usual }, 'Reset to defaults'));
+  if (droid && book) rows.push(volumeKeys());
+  rows.push(el('button', { className: 'usual', onclick: () => usual(kind, () => showSettings(kind, again)) }, 'Reset to defaults'));
+  if (!book) rows.unshift(el('button', { className: 'go', onclick: () => { closePopup(); again(); } }, icon('back'), el('span', {}, kind === 'flow' ? 'Books' : 'PDFs and comics')));
   popup(r.right - 340, r.bottom + 8, el('div', { className: 'reading' }, rows), { kind: 'sheet' });
 }

@@ -6,14 +6,20 @@
 pub mod doc;
 pub mod from_book;
 pub mod from_office;
+#[cfg(windows)]
 pub mod from_pdf;
 pub mod from_text;
 pub mod kinds;
+pub mod read;
 pub mod to_book;
+#[cfg(windows)]
 pub mod to_office;
+#[cfg(windows)]
 pub mod to_pdf;
 pub mod to_text;
+#[cfg(windows)]
 pub mod window;
+#[cfg(windows)]
 pub mod work;
 
 use std::path::{Path, PathBuf};

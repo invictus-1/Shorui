@@ -6,7 +6,7 @@ const box = document.getElementById('shelf');
 const FILTERS = { all: 'All', reading: 'Reading', unread: 'Not started', finished: 'Finished' };
 const SORTS = { opened: 'Last read', added: 'Last added', title: 'Title', author: 'Author' };
 
-let books = [], folders = [], missing = new Set(), read = () => {}, prefs;
+let allSettings, withPdfs = [], books = [], folders = [], missing = new Set(), read = () => {}, prefs;
 // `tag` or `dir`: only the books of one category or folder.
 let show = { filter: 'all', find: '', tag: null, dir: null };
 let busy = null;
@@ -15,8 +15,9 @@ let ui = null;
 const state = (b) => (b.finished ? 'finished' : b.progress > 0 ? 'reading' : 'unread');
 const order = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
-export function start(onread, settings) {
+export function start(onread, settings, all) {
   read = onread;
+  allSettings = all;
   prefs = settings;
   const input = el('input', { type: 'search', placeholder: 'Find a book', 'aria-label': 'Find a book', spellcheck: false, oninput: () => { show.find = input.value; draw(); } });
   const sort = el('select', { 'aria-label': 'Sort by', onchange: () => { prefs.set('sort', sort.value); draw(); } }, Object.entries(SORTS).map(([v, t]) => el('option', { value: v }, t)));
@@ -34,7 +35,7 @@ export function start(onread, settings) {
   ui.tools.append(iconButton('side', 'Categories and folders', toggleSide), input, ui.filters, sort, el('span', { className: 'gap' }),
     el('button', { onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); folderMenu(r); } }, icon('folder'), 'Folders'),
     el('button', { className: 'main', onclick: () => tell('files') }, icon('plus'), 'Add books'),
-    ...(droid ? [iconButton('more', 'Shorui', about)] : []));
+    ...(droid ? [iconButton('gear', 'Settings', () => allSettings(about()))] : []));
   box.replaceChildren(ui.tools, ui.status, el('div', { className: 'across' }, ui.side, ui.body));
 }
 
@@ -176,6 +177,15 @@ function folderMenu(r) {
   menu(r.left, r.bottom + 6, [
     { name: 'Add a folder', do: () => tell('folder') },
     ...folders.map((f) => ({
+      name: `PDFs from ${shown(f)}`,
+      on: withPdfs.includes(f),
+      do: async () => {
+        await api('folder-pdfs', { folder: f, on: !withPdfs.includes(f) });
+        await look();
+      },
+    })),
+    folders.length > 0 && '-',
+    ...folders.map((f) => ({
       name: `Stop watching ${shown(f)}`,
       do: async () => {
         await api('drop-folder', { folder: f });
@@ -190,6 +200,7 @@ export async function refresh() {
   const s = await api('shelf');
   books = s.books;
   folders = s.folders;
+  withPdfs = s.with_pdfs;
   draw();
 }
 
@@ -222,7 +233,7 @@ function draw() {
   if (!books.length) {
     ui.body.replaceChildren(el('div', { className: 'empty' },
       el('h1', {}, droid ? 'Your books go here' : 'Drop books anywhere'),
-      el('p', {}, 'EPUB, MOBI, AZW3, FB2, CBZ comics and text files'),
+      el('p', {}, 'EPUB, MOBI, AZW3, FB2, comics, PDF, Word, PowerPoint, Excel, web pages and text'),
       el('div', { className: 'row' }, el('button', { className: 'main', onclick: () => tell('files') }, 'Add books'), el('button', { onclick: () => tell('folder') }, 'Add a folder')),
       el('p', { className: 'small' }, `${droid ? 'Books you add are copied. Those in a folder stay where they are.' : 'Books stay where they are on your PC.'} Copy-protected ones only open in the shop's own app.`)));
     return;
@@ -281,6 +292,7 @@ function options(b, x, y) {
     { name: 'Categories', do: () => categories([b], x, y) },
     !droid && { name: 'Convert', do: () => convert([b]) },
     !droid && { name: 'Copy to a Kindle', do: () => toKindle([b]) },
+    !droid && b.format === 'pdf' && { name: 'Open in a PDF tab', do: () => api('tab', { id: b.id }).catch((e) => say(e.message)) },
     !droid && { name: 'Show in folder', do: () => api('show', { id: b.id }).catch((e) => say(e.message)) },
     { name: 'Remove from the shelf', danger: true, do: async () => {
       await api('remove', { id: b.id });
@@ -315,12 +327,11 @@ export function update(e) {
   if (e.offer) say(`Shorui ${e.found} is out.`, { name: 'Update', do: () => tell('install') });
 }
 
-function about(e) {
-  const r = e.currentTarget.getBoundingClientRect();
+function about() {
   const daily = el('input', { type: 'checkbox', checked: version.daily !== false, onchange: () => { version.daily = daily.checked; tell('daily', { on: daily.checked }); } });
-  popup(r.right, r.bottom + 6, el('div', { className: 'about' }, el('strong', {}, `Shorui ${version.version ?? ''}`), el('output', {}, version.text),
+  return el('div', { className: 'about' }, el('strong', {}, `Shorui ${version.version ?? ''}`), el('output', {}, version.text),
     el('label', {}, daily, 'Look for updates once a day'),
     el('div', { className: 'row' },
       el('button', { onclick: () => tell('licences') }, 'Licences'),
-      el('button', { className: 'main', onclick: () => tell(version.found ? 'install' : 'check') }, version.found ? 'Update' : 'Look now'))));
+      el('button', { className: 'main', onclick: () => tell(version.found ? 'install' : 'check') }, version.found ? 'Update' : 'Look now')));
 }

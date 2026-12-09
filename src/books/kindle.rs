@@ -3,13 +3,14 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Mutex,
         atomic::{AtomicUsize, Ordering::Relaxed},
     },
 };
 
+#[cfg(windows)]
 use windows::{
     Win32::{
         Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives},
@@ -23,17 +24,19 @@ use super::{
     xml::{self, El, Node},
 };
 
+#[cfg(windows)]
 const REMOVABLE: u32 = 2;
 /// Pages in a comic are drawn no larger than on a Kindle's screen, and others neither.
 const SCREEN: (u32, u32) = (1072, 1448);
 const MOST_TEXT: usize = 200 << 20;
 
 /// The Kindles that are plugged in.
-pub fn find() -> Vec<PathBuf> {
+#[cfg(windows)]
+pub fn find() -> Vec<std::path::PathBuf> {
     // For tests: a folder that plays the Kindle.
     if cfg!(debug_assertions) {
         if let Some(d) = std::env::var_os("SHORUI_KINDLE") {
-            return Some(PathBuf::from(d)).filter(|d| d.is_dir()).into_iter().collect();
+            return Some(std::path::PathBuf::from(d)).filter(|d| d.is_dir()).into_iter().collect();
         }
     }
     // Windows would ask for a disk in an empty card reader.
@@ -45,7 +48,7 @@ pub fn find() -> Vec<PathBuf> {
         .filter(|n| drives >> n & 1 == 1)
         .map(|n| format!("{}:\\", (b'A' + n) as char))
         .filter(|d| unsafe { GetDriveTypeW(&HSTRING::from(d.as_str())) } == REMOVABLE)
-        .map(PathBuf::from)
+        .map(std::path::PathBuf::from)
         .filter(|d| d.join("documents").is_dir() && d.join("system").is_dir())
         .collect()
 }
@@ -54,7 +57,7 @@ pub fn find() -> Vec<PathBuf> {
 pub fn send(path: &Path, to: &Path) -> Result<(), String> {
     let b = book::open(path)?;
     let (bytes, end) = match book::format(path) {
-        Some(f @ ("mobi" | "azw" | "azw3" | "prc")) => (std::fs::read(path).map_err(|_| "The book can't be read.")?, f),
+        Some(f @ ("mobi" | "azw" | "azw3" | "prc" | "pdf")) => (std::fs::read(path).map_err(|_| "The book can't be read.")?, f),
         _ => (write(&b)?, "mobi"),
     };
     let dir = to.join("documents").join("Shorui");

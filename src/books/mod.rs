@@ -12,11 +12,13 @@
 
 pub mod book;
 pub mod comic;
-mod epub;
+mod edit;
+pub mod epub;
 pub mod files;
 pub mod kindle;
 pub(crate) mod library;
 mod mobi;
+mod pdf;
 mod serve;
 pub mod text;
 pub mod xml;
@@ -39,7 +41,7 @@ use wry::{
 
 use crate::settings;
 /// For the file dialogs.
-pub use book::KINDS;
+pub use book::{KINDS, PAPERS};
 pub use serve::Wish;
 use serve::{Ask, Shared, wish};
 
@@ -54,8 +56,13 @@ fn spawn(f: impl FnOnce() + Send + 'static) {
     let _ = std::thread::Builder::new().name(THREAD.into()).stack_size(8 << 20).spawn(run);
 }
 
-/// Whether Shorui reads this file as a book.
+/// Whether this file belongs to the books, and not in a PDF tab.
 pub fn is_book(path: &Path) -> bool {
+    book::book_format(path).is_some()
+}
+
+/// Whether the shelf takes this file: books, PDFs and documents.
+pub fn takes(path: &Path) -> bool {
     book::format(path).is_some()
 }
 
@@ -222,6 +229,12 @@ impl Books {
     pub fn add(&self, files: Vec<PathBuf>, read: bool) {
         let s = self.shared.clone();
         spawn(move || s.add(&files, read));
+    }
+
+    /// Puts this PDF into the open one.
+    pub fn insert(&self, file: PathBuf, at: u32) {
+        let s = self.shared.clone();
+        spawn(move || s.insert(&file, at));
     }
 
     /// Adds a folder, which is looked through again whenever the shelf opens.

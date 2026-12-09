@@ -4,7 +4,17 @@
 //! Shorui for Android: the native half. The book engine is the one of the Windows app (src/books);
 //! here is only what connects it to the app (Native.kt).
 
+// Its place on Windows is taken by a stand-in: there is no text recognition here.
+mod ocr;
+#[allow(dead_code)]
+#[path = "../../../src/render.rs"]
+mod render;
 mod settings;
+
+/// Documents for the shelf. What the converter writes isn't offered here yet.
+#[allow(dead_code)]
+#[path = "../../../src/convert/mod.rs"]
+mod convert;
 
 // Some of it is only for the window on Windows.
 #[allow(dead_code)]
@@ -13,22 +23,30 @@ mod books {
     pub mod book;
     #[path = "../../../../src/books/comic.rs"]
     mod comic;
+    #[path = "../../../../src/books/edit.rs"]
+    mod edit;
     #[path = "../../../../src/books/epub.rs"]
-    mod epub;
+    pub mod epub;
     #[path = "../files.rs"]
     pub mod files;
+    #[path = "../../../../src/books/kindle.rs"]
+    pub mod kindle;
     #[path = "../../../../src/books/library.rs"]
-    mod library;
+    pub mod library;
     #[path = "../../../../src/books/mobi.rs"]
     mod mobi;
+    #[path = "../../../../src/books/pdf.rs"]
+    mod pdf;
     #[path = "../../../../src/books/serve.rs"]
     pub mod serve;
     #[path = "../../../../src/books/text.rs"]
-    mod text;
+    pub mod text;
     #[path = "../../../../src/books/xml.rs"]
-    mod xml;
+    pub mod xml;
     #[path = "../../../../src/books/zip.rs"]
-    mod zip;
+    pub mod zip;
+
+    pub const THREAD: &str = "books";
 }
 
 use std::{
@@ -47,7 +65,7 @@ use books::{
 use jni::{
     JNIEnv,
     objects::{JByteArray, JClass, JString},
-    sys::{jboolean, jbyteArray, jstring},
+    sys::{jboolean, jbyteArray, jint, jstring},
 };
 use serde_json::{Value, json};
 
@@ -104,6 +122,8 @@ pub extern "system" fn Java_io_github_invictus1_shorui_Native_start(mut env: JNI
     let shared = Shared::new(PathBuf::from(data).join("books"), move |w| {
         let _ = send.send(w);
     });
+    // Says so when a PDF is opened, if it can't run here (before Android 6).
+    let _ = std::thread::Builder::new().spawn(|| render::spawn(egui::Context, Default::default(), ocr::Kind::None).1.iter().for_each(drop));
     let s = shared.clone();
     if APP.set(App { shared, wishes: Mutex::new(wishes) }).is_ok() {
         apart(move || tidy(&s, Path::new(&own)));
@@ -142,6 +162,8 @@ pub extern "system" fn Java_io_github_invictus1_shorui_Native_next(env: JNIEnv, 
         Wish::Title(t) => json!({"do": "title", "title": t}),
         Wish::FullScreen(on) => json!({"do": "full", "on": on}),
         Wish::SaveNotes(name, text) => json!({"do": "notes", "name": name, "text": text}),
+        Wish::SaveFile { file, name, print } => json!({"do": "file", "file": file, "name": name, "print": print}),
+        Wish::Insert(at) => json!({"do": "insert", "at": at}),
         Wish::Link(url) => json!({"do": "link", "url": url}),
         Wish::Other(v) => v,
         Wish::Key(_) | Wish::Dropped(_) | Wish::Broken => json!({"do": ""}),
@@ -155,6 +177,14 @@ pub extern "system" fn Java_io_github_invictus1_shorui_Native_add(mut env: JNIEn
     let (Some(app), Some(files)) = (APP.get(), text(&mut env, &files)) else { return };
     let s = app.shared.clone();
     apart(move || s.add(&files.lines().map(PathBuf::from).collect::<Vec<_>>(), read != 0));
+}
+
+/// Puts a PDF into the open one, before page `at`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_invictus1_shorui_Native_insert(mut env: JNIEnv, _: JClass, file: JString, at: jint) {
+    let (Some(app), Some(file)) = (APP.get(), text(&mut env, &file)) else { return };
+    let s = app.shared.clone();
+    apart(move || s.insert(Path::new(&file), at.max(0) as u32));
 }
 
 #[unsafe(no_mangle)]

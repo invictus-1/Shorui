@@ -1,0 +1,240 @@
+//! PDFs on the bookshelf. The page (ui/pdf.js) gets them as pictures with their text beside them.
+//!
+//! What you do to a PDF here goes into a copy that Shorui keeps (`edited/<id>.pdf`), a few seconds
+//! later and when you leave. The file itself stays as it is. "Save a copy" gives you yours.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering::SeqCst},
+    },
+    time::Duration,
+};
+
+use serde_json::{Value, json};
+
+use super::book::{Book, Chapter, File, Kind, Meta, Source, Toc};
+use crate::{
+    render::{DocId, Edit, Link, Markup, OutlineItem, pages},
+    settings::write_safely,
+};
+
+const DAMAGED: &str = "This change can't be made.";
+
+/// A cover is all the shelf wants from a PDF. The rest goes through [`Pdf`].
+struct Cover(Option<Vec<u8>>);
+
+impl Source for Cover {
+    fn get(&self, _: &str) -> Option<File> {
+        Some(File { bytes: self.0.clone()?, mime: "image/jpeg" })
+    }
+}
+
+pub fn book(path: &Path) -> Result<Book, String> {
+    let (count, cover) = pages::look(path)?;
+    Ok(Book {
+        meta: Meta::default(), // its file's name
+        kind: Kind::Pdf,
+        // One with a password doesn't say how many pages it has.
+        spine: spine(count.max(1) as usize),
+        toc: Vec::new(),
+        rtl: false,
+        vertical: false,
+        cover: cover.is_some().then(String::new),
+        source: Box::new(Cover(cover)),
+    })
+}
+
+fn spine(count: usize) -> Vec<Chapter> {
+    (0..count).map(|n| Chapter { href: n.to_string(), size: 1, spread: None, aside: false }).collect()
+}
+
+fn toc(outline: &[OutlineItem]) -> Vec<Toc> {
+    outline.iter().filter_map(|o| Some(Toc { title: o.title.clone(), href: o.page?.to_string(), depth: o.depth })).take(5000).collect()
+}
+
+/// The PDF being read.
+pub struct Pdf {
+    pub id: String,
+    doc: DocId,
+    edited: PathBuf,
+    /// Counts changes, and which of them is in the copy.
+    changes: AtomicU64,
+    kept: AtomicU64,
+    saving: Mutex<()>,
+}
+
+impl Drop for Pdf {
+    fn drop(&mut self) {
+        pages::close(self.doc);
+    }
+}
+
+impl Pdf {
+    /// `Err("password")` if it needs one, or another one.
+    pub fn open(id: &str, path: &Path, edited: PathBuf, password: Option<&str>) -> Result<(Arc<Self>, Value), String> {
+        let file = if edited.is_file() { &edited } else { path };
+        let (doc, sheets) = pages::open(file, password.map(String::from))?;
+        let me = Arc::new(Self { id: id.into(), doc, edited, changes: AtomicU64::new(0), kept: AtomicU64::new(0), saving: Mutex::new(()) });
+        Ok((me.clone(), me.state(Some(&sheets), &[], false, false, "")))
+    }
+
+    fn state(&self, sheets: Option<&pages::Sheets>, redraw: &[u32], undo: bool, redo: bool, note: &str) -> Value {
+        let mut v = json!({"pages": redraw, "undo": undo, "redo": redo, "note": note, "changed": self.edited.is_file() || self.changes.load(SeqCst) > 0});
+        if let Some(s) = sheets {
+            (v["sizes"], v["spine"], v["toc"]) = (json!(s.sizes), json!(spine(s.sizes.len())), json!(toc(&s.outline)));
+        }
+        v
+    }
+
+    /// Writes the copy if there is something new. One with a password that would lose it isn't kept.
+    pub fn keep(&self) -> Result<(), String> {
+        let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        let now = self.changes.load(SeqCst);
+        if now == self.kept.load(SeqCst) {
+            return Ok(());
+        }
+        let (bytes, open) = pages::bytes(self.doc)?;
+        if open && pages::has_password(self.doc) {
+            return Err("This PDF has a password, and Shorui doesn't keep changed copies of it without one. Use \"Save a copy\" before you leave.".into());
+        }
+        if let Some(d) = self.edited.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        write_safely(&self.edited, &bytes, None).map_err(|e| format!("Your changes couldn't be saved: {e}"))?;
+        self.kept.store(now, SeqCst);
+        Ok(())
+    }
+
+    fn after(self: &Arc<Self>, c: Option<pages::Changes>) -> Value {
+        let Some(c) = c else { return Value::Null };
+        let n = self.changes.fetch_add(1, SeqCst) + 1;
+        let me = Arc::downgrade(self);
+        let _ = std::thread::Builder::new().name("keep".into()).spawn(move || {
+            std::thread::sleep(Duration::from_secs(4));
+            // Only after the last of many.
+            if let Some(me) = me.upgrade().filter(|m| m.changes.load(SeqCst) == n) {
+                let _ = me.keep();
+            }
+        });
+        self.state(c.sheets.as_ref(), &c.pages, c.undo, c.redo, c.note)
+    }
+
+    /// Puts another PDF in before page `at`.
+    pub fn insert(self: &Arc<Self>, path: &Path, at: u32) -> Result<Value, String> {
+        Ok(self.after(pages::edit(self.doc, Edit::Insert { path: path.into(), at })?))
+    }
+
+    /// As a file to save: all of it, or some pages.
+    pub fn copy(&self, v: &Value) -> Result<Vec<u8>, String> {
+        match v["pages"].as_array() {
+            Some(_) => pages::extract(self.doc, list(&v["pages"])),
+            None => pages::bytes(self.doc).map(|b| b.0),
+        }
+    }
+
+    /// Back to the file itself.
+    pub fn forget(&self) -> Result<(), String> {
+        let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        self.kept.store(self.changes.load(SeqCst), SeqCst);
+        match std::fs::remove_file(&self.edited) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        }
+    }
+
+    /// "page/scale" or "page/scale/x/y/width/height", in dots.
+    pub fn picture(&self, what: &str, night: bool) -> Option<Vec<u8>> {
+        let p: Vec<&str> = what.split('/').collect();
+        let n = |i: usize| p.get(i)?.parse::<u32>().ok();
+        let part = if p.len() > 2 { Some([n(2)?, n(3)?, n(4)?, n(5)?]) } else { None };
+        pages::picture(self.doc, n(0)?, p.get(1)?.parse().ok()?, part, night)
+    }
+
+    pub fn ask(self: &Arc<Self>, what: &str, v: &Value) -> Result<Value, String> {
+        match what {
+            "pdf-text" => {
+                let t = pages::text(self.doc, num(&v["page"])).ok_or("This page can't be read.")?;
+                // Tenths of a point are plenty, and short.
+                let short = |r: &[f32; 4]| r.map(|n| (n * 10.0).round() as i32);
+                let links: Vec<_> = t.links.iter().map(|(r, l)| match l {
+                    Link::Page(p) => json!({"at": short(r), "page": p}),
+                    Link::Uri(u) => json!({"at": short(r), "url": u}),
+                }).collect();
+                Ok(json!({
+                    "text": t.chars.iter().collect::<String>(),
+                    "boxes": t.boxes.iter().flat_map(short).collect::<Vec<_>>(),
+                    "marks": t.marks.iter().map(short).collect::<Vec<_>>(),
+                    "notes": t.notes.iter().map(|(r, s)| json!({"at": short(r), "text": s})).collect::<Vec<_>>(),
+                    "links": links,
+                }))
+            }
+            "pdf-find" => {
+                let (hits, next) = pages::find_from(self.doc, v["find"].as_str().unwrap_or(""), v["case"] == true, v["whole"] == true, num(&v["from"]))?;
+                let hits: Vec<_> = hits.into_iter().map(|(page, f)| json!({"page": page, "rects": f.rects, "before": f.before, "matched": f.matched, "after": f.after})).collect();
+                Ok(json!({"hits": hits, "next": next}))
+            }
+            "pdf-edit" => Ok(self.after(pages::edit(self.doc, change(v).ok_or(DAMAGED)?)?)),
+            "pdf-undo" => Ok(self.after(pages::history(self.doc, true)?)),
+            "pdf-redo" => Ok(self.after(pages::history(self.doc, false)?)),
+            "pdf-keep" => self.keep().map(|_| Value::Null),
+            _ => Err("?".into()),
+        }
+    }
+}
+
+fn num(v: &Value) -> u32 {
+    v.as_u64().unwrap_or(0).min(u32::MAX as u64) as u32
+}
+
+fn list(v: &Value) -> Vec<u32> {
+    v.as_array().into_iter().flatten().map(num).collect()
+}
+
+fn point(v: &Value) -> Option<[f32; 2]> {
+    let n = |i: usize| v[i].as_f64().map(|n| n as f32).filter(|n| n.is_finite());
+    Some([n(0)?, n(1)?])
+}
+
+fn color(v: &Value) -> Option<[u8; 3]> {
+    let n = |i: usize| v[i].as_u64().map(|n| n.min(255) as u8);
+    Some([n(0)?, n(1)?, n(2)?])
+}
+
+fn change(v: &Value) -> Option<Edit> {
+    let (page, pages) = (num(&v["page"]), list(&v["pages"]));
+    let place = |v: &Value| (num(&v[0]), num(&v[1]));
+    Some(match v["do"].as_str()? {
+        "rotate" => Edit::Rotate { pages, clockwise: v["right"] == true },
+        "delete" => Edit::Delete { pages },
+        "move" => Edit::Move { pages, before: num(&v["before"]) },
+        "note" => Edit::Note { page, at: point(&v["at"])?, text: v["text"].as_str()?.into() },
+        "ink" => Edit::Ink { page, points: v["points"].as_array()?.iter().map(point).collect::<Option<_>>()?, color: color(&v["color"])?, width: (v["width"].as_f64()? as f32).clamp(0.1, 60.0) },
+        "erase" => Edit::RemoveAnnot { page, at: point(&v["at"])? },
+        kind => Edit::Markup {
+            kind: match kind {
+                "highlight" => Markup::Highlight,
+                "underline" => Markup::Underline,
+                "strike" => Markup::Strikeout,
+                _ => return None,
+            },
+            from: place(&v["from"]),
+            to: place(&v["to"]),
+            color: color(&v["color"])?,
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changes() {
+        let c = |v: Value| change(&v);
+        assert!(matches!(c(json!({"do": "rotate", "pages": [1, 2], "right": true})), Some(Edit::Rotate { pages, clockwise: true }) if pages == [1, 2]));
+        assert!(matches!(c(json!({"do": "underline", "from": [0, 3], "to": [1, 4], "color": [1, 2, 300]})), Some(Edit::Markup { kind: Markup::Underline, from: (0, 3), to: (1, 4), color: [1, 2, 255] })));
+        assert!(c(json!({"do": "format C:"})).is_none() && c(json!({"do": "note", "at": [1], "text": ""})).is_none() && c(Value::Null).is_none());
+    }
+}

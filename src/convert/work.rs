@@ -19,9 +19,9 @@ use windows::{
 use super::{
     free, part,
     doc::{Block, Doc, Picture, Work},
-    from_book, from_office, from_pdf, from_text,
+    from_book, from_pdf,
     kinds::{self, Kind},
-    to_book, to_office, to_pdf, to_text,
+    read, to_book, to_office, to_pdf, to_text,
 };
 use crate::books::book;
 
@@ -160,24 +160,13 @@ impl Job<'_> {
         let mut doc = match self.kind() {
             ("pdf", _) => from_pdf::doc(&from_pdf::open(f, self.password)?, &work)?,
             (_, Kind::Book | Kind::Comic) => from_book::doc(&book::open(f)?)?,
-            ("docx" | "docm", _) => from_office::docx(f)?,
-            ("odt", _) => from_office::odt(f)?,
-            ("rtf", _) => from_text::rtf(f)?,
-            ("doc", _) => from_office::doc(f)?,
-            ("xls", _) => from_office::xls(f)?,
-            (_, Kind::Slides) => from_office::slides(f)?,
-            ("csv" | "tsv", _) => from_text::csv(f)?,
-            (_, Kind::Sheets) => from_office::sheets(f)?,
-            ("md" | "markdown", _) => from_text::markdown(f)?,
-            ("txt" | "log", _) => from_text::text(f)?,
-            (_, Kind::Text) => from_text::html(f)?,
-            (_, Kind::Pdf | Kind::Office) => return Err("Shorui doesn't know this kind of file.".into()),
             (_, Kind::Picture) => {
                 // As a scan: the PDF reader finds the words in it.
                 let pdf = self.temp.join("scan.pdf");
                 to_pdf::pictures(self.pictures(), &self.title, &pdf)?;
                 from_pdf::doc(&from_pdf::open(&pdf, None)?, &work)?
             }
+            _ => read::doc(f)?,
         };
         if doc.meta.title.trim().is_empty() {
             doc.meta.title = self.title.clone();

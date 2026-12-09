@@ -13,8 +13,10 @@ use serde_json::{Value, json};
 
 use super::{
     book::{self, Book},
+    edit::Edits,
     files,
     library::{self, Library},
+    pdf::Pdf,
 };
 use crate::settings;
 
@@ -41,6 +43,13 @@ pub enum Wish {
     Link(String),
     /// Save these notes as a text file with this name.
     SaveNotes(String, String),
+    /// Save this file of ours (or print it) under this name.
+    SaveFile { file: PathBuf, name: String, print: bool },
+    /// Ask for a PDF and put it in before this page of the open one.
+    Insert(u32),
+    /// Open this PDF in a tab.
+    #[cfg(windows)]
+    Tab(PathBuf),
     /// Tell the page something.
     Event(Value),
     Ready,
@@ -51,7 +60,9 @@ pub enum Wish {
 pub struct Shared {
     pub library: Library,
     /// The book being read.
-    open: Mutex<Option<(String, Arc<Book>)>>,
+    open: Mutex<Option<(String, Arc<Book>, Arc<Edits>)>>,
+    /// The PDF being read.
+    pdf: Mutex<Option<Arc<Pdf>>>,
     /// Files of books being unpacked. A page can ask for hundreds at once.
     unpacking: (Mutex<usize>, Condvar),
     tell: Box<dyn Fn(Wish) + Send + Sync>,
@@ -62,33 +73,69 @@ pub struct Shared {
 impl Shared {
     /// `tell` gets what the page and the book threads want from the window.
     pub fn new(dir: PathBuf, tell: impl Fn(Wish) + Send + Sync + 'static) -> Arc<Self> {
-        Arc::new(Self { library: Library::new(dir), open: Mutex::new(None), unpacking: Default::default(), tell: Box::new(tell), loose: AtomicBool::new(false) })
+        Arc::new(Self { library: Library::new(dir), open: Mutex::new(None), pdf: Mutex::new(None), unpacking: Default::default(), tell: Box::new(tell), loose: AtomicBool::new(false) })
     }
 
     pub fn wish(&self, w: Wish) {
         (self.tell)(w);
     }
 
-    fn book(&self, id: &str) -> Result<Arc<Book>, String> {
+    fn pdf(&self, id: &str) -> Result<Arc<Pdf>, String> {
+        self.pdf.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|p| p.id == id).ok_or("This PDF isn't open any more.".into())
+    }
+
+    /// Puts another PDF away, or none, with what was done to the last one kept.
+    fn set_pdf(&self, new: Option<Arc<Pdf>>) {
+        let old = std::mem::replace(&mut *self.pdf.lock().unwrap_or_else(|e| e.into_inner()), new);
+        if let Some(Err(e)) = old.map(|p| p.keep()) {
+            self.wish(Wish::Event(json!({"type": "say", "text": e})));
+        }
+    }
+
+    /// Puts a PDF into the one that is open, before page `at`.
+    pub fn insert(&self, file: &std::path::Path, at: u32) {
+        let pdf = self.pdf.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let Some(pdf) = pdf else { return };
+        self.wish(Wish::Event(match pdf.insert(file, at) {
+            Ok(v) => json!({"type": "pdf", "id": pdf.id, "now": v}),
+            Err(e) => json!({"type": "say", "text": e}),
+        }));
+    }
+
+    /// A file that is to leave Shorui, written by `make`. The last one isn't needed any more.
+    /// `make` says how its name ends.
+    fn hand_out(&self, name: &str, print: bool, make: impl FnOnce(&std::path::Path) -> Result<&'static str, String>) -> Result<(), String> {
+        let dir = self.library.out();
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let file = dir.join("out");
+        let ending = make(&file)?;
+        self.wish(Wish::SaveFile { file, name: format!("{name}.{ending}"), print });
+        Ok(())
+    }
+
+    fn book(&self, id: &str) -> Result<(Arc<Book>, Arc<Edits>), String> {
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((o, b)) = &*open {
+        if let Some((o, b, e)) = &*open {
             if o == id {
-                return Ok(b.clone());
+                return Ok((b.clone(), e.clone()));
             }
         }
         let e = self.library.find(id).ok_or("This book isn't on the shelf any more.")?;
-        let b = Arc::new(book::open(&e.path)?);
-        *open = Some((id.to_string(), b.clone()));
-        Ok(b)
+        let mut b = book::open(&e.path)?;
+        let edits = Edits::lay(self.library.edited(id, "json").ok_or("?")?, &mut b)?;
+        let b = Arc::new(b);
+        *open = Some((id.to_string(), b.clone(), edits.clone()));
+        Ok((b, edits))
     }
 
-    /// One file of a book, with no more than a few unpacked at the same time.
-    fn file(&self, b: &Book, href: &str) -> Option<book::File> {
+    /// Unpacks a file of a book, with no more than a few at the same time.
+    fn in_turn<T>(&self, unpack: impl FnOnce() -> Option<T>) -> Option<T> {
         let (count, free) = &self.unpacking;
         let mut n = free.wait_while(count.lock().unwrap_or_else(|e| e.into_inner()), |n| *n >= 4).unwrap_or_else(|e| e.into_inner());
         *n += 1;
         drop(n);
-        let f = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| b.source.get(href))).ok().flatten();
+        let f = std::panic::catch_unwind(std::panic::AssertUnwindSafe(unpack)).ok().flatten();
         *count.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
         free.notify_one();
         f
@@ -129,6 +176,7 @@ impl Shared {
         let kept = self.library.change(|l| {
             if !l.folders.contains(&folder) {
                 l.folders.push(folder.clone());
+                l.with_pdfs.push(folder.clone());
             }
         });
         if let Err(e) = kept {
@@ -155,6 +203,7 @@ fn wanted(v: &Value) -> Option<Wish> {
         "title" => Wish::Title(s("title")),
         "key" => Wish::Key(s("key")),
         "full" => Wish::FullScreen(v["on"].as_bool()?),
+        "insert" => Wish::Insert(v["at"].as_u64()? as u32),
         "notes" => Wish::SaveNotes(s("name"), s("text")),
         #[cfg(target_os = "android")]
         _ => Wish::Other(v.clone()),
@@ -229,6 +278,10 @@ pub fn serve(s: &Shared, req: &Ask) -> Answer {
                 #[cfg(windows)]
                 "reader.js" => ("text/javascript; charset=utf-8", include_bytes!("../../ui/reader.js")),
                 #[cfg(windows)]
+                "pdf.js" => ("text/javascript; charset=utf-8", include_bytes!("../../ui/pdf.js")),
+                #[cfg(windows)]
+                "write.js" => ("text/javascript; charset=utf-8", include_bytes!("../../ui/write.js")),
+                #[cfg(windows)]
                 "view.js" => ("text/javascript; charset=utf-8", include_bytes!("../../ui/view.js")),
                 #[cfg(windows)]
                 "lib.js" => ("text/javascript; charset=utf-8", include_bytes!("../../ui/lib.js")),
@@ -240,9 +293,30 @@ pub fn serve(s: &Shared, req: &Ask) -> Answer {
             Some(b) => answer(200, "image/jpeg", BOOK_RULES, b),
             None => gone(),
         },
+        // A page of the open PDF, as a picture. The query only tells one state of it from another.
+        "page" => {
+            let Some((id, what)) = rest.split_once('/') else { return gone() };
+            match s.pdf(id).ok().and_then(|p| p.picture(what, req.query.is_some_and(|q| q.contains("night")))) {
+                Some(b) => answer(200, "image/jpeg", BOOK_RULES, b),
+                None => gone(),
+            }
+        }
+        // A page of the open comic, small. The number is its place in the file.
+        "thumb" => {
+            let small = || {
+                let (id, n) = rest.split_once('/')?;
+                let (b, _) = s.book(id).ok()?;
+                let c = b.spine.get(n.parse::<usize>().ok()?).filter(|_| b.kind == book::Kind::Images)?;
+                s.in_turn(|| library::shrink(&b.source.get(&c.href)?.bytes))
+            };
+            match small() {
+                Some(b) => answer(200, "image/jpeg", BOOK_RULES, b),
+                None => gone(),
+            }
+        }
         "book" => {
             let Some((id, href)) = rest.split_once('/') else { return gone() };
-            let Some(f) = s.book(id).ok().and_then(|b| s.file(&b, &book::unquote(href))) else { return gone() };
+            let Some(f) = s.book(id).ok().and_then(|(b, _)| s.in_turn(|| b.source.get(&book::unquote(href)))) else { return gone() };
             // Pages with mistakes XHTML doesn't forgive are asked for again as HTML.
             let mime = match f.mime {
                 "application/xhtml+xml" if req.query == Some("html") => "text/html; charset=utf-8",
@@ -289,7 +363,7 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
         "shelf" => {
             let l = lib.shelf();
             let books: Vec<_> = l.books.into_iter().filter(|b| !b.hidden).collect();
-            Ok(json!({"books": books, "folders": l.folders}))
+            Ok(json!({"books": books, "folders": l.folders, "with_pdfs": l.with_pdfs}))
         }
         // New books in the folders, and books whose file is gone. Both can take a while.
         "look" => {
@@ -307,18 +381,67 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
             Ok(json!({"new": new, "missing": missing}))
         }
         "open" => {
-            let (b, marks) = (s.book(id)?, lib.notes(id)?);
-            change(&|e| e.opened = settings::now())?;
+            let marks = lib.notes(id)?;
             let e = lib.find(id).ok_or("This book isn't on the shelf any more.")?;
+            if e.format == "pdf" {
+                let edited = lib.edited(id, "pdf").ok_or("?")?;
+                if !files::exists(&e.path) && !edited.is_file() {
+                    return Err(book::GONE.into());
+                }
+                // The same one again: what was just done to it goes into its copy first.
+                s.set_pdf(None);
+                let (p, now) = Pdf::open(id, &e.path, edited, v["password"].as_str())?;
+                s.set_pdf(Some(p));
+                change(&|e| e.opened = settings::now())?;
+                return Ok(json!({"entry": e, "kind": book::Kind::Pdf, "spine": now["spine"], "toc": now["toc"], "rtl": false, "vertical": false, "pdf": now, "marks": marks}));
+            }
+            let (b, edits) = s.book(id)?;
+            change(&|e| e.opened = settings::now())?;
             Ok(json!({
                 "entry": e, "kind": b.kind, "spine": b.spine, "toc": b.toc, "rtl": b.rtl, "vertical": b.vertical,
-                "marks": marks,
+                "marks": marks, "edits": edits.now(&b),
             }))
         }
-        "close" => {
-            *s.open.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        "edit" => {
+            let (b, edits) = s.book(id)?;
+            edits.ask(&b, v)
+        }
+        // A page of a comic with your text on it, in pieces.
+        "drawn" => {
+            let dir = lib.drawn();
+            if v["fresh"] == true {
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            }
+            let part = super::text::base64(v["data"].as_str().unwrap_or("")).ok_or("?")?;
+            let file = dir.join(v["n"].as_u64().ok_or("?")?.to_string());
+            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(file).map_err(|e| e.to_string())?;
+            std::io::Write::write_all(&mut f, &part).map_err(|e| format!("There is no room for the copy: {e}"))?;
             Ok(Value::Null)
         }
+        "book-copy" => {
+            let e = lib.find(id).ok_or(book::GONE)?;
+            let (b, edits) = s.book(id)?;
+            let done = s.hand_out(&e.title, false, |to| edits.save(&b, &e.path, &e.format, &lib.drawn(), to));
+            let _ = std::fs::remove_dir_all(lib.drawn());
+            done.map(|_| Value::Null)
+        }
+        "book-forget" => s.book(id)?.1.forget().map(|_| Value::Null),
+        "close" => {
+            *s.open.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            s.set_pdf(None);
+            Ok(Value::Null)
+        }
+        "pdf-text" | "pdf-find" | "pdf-edit" | "pdf-undo" | "pdf-redo" | "pdf-keep" => s.pdf(id)?.ask(what, v),
+        "pdf-copy" => {
+            let name = lib.find(id).map(|e| e.title).unwrap_or_default();
+            let part = if v["pages"].is_array() { " (pages)" } else { "" };
+            let bytes = s.pdf(id)?.copy(v)?;
+            let make = |to: &std::path::Path| std::fs::write(to, &bytes).map(|_| "pdf").map_err(|e| format!("There is no room for the copy: {e}"));
+            s.hand_out(&format!("{name}{part}"), v["print"] == true, make).map(|_| Value::Null)
+        }
+        // Back to the file as it was.
+        "forget" => s.pdf(id)?.forget().map(|_| Value::Null),
         "place" => change(&|e| {
             e.chapter = v["chapter"].as_u64().unwrap_or(0) as u32;
             e.offset = v["offset"].as_u64().unwrap_or(0) as u32;
@@ -341,8 +464,20 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
             lib.retag(v["from"].as_str().unwrap_or(""), v["to"].as_str().unwrap_or("")).map(|_| Value::Null)
         }
         "drop-folder" => {
-            lib.change(|l| l.folders.retain(|f| f.to_str() != v["folder"].as_str())).map(|_| Value::Null)
+            let other = |f: &PathBuf| f.to_str() != v["folder"].as_str();
+            lib.change(|l| { l.folders.retain(other); l.with_pdfs.retain(other); }).map(|_| Value::Null)
         }
+        #[cfg(windows)]
+        "tab" => {
+            let e = lib.find(id).ok_or(book::GONE)?;
+            s.wish(Wish::Tab(e.path));
+            Ok(Value::Null)
+        }
+        "folder-pdfs" => lib.change(|l| {
+            let folder = l.folders.iter().find(|f| f.to_str() == v["folder"].as_str()).cloned();
+            l.with_pdfs.retain(|f| Some(f) != folder.as_ref());
+            l.with_pdfs.extend(folder.filter(|_| v["on"] == true));
+        }).map(|_| Value::Null),
         #[cfg(windows)]
         "show" => {
             let e = lib.find(id).filter(|e| e.path.is_file()).ok_or("The file isn't there any more.")?;

@@ -12,7 +12,7 @@
 .touch button:active { background: var(--bg-300); }
 .touch .ib, .touch .ib:hover { width: 44px; padding: 0; background: none; }
 .touch .icon { width: 20px; height: 20px; }
-.touch input[type=search], .touch input[type=text], .touch select { height: 44px; font-size: 16px; }
+.touch input[type=search], .touch input[type=text], .touch input[type=password], .touch select { height: 44px; font-size: 16px; }
 .touch textarea { font-size: 16px; }
 .touch input[type=range] { -webkit-appearance: none; height: 44px; }
 .touch input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 22px; height: 22px; margin-top: -9px; }
@@ -33,7 +33,7 @@
 .touch .card, .touch .card:hover, .touch .card:active { background: none; height: auto; padding: 4px; }
 .touch .big { height: 136px; }
 .touch .empty .row { flex-wrap: wrap; }
-.about { display: flex; flex-direction: column; padding: 16px; width: 280px; }
+.about { display: flex; flex-direction: column; padding: 16px 0 4px; border-top: 1px solid var(--line); }
 .about output { color: var(--muted); min-height: 24px; margin: 4px 0 8px; }
 .about label { display: flex; align-items: center; min-height: 44px; margin-bottom: 8px; }
 .about input { width: 20px; height: 20px; margin: 0 12px 0 0; accent-color: var(--accent); }
@@ -58,12 +58,15 @@
 .touch .entry .ib { opacity: 1; width: 40px; height: 40px; }
 .touch .return { bottom: calc(64px + var(--bottom)); }
 .touch .host.near { overflow: hidden; }
+.touch .pens { bottom: calc(12px + var(--bottom)); max-width: calc(100vw - 8px); padding: 2px; }
+.touch .pens .ib, .touch .pens .swatch { width: 36px; }
+.touch .thumbs > button { padding: 8px; }
 .over { position: absolute; overflow: hidden; pointer-events: none; }
 .over i { position: absolute; }
 
 /* ---- pop-ups ---- */
 .touch .popup { max-width: calc(100vw - 16px); }
-.touch .popup.sheet { left: 0 !important; right: 0; top: auto !important; bottom: 0; max-width: 560px; max-height: 62vh; margin: 0 auto; border-radius: 16px 16px 0 0; border-bottom: 0; padding-bottom: var(--bottom); overscroll-behavior: contain; }
+.touch .popup.sheet { left: 0 !important; right: 0; top: auto !important; bottom: 0; max-width: 560px; max-height: 62vh; margin: 0 auto; border-radius: 16px 16px 0 0; border-bottom: var(--bottom) solid var(--bg-200); overscroll-behavior: contain; } /* a border, so nothing scrolls under the navigation bar */
 .touch .popup.high { top: calc(8px + var(--top)) !important; }
 .touch .reading { width: auto; }
 .touch .menu button { height: 48px; }

@@ -1,6 +1,6 @@
 # Shorui
 
-A fast PDF reader and editor for Windows, with a bookshelf for your ebooks and comics and a file converter. The bookshelf is an Android app, too. Rust, PDFium (the PDF engine in Chrome) and a GPU-drawn native UI. No account, no telemetry.
+A fast PDF reader and editor for Windows, with a bookshelf for your ebooks and comics and a file converter. The bookshelf is an Android app too, and opens PDFs and documents there. Rust, PDFium (the PDF engine in Chrome) and a GPU-drawn native UI. No account, no telemetry.
 
 ![Shorui with a document open](docs/screenshots/reader.png)
 
@@ -46,10 +46,12 @@ The installer is not code-signed, so Windows SmartScreen may warn the first time
 
 ![The shelf, a novel and a Japanese book on a small tablet](docs/screenshots/android.png)
 
-Each release from 1.1.0 on also has `Shorui-<version>.apk`: the bookshelf and reader for phones and tablets, without the PDF part. Open the file on the device (your browser or file manager asks once to allow installing apps from it).
+Each release also has `Shorui-<version>.apk`: books, comics, PDFs and documents on phones and tablets. Open the file on the device (your browser or file manager asks once to allow installing apps from it).
 
-- Android 5 or newer, with "Android System WebView" 51 or newer. If yours is older, Shorui says so, and the Play Store has the update.
+- Android 5 or newer (6 or newer for PDFs), with "Android System WebView" 51 or newer. If yours is older, Shorui says so, and the Play Store has the update.
 - It asks for no permission to your files. Add single books, which are copied, or pick a folder, which is read where it is.
+- PDFs: highlight, underline, strike out, notes, pen, find, page previews, print, and save a copy. With Editing on, pages can be turned, moved, deleted, saved as a new PDF, and other PDFs put in. Scans are shown, but not read with OCR.
+- The gear on the shelf has the settings: paper, colours, font, size, margins, brightness, volume keys and Editing.
 - Tap the sides or swipe to turn pages, tap the middle for the menu, hold a word to highlight it. The volume buttons can turn pages.
 - It looks for updates once a day, which can be turned off, and Android asks you before anything is installed.
 
@@ -88,7 +90,7 @@ The Android app is in `android`, and `android\build.ps1` builds it. What it need
 - PDFs opened from Explorer become tabs in the window that is already open. Starting Shorui without a file opens another window, for reading side by side.
 
 **Books** (the book button, or Ctrl+Shift+B)
-- EPUB, MOBI and AZW3, FB2, CBZ comics and text files, without copy protection. Books a shop has locked (DRM) only open in its own app.
+- EPUB, MOBI and AZW3, FB2, CBZ comics and text files, without copy protection. PDFs, Word, Excel, PowerPoint, OpenDocument, RTF, web pages, Markdown and CSV go on the shelf as well. Books a shop has locked (DRM) only open in its own app.
 - A shelf with covers and how far you got: search, sort, and show what you're reading, haven't started or have finished. Put books in categories of your own, or go through them by folder. Add files, or a folder, which is looked through for new books each time the shelf opens. Books stay where they are.
 - A bar with what you need while reading: text size or zoom, fit, two pages, scrolling and paper colour. A right-click has the same and more, and "Reset to defaults" undoes any experiment.
 - Pages or scrolling, one page or two, text that fills the window or keeps a comfortable width, four paper colours, and your choice of font, size, line height, line length, margins and alignment.
@@ -97,6 +99,7 @@ The Android app is in `android`, and `android\build.ps1` builds it. What it need
 - Japanese as it should be: vertical lines, furigana (which can be hidden, and don't get in the way of search), right-to-left pages, and Aozora Bunko text files with their ruby.
 - Comics and picture books: two pages side by side, double pages alone, left to right or right to left. Whole page, full width, full height or filling the screen, and zoom up to 500%. Pages can be dimmed or inverted for reading in the dark.
 - Copy books to an e-ink Kindle over USB: right-click a book, a category or a folder. MOBI and AZW3 go as they are, everything else is turned into MOBI, which the old ones read too.
+- With Editing on, for translating and correcting: click a paragraph and change it, or draw a box over a speech bubble and type. Pages of a comic can be moved and deleted. Your file is never touched. The changes are kept beside it, with undo, and "Save a copy with your changes" makes a new EPUB or CBZ. In a comic's saved copy, text boxes are part of the picture.
 - Your place, bookmarks and notes belong to the book's contents: move or rename the file, add it again, and they are back.
 
 **Convert** (the arrows button, or Ctrl+E)
@@ -113,7 +116,7 @@ The Android app is in `android`, and `android\build.ps1` builds it. What it need
 - Right-click any of these and choose "Remove annotation".
 - All of them are standard PDF annotations saved into the file, so other readers show them too.
 
-**Edit pages**
+**Edit pages** (turn on Editing first: Ctrl+Shift+E, the toolbar or Settings. It's off by default, so nobody changes pages by accident.)
 - Drag thumbnails to reorder pages. Ctrl+click or Shift+click selects several.
 - Right-click a thumbnail to rotate, delete, extract pages to a new PDF, or insert another PDF before or after.
 - Undo and redo for every page edit and annotation.
@@ -132,8 +135,9 @@ The Android app is in `android`, and `android\build.ps1` builds it. What it need
 | Ctrl+Tab, Ctrl+Shift+Tab | Next, previous tab |
 | Ctrl+wheel, Ctrl++, Ctrl+- | Zoom |
 | Ctrl+0, Ctrl+1, Ctrl+2 | 100%, fit width, fit page |
-| Ctrl+R, Ctrl+Shift+R | Rotate right, left |
-| Delete | Delete the pages selected in the sidebar |
+| Ctrl+Shift+E | Editing on or off |
+| Ctrl+R, Ctrl+Shift+R | Rotate right, left (with Editing on) |
+| Delete | Delete the pages selected in the sidebar (with Editing on) |
 | Ctrl+F | Find. Enter and Shift+Enter (or F3 and Shift+F3) step through matches, Esc closes |
 | Ctrl+C, Ctrl+A | Copy the selected text, select all text |
 | H | Highlight the selected text |
@@ -168,7 +172,7 @@ Windows does not let an app make itself the default for a file type. "Choose wha
 Books are made of web pages, so Shorui shows them with WebView2, the browser engine that comes with Windows. It is started only when you open Books. Books can come from anywhere, so they are kept on a short leash (`src/books/mod.rs`):
 
 - Scripts in a book never run, and a book can't load anything from the internet: no pictures, fonts or trackers from outside. Links to the web open in your browser, after asking.
-- Every format is read by Shorui's own code in safe Rust, with limits on sizes and depth. A book that makes it fail is refused, and Shorui goes on. One in a watched folder that brings Shorui down twice is left alone.
+- PDFs are read by PDFium. Every other format is read by Shorui's own code in safe Rust, with limits on sizes and depth. A book that makes it fail is refused, and Shorui goes on. One in a watched folder that brings Shorui down twice is left alone.
 - The shelf, your places and notes are in `%APPDATA%\Shorui\books`. Nothing about what you read leaves your PC.
 - On Android the same rules hold, in Android's WebView, which is cut off from the internet. Everything stays in the app's own storage, so uninstalling it removes the shelf, your places and notes.
 
@@ -237,7 +241,7 @@ Set `SHORUI_SELFTEST` to an output folder and pass a PDF. The app runs a scripte
 
 ## PDFium
 
-`vendor\pdfium\pdfium.dll` is build 8193 from <https://github.com/bblanchon/pdfium-binaries>. Its licence is in `vendor\pdfium\LICENSE`.
+`vendor\pdfium\pdfium.dll` is build 8193 from <https://github.com/bblanchon/pdfium-binaries>. Its licence is in `vendor\pdfium\LICENSE`. The ones for Android are in `vendor\pdfiumndroid`, from the same place. `tools\pdfium-android.py` set one flag in them, so they don't mix with the PDFium some Android versions bring along.
 
 ## Part of the 生活 Suite
 

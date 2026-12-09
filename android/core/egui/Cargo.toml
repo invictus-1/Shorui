@@ -1,0 +1,7 @@
+[package]
+name = "egui"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "What src/render.rs takes from egui on Windows. On Android a page is a picture for the WebView."
+publish = false

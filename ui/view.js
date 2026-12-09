@@ -8,6 +8,7 @@
 // done from here.
 
 import { LOCK, bookUrl, droid, el } from './lib.js';
+import { paint } from './write.js';
 
 export const PAPERS = {
   white: { name: 'White', bg: '#ffffff', ink: '#1a1820', link: '#5b21b6', dark: false },
@@ -687,6 +688,7 @@ export class Flow {
     // Turning pages quickly is no double click on whatever word ends up under the mouse.
     doc.addEventListener('mousedown', (e) => { if (e.detail > 1 && performance.now() - this.tapped < 600) e.preventDefault(); });
     doc.addEventListener('click', (e) => {
+      if (!this.selection() && !down?.busy && hooks.write(e)) return e.preventDefault();
       const link = linkAt(e, doc);
       if (link) return hooks.link(link);
       const sel = this.selection();
@@ -715,6 +717,24 @@ export class Flow {
 }
 
 // ---- pages that are fixed -------------------------------------------------------------------------
+
+/** A page with your text on it. */
+export function written(img, boxes) {
+  const c = el('canvas', { width: img.naturalWidth, height: img.naturalHeight, role: 'img', 'aria-label': img.alt }), x = c.getContext('2d');
+  x.fillStyle = '#fff';
+  x.fillRect(0, 0, c.width, c.height);
+  x.drawImage(img, 0, 0);
+  paint(x, c.width, c.height, boxes);
+  return c;
+}
+
+/** A drawn page as a picture. Old WebViews don't always show what is on a canvas. */
+const shown = (canvas, alt) => new Promise((done) => {
+  const img = el('img', { alt, draggable: false });
+  img.onload = () => done(img);
+  img.onerror = () => done(canvas);
+  img.src = canvas.toDataURL('image/jpeg', 0.93);
+});
 
 export class Pages {
   constructor(host, book, settings, hooks) {
@@ -812,7 +832,7 @@ export class Pages {
   }
 
   /** Two fingers zoom; one moves a page that is zoomed, and turns one that isn't. */
-  fingers(doc, on) {
+  fingers(doc, on, onlyTwo) {
     let was = null;
     const at = (e) => {
       const [a, b = a] = e.touches, r = this.host.getBoundingClientRect();
@@ -822,14 +842,14 @@ export class Pages {
     on(doc, 'touchstart', (e) => { was = at(e); if (was.n > 1) this.pinched = true; }, { passive: true });
     on(doc, 'touchmove', (e) => {
       const now = at(e), n = this.near;
-      if (!was || was.n !== now.n || (now.n === 1 && n.k === 1)) return;
+      if (!was || was.n !== now.n || (now.n === 1 && (onlyTwo || n.k === 1))) return;
       if (e.cancelable) e.preventDefault();
       if (now.n > 1) this.zoom(Math.max(1, Math.min(6, (n.k * now.wide) / (was.wide || 1))), was.x, was.y);
       this.put(this.near.k, this.near.x + now.x - was.x, this.near.y + now.y - was.y);
       was = now;
     }, { passive: false });
     on(doc, 'touchend', (e) => { was = e.touches.length ? at(e) : null; if (!was) setTimeout(() => { this.pinched = false; }, 0); });
-    swipe(doc, (left) => this.turn(left === this.leftward ? -1 : 1), () => this.near.k > 1 || this.pinched);
+    if (!onlyTwo) swipe(doc, (left) => this.turn(left === this.leftward ? -1 : 1), () => this.near.k > 1 || this.pinched);
   }
 
   destroy() {
@@ -860,7 +880,21 @@ export class Pages {
   async picture(i) {
     const img = el('img', { alt: `Page ${i + 1}`, draggable: false, src: bookUrl(this.book.entry.id, this.book.spine[i].href) });
     try { await (img.decode ? img.decode() : new Promise((done, bad) => { img.onload = done; img.onerror = bad; })); } catch { return { node: el('div', { className: 'broken' }, "This page can't be shown."), w: 700, h: 1000 }; }
-    return { node: img, w: img.naturalWidth || 700, h: img.naturalHeight || 1000 };
+    const boxes = this.book.edits?.boxes[this.book.spine[i].href];
+    return { node: boxes ? await shown(written(img, boxes), img.alt) : img, w: img.naturalWidth || 700, h: img.naturalHeight || 1000 };
+  }
+
+  /** Pages that look different now: one, or all. */
+  redraw(i) {
+    if (i == null) this.cache.clear(); else this.cache.delete(i);
+    return this.draw(true);
+  }
+
+  /** Which page is at a point in the window, and where on it (0 to 1). */
+  spot(x, y) {
+    const pages = [...this.host.querySelectorAll('.page')].map((node, n) => ({ r: node.getBoundingClientRect(), i: (this.leftward ? [...this.shown].reverse() : this.shown)[n] }));
+    const p = pages.find(({ r }) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
+    return p && { ...p, x: (x - p.r.left) / p.r.width, y: (y - p.r.top) / p.r.height };
   }
 
   async webPage(i) {
@@ -946,7 +980,9 @@ export class Pages {
     this.host.replaceChildren(el('div', { className: `spread ${this.settings.light}` }, this.leftward ? nodes.reverse() : nodes));
     host.scrollLeft = quiet ? x * host.scrollWidth - host.clientWidth / 2 : this.leftward ? host.scrollWidth : 0;
     host.scrollTop = quiet && y ? y * host.scrollHeight - host.clientHeight / 2 : 0;
-    this.put(1, 0, 0);
+    // The same page again stays as near as it was.
+    const { k: near, x: nx, y: ny } = this.near;
+    if (quiet) this.put(near, nx, ny); else this.put(1, 0, 0);
     this.hooks.moved(quiet);
     for (const n of droid ? [1, 2] : [1, 2, 3, 4]) this.get(i + (two ? 1 : 0) + n);
     for (const n of droid ? [1] : [1, 2]) this.get(i - n);

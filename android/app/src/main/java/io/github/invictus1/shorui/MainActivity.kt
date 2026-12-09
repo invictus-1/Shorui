@@ -64,6 +64,8 @@ class MainActivity : Activity() {
     private var full = false
     private var volumeTurns = false
     private var notes = ""
+    private var out = ""
+    private var insertAt = 0
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -269,6 +271,18 @@ class MainActivity : Activity() {
                 val name = w.optString("name").replace(Regex("[\\\\/:*?\"<>|\\x00-\\x1f]"), " ").trim().take(80).ifEmpty { "Notes" }
                 ask(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("text/plain").putExtra(Intent.EXTRA_TITLE, "$name.txt"), NOTES, null)
             }
+            "file" -> {
+                out = w.optString("file")
+                val name = w.optString("name").replace(Regex("[\\\\/:*?\"<>|\\x00-\\x1f]"), " ").trim().takeLast(90).ifEmpty { "Copy" }
+                // The only file it may be is the one the engine made for this.
+                if (File(out).parentFile != File(filesDir, "books/out")) return
+                if (w.optBoolean("print")) print(File(out), name)
+                else ask(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(kindOf(name)).putExtra(Intent.EXTRA_TITLE, name), COPY, null)
+            }
+            "insert" -> {
+                insertAt = w.optInt("at")
+                ask(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/pdf"), INSERT, null)
+            }
             "link" -> try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(w.optString("url"))).addCategory(Intent.CATEGORY_BROWSABLE)) } catch (e: Exception) { say("There is no browser for this link.") }
             "licences" -> tooLong(assets.open("licences.txt").use { it.readBytes().decodeToString() })
             "daily" -> updater.daily = w.optBoolean("on")
@@ -276,6 +290,33 @@ class MainActivity : Activity() {
             "install" -> updater.install()
             "leave" -> moveTaskToBack(true)
         }
+    }
+
+    private fun kindOf(name: String) = when (name.substringAfterLast('.').lowercase()) {
+        "pdf" -> "application/pdf"
+        "epub" -> "application/epub+zip"
+        else -> "application/octet-stream"
+    }
+
+    /** Hands a PDF to Android's own print window. */
+    private fun print(file: File, name: String) {
+        val jobs = getSystemService(PRINT_SERVICE) as? android.print.PrintManager ?: return say("This device can't print.")
+        try {
+            jobs.print(name, object : android.print.PrintDocumentAdapter() {
+                override fun onLayout(old: android.print.PrintAttributes?, new: android.print.PrintAttributes?, stop: android.os.CancellationSignal?, to: LayoutResultCallback, b: Bundle?) {
+                    if (stop?.isCanceled == true) return to.onLayoutCancelled()
+                    to.onLayoutFinished(android.print.PrintDocumentInfo.Builder(name).setContentType(android.print.PrintDocumentInfo.CONTENT_TYPE_DOCUMENT).build(), old != new)
+                }
+                override fun onWrite(pages: Array<out android.print.PageRange>?, to: android.os.ParcelFileDescriptor, stop: android.os.CancellationSignal?, done: WriteResultCallback) {
+                    work.execute {
+                        try {
+                            file.inputStream().use { i -> java.io.FileOutputStream(to.fileDescriptor).use { i.copyTo(it) } }
+                            done.onWriteFinished(arrayOf(android.print.PageRange.ALL_PAGES))
+                        } catch (e: Exception) { done.onWriteFailed(null) }
+                    }
+                }
+            }, null)
+        } catch (e: Exception) { say("This device can't print.") }
     }
 
     /** A long text to scroll through. */
@@ -319,6 +360,26 @@ class MainActivity : Activity() {
                     } catch (e: Exception) { say("Android doesn't let Shorui read that folder.") }
                 }
             }
+            COPY -> data.data?.let { to ->
+                val from = File(out)
+                work.execute {
+                    try {
+                        contentResolver.openOutputStream(to, "w")!!.use { o -> from.inputStream().use { it.copyTo(o) } }
+                        say("Saved.")
+                    } catch (e: Exception) { say("The copy couldn't be saved.") }
+                }
+            }
+            INSERT -> data.data?.let { u ->
+                val at = insertAt
+                work.execute {
+                    try {
+                        val f = Files.copy(this, u)
+                        Native.insert(f.path, at)
+                        f.delete()
+                        f.parentFile?.delete()
+                    } catch (e: Exception) { say(e.message ?: "The file can't be read.") }
+                }
+            }
             NOTES -> data.data?.let { to ->
                 val text = notes
                 work.execute {
@@ -341,18 +402,18 @@ class MainActivity : Activity() {
             Intent.ACTION_SEND_MULTIPLE -> i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
             else -> return
         }
-        take(u, u.size == 1)
+        take(u, u.size == 1, i.type.takeIf { u.size == 1 })
     }
 
     /** Copies books to Shorui's own folder and puts them on the shelf. */
-    private fun take(all: List<Uri>, read: Boolean) {
+    private fun take(all: List<Uri>, read: Boolean, said: String? = null) {
         if (all.isEmpty()) return
         work.execute {
             val got = ArrayList<String>()
             var bad: String? = null
             all.forEachIndexed { n, u ->
                 if (all.size > 1) event(JSONObject().put("type", "shelf").put("done", n).put("of", all.size))
-                try { got.add(Files.copy(this, u).path) } catch (e: Exception) {
+                try { got.add(Files.copy(this, u, said).path) } catch (e: Exception) {
                     Log.w("Shorui", "copy", e)
                     bad = e.message ?: "The file can't be read."
                 }
@@ -451,6 +512,8 @@ class MainActivity : Activity() {
         private const val FILES = 1
         private const val FOLDER = 2
         private const val NOTES = 3
+        private const val COPY = 4
+        private const val INSERT = 5
         /** The window there is now: wishes from the engine go to it. */
         @SuppressLint("StaticFieldLeak")
         private var now: MainActivity? = null

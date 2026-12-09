@@ -18,7 +18,7 @@ use crate::books::{
 
 // ---- zip files -----------------------------------------------------------------------------------
 
-pub(super) struct Pack<W: Write> {
+pub struct Pack<W: Write> {
     out: W,
     at: u64,
     list: Vec<u8>,

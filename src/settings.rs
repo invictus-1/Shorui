@@ -55,6 +55,8 @@ pub struct Settings {
     pub update_later: Option<(String, u64)>,
     pub restore_session: bool,
     pub two_page: bool,
+    /// Pages can be rotated, moved, put in and deleted. Off, so nobody does it by accident.
+    pub editing: bool,
     /// Read scanned pages with OCR so their text can be found and selected.
     pub ocr: bool,
     /// Which engine reads them.
@@ -84,6 +86,7 @@ impl Default for Settings {
             update_later: None,
             restore_session: true,
             two_page: false,
+            editing: false,
             ocr: true,
             ocr_engine: Kind::Windows,
             night: false,
@@ -149,6 +152,7 @@ impl Settings {
                 }
                 ("restore_session", v) => s.restore_session = v == "true",
                 ("two_page", v) => s.two_page = v == "true",
+                ("editing", v) => s.editing = v == "true",
                 ("ocr", v) => s.ocr = v == "true",
                 ("ocr_engine", v) => s.ocr_engine = Kind::from_key(v).unwrap_or(Kind::Windows),
                 ("night", v) => s.night = v == "true",
@@ -222,7 +226,7 @@ impl Settings {
             self.sidebar, self.auto_update, self.highlight, self.last_check
         );
         let mut text = text;
-        text += &format!("restore_session={}\ntwo_page={}\nocr={}\n", self.restore_session, self.two_page, self.ocr);
+        text += &format!("restore_session={}\ntwo_page={}\nediting={}\nocr={}\n", self.restore_session, self.two_page, self.editing, self.ocr);
         text += &format!("ocr_engine={}\nnight={}\nbooks={}\n", self.ocr_engine.key(), self.night, self.books);
         if let Some(ver) = &self.update_found {
             text += &format!("update_found={ver}\n");
@@ -378,6 +382,15 @@ mod tests {
         assert_eq!(s.recent.iter().map(|r| r.zoom).collect::<Vec<_>>(), [0.0, 1.5]);
         assert_eq!(s.session[0].2, 0.0);
         assert!(s.update_found.is_none() && s.recent[0].pinned);
+    }
+
+    #[test]
+    fn editing_is_off_until_switched_on() {
+        let mut s = Settings::default();
+        s.read("two_page=true\n");
+        assert!(!s.editing);
+        s.read("editing=true\n");
+        assert!(s.editing);
     }
 
     #[test]

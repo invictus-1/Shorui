@@ -3,7 +3,6 @@
 
 use std::{
     collections::HashMap,
-    fs::File,
     io::{Read, Seek, SeekFrom},
     path::Path,
     sync::Mutex,
@@ -25,8 +24,12 @@ struct Entry {
     locked: bool,
 }
 
+/// A file, or one that was just made and is only in memory.
+pub trait Bytes: Read + Seek + Send {}
+impl<T: Read + Seek + Send> Bytes for T {}
+
 pub struct Zip {
-    file: Mutex<File>,
+    file: Mutex<Box<dyn Bytes>>,
     entries: Vec<Entry>,
     by_name: HashMap<String, usize>,
 }
@@ -41,7 +44,7 @@ fn u64_at(b: &[u8], i: usize) -> Option<u64> {
     Some(u64::from_le_bytes(b.get(i..i + 8)?.try_into().ok()?))
 }
 
-fn read_at(f: &mut File, at: u64, len: usize) -> Option<Vec<u8>> {
+fn read_at(f: &mut dyn Bytes, at: u64, len: usize) -> Option<Vec<u8>> {
     f.seek(SeekFrom::Start(at)).ok()?;
     let mut b = Vec::new();
     f.take(len as u64).read_to_end(&mut b).ok()?;
@@ -50,8 +53,11 @@ fn read_at(f: &mut File, at: u64, len: usize) -> Option<Vec<u8>> {
 
 impl Zip {
     pub fn open(path: &Path) -> Option<Self> {
-        let mut f = super::files::open(path).ok()?;
-        let len = f.metadata().ok()?.len();
+        Self::of(super::files::open(path).ok()?)
+    }
+
+    pub fn of(mut f: impl Bytes + 'static) -> Option<Self> {
+        let len = f.seek(SeekFrom::End(0)).ok()?;
         // The end record sits in the last 64 KB, behind an optional comment.
         let tail_len = len.min(65_557 + 20) as usize;
         let tail = read_at(&mut f, len - tail_len as u64, tail_len)?;
@@ -103,7 +109,7 @@ impl Zip {
             }
             i += 46 + n + extra + comment;
         }
-        Some(Self { file: Mutex::new(f), entries, by_name })
+        Some(Self { file: Mutex::new(Box::new(f)), entries, by_name })
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
@@ -134,12 +140,12 @@ impl Zip {
         }
         let packed = {
             let mut f = self.file.lock().ok()?;
-            let head = read_at(&mut f, e.at, 30)?;
+            let head = read_at(&mut **f, e.at, 30)?;
             if &head[..4] != b"PK\x03\x04" {
                 return None;
             }
             let skip = 30 + u16_at(&head, 26)? as u64 + u16_at(&head, 28)? as u64;
-            read_at(&mut f, e.at.checked_add(skip)?, e.packed as usize)?
+            read_at(&mut **f, e.at.checked_add(skip)?, e.packed as usize)?
         };
         match e.method {
             0 => Some(packed),

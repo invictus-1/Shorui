@@ -14,7 +14,7 @@ use egui::{
 use crate::{
     books::{self, Books, Wish},
     convert::{self, window::Window as Converter},
-    neural,
+    menu, neural,
     ocr::Kind,
     render::{DocId, Edit, Gens, Link, Markup, OutlineItem, PageText, Req, Resp, TILE, line_rects},
     settings::{self, OpenZoom, Settings},
@@ -500,8 +500,11 @@ impl DocView {
         self.clamp_scroll();
     }
 
-    /// Pages an edit applies to: the sidebar selection, or the current page.
-    fn targets(&self) -> Vec<u32> {
+    /// Pages an edit applies to: the one given, or the sidebar selection, or the current page.
+    fn targets(&self, only: Option<u32>) -> Vec<u32> {
+        if let Some(page) = only {
+            return vec![page.min(self.n().saturating_sub(1))];
+        }
         if self.selected.is_empty() { vec![self.current] } else { self.selected.iter().copied().collect() }
     }
 }
@@ -604,6 +607,171 @@ fn elided(ui: &Ui, text: &str, font: egui::FontId, color: Color32, width: f32) -
     ui.painter().layout_job(job)
 }
 
+/// The page's right-click menu.
+fn page_menu(d: &DocView, resp: &egui::Response, settings: &Settings, pen: bool, sidebar: bool, actions: &mut Vec<Action>) {
+    menu::show(resp, 256.0, true, |m| {
+        let at = d.menu_at.filter(|(page, _)| *page < d.n());
+        let text = at.and_then(|(page, _)| d.texts.get(&page));
+        let inside = |r: &[f32; 4]| at.is_some_and(|(_, at)| at.x >= r[0] && at.x <= r[2] && at.y >= r[1] && at.y <= r[3]);
+        let link = text.and_then(|t| t.links.iter().find(|(r, _)| inside(r))).map(|(_, l)| l);
+        let note = text.and_then(|t| t.notes.iter().find(|(r, _)| inside(r))).map(|(_, n)| n);
+        let marked = text.is_some_and(|t| t.marks.iter().any(inside));
+
+        if let Some((from, to)) = d.sel_range() {
+            if m.item("Copy", "Ctrl+C") {
+                actions.push(Action::Copy);
+            }
+            if let Some(i) = m.colours("Highlight", "H", &settings::HIGHLIGHTS, settings.highlight) {
+                actions.push(Action::Highlight(settings::HIGHLIGHTS[i].1));
+            }
+            if m.item("Underline", "U") {
+                actions.push(Action::Markup(Markup::Underline));
+            }
+            if m.item("Strike out", "S") {
+                actions.push(Action::Markup(Markup::Strikeout));
+            }
+            let chosen = d.texts.get(&from.0).filter(|_| from.0 == to.0);
+            let chosen = chosen.and_then(|t| t.chars.get(from.1 as usize..(to.1 as usize).saturating_add(1).min(t.chars.len())));
+            let find = chosen.and_then(menu::wording);
+            if m.item_if(find.is_some(), "Find this text", "") {
+                actions.extend(find.map(Action::FindText));
+            }
+            m.line();
+        }
+        match link {
+            Some(Link::Page(p)) => {
+                if m.item(&format!("Go to page {}", p + 1), "") {
+                    actions.push(Action::GoTo(*p));
+                }
+                m.line();
+            }
+            Some(Link::Uri(u)) => {
+                if m.item_if(menu::opens(u), "Open link", "") {
+                    actions.push(Action::OpenLink(u.clone()));
+                }
+                if m.item("Copy link address", "") {
+                    actions.push(Action::CopyText(menu::address(u).to_string()));
+                }
+                m.line();
+            }
+            None => {}
+        }
+        if let Some(note) = note.filter(|n| !n.trim().is_empty()) {
+            if m.item("Copy note text", "") {
+                actions.push(Action::CopyText(note.clone()));
+            }
+        }
+        if let Some((page, at)) = at.filter(|_| marked) {
+            if m.item("Remove annotation", "") {
+                actions.push(Action::Unhighlight(page, at));
+            }
+            m.line();
+        }
+
+        if m.item_if(at.is_some(), "Add note here", "") {
+            actions.extend(at.map(|(page, at)| Action::NoteAt(page, at)));
+        }
+        if m.tick(pen, "Draw", "P") {
+            actions.push(Action::TogglePen);
+        }
+        if m.item("Find", "Ctrl+F") {
+            actions.push(Action::SearchOpen);
+        }
+        if m.item("Select all text", "Ctrl+A") {
+            actions.push(Action::SelectAll);
+        }
+        if d.can_undo && m.item("Undo", "Ctrl+Z") {
+            actions.push(Action::Undo);
+        }
+        if d.can_redo && m.item("Redo", "Ctrl+Y") {
+            actions.push(Action::Redo);
+        }
+        m.line();
+
+        let page = at.map_or(d.current, |(page, _)| page);
+        if settings.editing {
+            m.sub(&format!("Page {}", page + 1), 220.0, false, |m| {
+                // The keys mean the pages chosen in the sidebar, which may be others.
+                let keys = d.targets(None) == [page];
+                page_items(m, page, Some(page), "page", d.n() > 1, keys, actions);
+            });
+        }
+        if m.item("Extract this page", "") {
+            actions.push(Action::Extract(Some(page)));
+        }
+        if m.tick(settings.editing, "Editing", "Ctrl+Shift+E") {
+            actions.push(Action::ToggleEditing);
+        }
+        m.line();
+
+        m.sub("View", 230.0, true, |m| {
+            let actual = d.fit == Fit::None && (d.zoom - 1.0).abs() < 1e-3;
+            for (on, name, key, act) in [
+                (d.fit == Fit::Width, "Fit width", "Ctrl+1", Action::Fit(Fit::Width)),
+                (d.fit == Fit::Page, "Fit page", "Ctrl+2", Action::Fit(Fit::Page)),
+                (actual, "100%", "Ctrl+0", Action::ZoomTo(1.0)),
+                (d.two_page, "Two pages side by side", "Ctrl+3", Action::TwoPage),
+                (settings.night, "Night reading", "N", Action::ToggleNight),
+                (sidebar, "Sidebar", "Ctrl+B", Action::ToggleSidebar),
+                (false, "Present", "F5", Action::Present(true)),
+            ] {
+                if m.tick(on, name, key) {
+                    actions.push(act);
+                }
+            }
+        });
+        m.sub("File", 210.0, false, |m| {
+            if m.item("Save as", "Ctrl+Shift+S") {
+                actions.push(Action::SaveAs);
+            }
+            if m.item("Convert", "Ctrl+E") {
+                actions.push(Action::Convert(vec![d.path.clone()]));
+            }
+            file_items(m, &d.path, actions);
+            m.line();
+            if m.item("Settings", "Ctrl+,") {
+                actions.push(Action::Settings);
+            }
+        });
+        if m.item_if(d.dirty, "Save", "Ctrl+S") {
+            actions.push(Action::Save);
+        }
+        if m.item("Print", "Ctrl+P") {
+            actions.push(Action::Print);
+        }
+    });
+}
+
+/// What can be done to pages while Editing is on: to page `only`, or the chosen ones.
+fn page_items(m: &mut menu::Menu, at: u32, only: Option<u32>, these: &str, can_delete: bool, keys: bool, actions: &mut Vec<Action>) {
+    let key = |k: &'static str| if keys { k } else { "" };
+    if m.item("Rotate right", key("Ctrl+R")) {
+        actions.push(Action::Rotate(true, only));
+    }
+    if m.item("Rotate left", key("Ctrl+Shift+R")) {
+        actions.push(Action::Rotate(false, only));
+    }
+    if m.item("Insert a PDF before", "") {
+        actions.push(Action::InsertPdf(at));
+    }
+    if m.item("Insert a PDF after", "") {
+        actions.push(Action::InsertPdf(at + 1));
+    }
+    if m.danger_if(can_delete, &format!("Delete {these}"), key("Del")) {
+        actions.push(Action::Delete(only));
+    }
+}
+
+/// The two entries every menu about a file has.
+fn file_items(m: &mut menu::Menu, path: &Path, actions: &mut Vec<Action>) {
+    if m.item("Copy file path", "") {
+        actions.push(Action::CopyText(path.display().to_string()));
+    }
+    if m.item("Show in folder", "") {
+        actions.push(Action::ShowInFolder(path.to_path_buf()));
+    }
+}
+
 /// "3 min ago", "2 h ago", "5 days ago".
 fn ago(when: u64) -> String {
     let secs = settings::now().saturating_sub(when);
@@ -626,12 +794,16 @@ enum Action {
     Save,
     SaveAs,
     Close(usize),
+    /// Close every tab but this one, or only those to its right.
+    CloseOthers(usize, bool),
     Activate(usize),
     ZoomStep(i32),
     ZoomTo(f32),
     Fit(Fit),
-    Rotate(bool),
-    Delete,
+    /// Turns, deletes or takes out one page, or the chosen ones.
+    Rotate(bool, Option<u32>),
+    Delete(Option<u32>),
+    Extract(Option<u32>),
     GoTo(u32),
     ToggleSidebar,
     SearchOpen,
@@ -640,6 +812,11 @@ enum Action {
     Copy,
     SelectAll,
     Markup(Markup),
+    Highlight([u8; 3]),
+    /// Search for this text.
+    FindText(String),
+    CopyText(String),
+    OpenLink(String),
     Unhighlight(u32, Vec2),
     Settings,
     Undo,
@@ -649,7 +826,9 @@ enum Action {
     NoteAt(u32, Vec2),
     MovePages(Vec<u32>, u32),
     InsertPdf(u32),
-    Extract,
+    ToggleEditing,
+    /// Something was tried that Editing has to be on for.
+    NeedsEditing,
     TwoPage,
     ReopenClosed,
     ToggleNight,
@@ -667,6 +846,13 @@ enum Action {
     FullScreen(bool),
     /// In Books, Esc and Ctrl+W without the page having the keyboard.
     BookBack,
+}
+
+impl Action {
+    /// Changes the pages themselves, so Editing has to be on.
+    fn edits_pages(&self) -> bool {
+        matches!(self, Action::Rotate(..) | Action::Delete(_) | Action::MovePages(..) | Action::InsertPdf(_))
+    }
 }
 
 enum Confirm {
@@ -758,6 +944,8 @@ pub struct App {
     toast: Option<Toast>,
     fatal: Option<String>,
     confirm: Option<Confirm>,
+    /// Tabs with changes still to be asked about, after "Close others".
+    to_close: VecDeque<DocId>,
     password_prompt: Option<(DocId, String, bool)>,
     /// Locked files waiting for their turn to ask, and whether a password was tried.
     locked: VecDeque<(DocId, bool)>,
@@ -861,6 +1049,7 @@ impl App {
             toast: None,
             fatal: None,
             confirm: None,
+            to_close: VecDeque::new(),
             password_prompt: None,
             locked: VecDeque::new(),
             quit_confirmed: false,
@@ -1049,7 +1238,7 @@ impl App {
             let books = self.books.as_ref().expect("it just answered");
             match w {
                 Wish::AddFiles => {
-                    if let Some(files) = rfd::FileDialog::new().add_filter("Books", &books::KINDS).pick_files() {
+                    if let Some(files) = rfd::FileDialog::new().add_filter("Books, PDFs and documents", &[&books::KINDS[..], &books::PAPERS].concat()).add_filter("Books", &books::KINDS).pick_files() {
                         let read = files.len() == 1;
                         books.add(files, read);
                     }
@@ -1070,7 +1259,46 @@ impl App {
                     }
                 }
                 Wish::Convert(files) => actions.push(Action::Convert(files)),
-                Wish::Dropped(files) => actions.extend((!files.is_empty()).then_some(Action::OpenFiles(files))),
+                // On the shelf, everything it can show goes on the shelf.
+                Wish::Dropped(files) => {
+                    let (ours, other): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| books::takes(f));
+                    if !ours.is_empty() {
+                        let read = ours.len() == 1;
+                        books.add(ours, read);
+                    }
+                    actions.extend((!other.is_empty()).then_some(Action::OpenFiles(other)));
+                }
+                Wish::Tab(file) => {
+                    self.books_open = false;
+                    actions.push(Action::Open(file));
+                }
+                Wish::SaveFile { file, print: true, .. } => {
+                    // The dialog runs on its own thread so the window stays alive.
+                    let req = self.req.clone();
+                    std::thread::spawn(move || {
+                        let Ok((id, sheets)) = crate::render::pages::open(&file, None) else { return };
+                        if let Some(job) = crate::print::dialog(sheets.sizes.len() as u32) {
+                            let _ = req.send(Req::Print { id, job });
+                        }
+                        crate::render::pages::close(id);
+                    });
+                }
+                Wish::SaveFile { file, name, .. } => {
+                    let name: String = name.chars().map(|c| if c.is_control() || "\\/:*?\"<>|".contains(c) { ' ' } else { c }).collect();
+                    let ending = name.rsplit('.').next().unwrap_or("pdf").to_string();
+                    if let Some(p) = rfd::FileDialog::new().add_filter(ending.to_uppercase(), &[&ending]).set_file_name(name.trim()).save_file() {
+                        let saved = std::fs::read(&file).map_err(|e| e.to_string()).and_then(|b| settings::write_safely(&p, &b, None).map_err(|e| e.to_string()));
+                        books.say(&match saved {
+                            Ok(()) => "Saved.".to_string(),
+                            Err(e) => format!("The copy couldn't be saved: {e}"),
+                        });
+                    }
+                }
+                Wish::Insert(at) => {
+                    if let Some(p) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).pick_file() {
+                        books.insert(p, at);
+                    }
+                }
                 Wish::Title(t) => self.book_title = t,
                 Wish::FullScreen(on) => actions.push(Action::FullScreen(on)),
                 Wish::Key(k) => actions.extend(match k.as_str() {
@@ -1434,6 +1662,13 @@ impl App {
             actions.push(Action::Books(!self.books_open));
             return;
         }
+        // Before Ctrl+E, which would take it too.
+        if self.present.is_none() && ctx.input_mut(|i| i.consume_key(ctrl_shift, Key::E)) {
+            if !self.books_open && !self.docs.is_empty() {
+                actions.push(Action::ToggleEditing);
+            }
+            return;
+        }
         if self.present.is_none() && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::E)) {
             actions.push(Action::Convert(self.docs.get(self.active).filter(|_| !self.books_open).map(|d| d.path.clone()).into_iter().collect()));
             return;
@@ -1522,10 +1757,10 @@ impl App {
                 actions.push(Action::ToggleSidebar);
             }
             if i.consume_key(ctrl_shift, Key::R) {
-                actions.push(Action::Rotate(false));
+                actions.push(Action::Rotate(false, None));
             }
             if i.consume_key(Modifiers::COMMAND, Key::R) {
-                actions.push(Action::Rotate(true));
+                actions.push(Action::Rotate(true, None));
             }
             if i.consume_key(Modifiers::COMMAND, Key::Plus) || i.consume_key(Modifiers::COMMAND, Key::Equals) {
                 actions.push(Action::ZoomStep(1));
@@ -1619,7 +1854,7 @@ impl App {
                 d.sel = None;
             }
             if i.consume_key(Modifiers::NONE, Key::Delete) && !d.selected.is_empty() {
-                actions.push(Action::Delete);
+                actions.push(Action::Delete(None));
             }
         });
         d.clamp_scroll();
@@ -1628,7 +1863,21 @@ impl App {
     fn apply(&mut self, ctx: &egui::Context, actions: Vec<Action>) {
         let now = ctx.input(|i| i.time);
         for a in actions {
+            // The one place every way of changing pages comes through.
+            let a = if a.edits_pages() && !self.settings.editing { Action::NeedsEditing } else { a };
             match a {
+                Action::NeedsEditing => {
+                    if !self.docs.is_empty() {
+                        self.say("Editing is off. Ctrl+Shift+E turns it on.", false, now);
+                    }
+                }
+                Action::ToggleEditing => {
+                    self.settings.editing = !self.settings.editing;
+                    if self.selftest.is_none() {
+                        self.settings.save();
+                    }
+                    self.say(if self.settings.editing { "Editing is on. Pages can be changed." } else { "Editing is off." }, false, now);
+                }
                 Action::OpenDialog => {
                     let mut kinds = vec!["pdf"];
                     kinds.extend(books::KINDS);
@@ -1692,6 +1941,20 @@ impl App {
                         }
                     }
                 }
+                Action::CloseOthers(keep, right) => {
+                    let list: Vec<DocId> = menu::others(self.docs.len(), keep, right).into_iter().map(|i| self.docs[i].id).collect();
+                    if self.docs.get(self.active).is_some_and(|d| list.contains(&d.id)) {
+                        self.activate(keep);
+                    }
+                    self.to_close.clear();
+                    for id in list {
+                        match self.docs.iter().position(|d| d.id == id) {
+                            Some(i) if self.docs[i].dirty => self.to_close.push_back(id),
+                            Some(i) => self.close(i),
+                            None => {}
+                        }
+                    }
+                }
                 Action::Activate(i) => self.activate(i),
                 Action::ToggleSidebar => {
                     self.sidebar = !self.sidebar;
@@ -1703,6 +1966,25 @@ impl App {
                     if let Some(d) = self.doc() {
                         d.search_open = true;
                         d.focus_search = true;
+                    }
+                }
+                Action::FindText(text) => {
+                    self.side_tab = SideTab::Results;
+                    if let Some(d) = self.docs.get_mut(self.active) {
+                        d.search_open = true;
+                        d.query = text;
+                        // It may begin or end inside a word.
+                        d.whole = false;
+                        start_search(d, &self.req, &self.gens);
+                    }
+                }
+                Action::CopyText(text) => {
+                    ctx.copy_text(text);
+                    self.say("Copied.", false, now);
+                }
+                Action::OpenLink(link) => {
+                    if menu::opens(&link) {
+                        settings::open_url(&link);
                     }
                 }
                 Action::SearchStep(dir) => {
@@ -1736,14 +2018,15 @@ impl App {
                         }
                     }
                 }
-                Action::Markup(kind) => {
+                Action::Markup(_) | Action::Highlight(_) => {
+                    let (kind, color) = match a {
+                        Action::Highlight(color) => (Markup::Highlight, color),
+                        Action::Markup(Markup::Underline) => (Markup::Underline, [124, 58, 237]),
+                        Action::Markup(Markup::Strikeout) => (Markup::Strikeout, [229, 72, 77]),
+                        _ => (Markup::Highlight, self.settings.highlight_rgb()),
+                    };
                     if let Some(d) = self.docs.get(self.active) {
                         if let Some((from, to)) = d.sel_range() {
-                            let color = match kind {
-                                Markup::Highlight => self.settings.highlight_rgb(),
-                                Markup::Underline => [124, 58, 237],
-                                Markup::Strikeout => [229, 72, 77],
-                            };
                             let _ = self.req.send(Req::Edit { id: d.id, edit: Edit::Markup { kind, from, to, color } });
                         }
                     }
@@ -1797,9 +2080,9 @@ impl App {
                         let _ = self.req.send(Req::Edit { id, edit: Edit::Insert { path, at } });
                     }
                 }
-                Action::Extract => {
+                Action::Extract(only) => {
                     let Some(d) = self.docs.get(self.active) else { continue };
-                    let pages = d.targets();
+                    let pages = d.targets(only);
                     let stem = d.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                     let mut dialog =
                         rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(format!("{stem} pages.pdf"));
@@ -1908,19 +2191,19 @@ impl App {
                         d.go_to(p);
                     }
                 }
-                Action::Rotate(clockwise) => {
+                Action::Rotate(clockwise, only) => {
                     if let Some(d) = self.docs.get(self.active) {
                         if !d.loading && d.n() > 0 {
-                            let _ = self.req.send(Req::Edit { id: d.id, edit: Edit::Rotate { pages: d.targets(), clockwise } });
+                            let _ = self.req.send(Req::Edit { id: d.id, edit: Edit::Rotate { pages: d.targets(only), clockwise } });
                         }
                     }
                 }
-                Action::Delete => {
+                Action::Delete(only) => {
                     let Some(d) = self.docs.get_mut(self.active) else { continue };
                     if d.loading || d.n() == 0 {
                         continue;
                     }
-                    let pages = d.targets();
+                    let pages = d.targets(only);
                     if pages.len() as u32 >= d.n() {
                         self.say("Can't delete every page.", true, now);
                         continue;
@@ -1983,6 +2266,25 @@ impl App {
                 } else if resp.clicked() {
                     actions.push(Action::Activate(i));
                 }
+                // It would open behind the Books page.
+                if !self.books_open {
+                    menu::show(&resp, 230.0, false, |m| {
+                        if m.item("Close", if active { "Ctrl+W" } else { "" }) {
+                            actions.push(Action::Close(i));
+                        }
+                        if m.item_if(self.docs.len() > 1, "Close others", "") {
+                            actions.push(Action::CloseOthers(i, false));
+                        }
+                        if m.item_if(i + 1 < self.docs.len(), "Close to the right", "") {
+                            actions.push(Action::CloseOthers(i, true));
+                        }
+                        if m.item_if(!self.closed.is_empty(), "Reopen closed tab", "Ctrl+Shift+T") {
+                            actions.push(Action::ReopenClosed);
+                        }
+                        m.line();
+                        file_items(m, &d.path, actions);
+                    });
+                }
                 resp.on_hover_text(d.path.display().to_string());
             }
             if theme::icon_button(ui, Icon::Plus, "Open  Ctrl+O", true, false).clicked() {
@@ -2031,7 +2333,7 @@ impl App {
 
     fn toolbar(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let Self { docs, active, req, gens, pen, settings, .. } = self;
-        let night = settings.night;
+        let (night, editing) = (settings.night, settings.editing);
         let doc = docs.get_mut(*active).filter(|d| !d.loading && d.error.is_none() && d.n() > 0);
         let has = doc.is_some();
         let wide = ui.available_width();
@@ -2050,7 +2352,7 @@ impl App {
             }
             let Some(d) = doc else { return };
             // In a narrow window the Find bar takes the place of what has keys or menus too.
-            let (view, tools) = (!d.search_open || wide >= 1050.0, !d.search_open || wide >= 1340.0);
+            let (view, tools) = (!d.search_open || wide >= 1050.0, !d.search_open || wide >= if editing { 1380.0 } else { 1260.0 });
             if !d.search_open || wide >= 680.0 {
                 if theme::icon_button(ui, Icon::Undo, "Undo  Ctrl+Z", d.can_undo, false).clicked() && d.can_undo {
                     actions.push(Action::Undo);
@@ -2135,14 +2437,20 @@ impl App {
                     1 => "1 selected page".to_string(),
                     k => format!("{k} selected pages"),
                 };
-                if theme::icon_button(ui, Icon::RotateCcw, &format!("Rotate {what} left  Ctrl+Shift+R"), true, false).clicked() {
-                    actions.push(Action::Rotate(false));
+                if theme::icon_button(ui, Icon::Editing, "Editing: rotate, move, insert and delete pages  Ctrl+Shift+E", true, editing).clicked() {
+                    actions.push(Action::ToggleEditing);
                 }
-                if theme::icon_button(ui, Icon::RotateCw, &format!("Rotate {what} right  Ctrl+R"), true, false).clicked() {
-                    actions.push(Action::Rotate(true));
-                }
-                if theme::icon_button(ui, Icon::Trash, &format!("Delete {what}"), d.n() > 1, false).clicked() && d.n() > 1 {
-                    actions.push(Action::Delete);
+                if editing {
+                    if theme::icon_button(ui, Icon::RotateCcw, &format!("Rotate {what} left  Ctrl+Shift+R"), true, false).clicked() {
+                        actions.push(Action::Rotate(false, None));
+                    }
+                    if theme::icon_button(ui, Icon::RotateCw, &format!("Rotate {what} right  Ctrl+R"), true, false).clicked() {
+                        actions.push(Action::Rotate(true, None));
+                    }
+                    if theme::icon_button(ui, Icon::Trash, &format!("Delete {what}"), d.n() > 1, false).clicked() && d.n() > 1 {
+                        actions.push(Action::Delete(None));
+                    }
+                    sep(ui);
                 }
                 let has_sel = d.sel.is_some();
                 if theme::icon_button(ui, Icon::Highlighter, "Highlight selected text  H", has_sel, false).clicked() && has_sel {
@@ -2169,6 +2477,7 @@ impl App {
                 d.focus_search = false;
                 field.request_focus();
             }
+            menu::edit(&field, &d.query, false);
             if field.changed() {
                 start_search(d, req, gens);
                 if !d.query.trim().is_empty() {
@@ -2223,7 +2532,8 @@ impl App {
     }
 
     fn sidebar(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        let Self { docs, active, side_tab, .. } = self;
+        let Self { docs, active, side_tab, settings, .. } = self;
+        let editing = settings.editing;
         let Some(d) = docs.get_mut(*active) else { return };
         if d.loading || d.n() == 0 {
             return;
@@ -2430,7 +2740,9 @@ impl App {
                     }
                 }
                 // Drag a thumbnail (or the whole selection) to move pages.
-                if resp.drag_started_by(egui::PointerButton::Primary) {
+                if resp.drag_started_by(egui::PointerButton::Primary) && !editing {
+                    actions.push(Action::NeedsEditing);
+                } else if resp.drag_started_by(egui::PointerButton::Primary) {
                     d.drag_pages =
                         Some(if selected { d.selected.iter().copied().collect() } else { vec![i] });
                 }
@@ -2444,28 +2756,17 @@ impl App {
                     d.select_anchor = i;
                 }
                 let count = d.selected.len().max(1);
-                egui::Popup::context_menu(&resp).show(|ui| {
-                    ui.set_min_width(200.0);
-                    let item = |text: &str| egui::Button::new(RichText::new(text).font(theme::body()));
-                    if ui.add(item("Rotate left")).clicked() {
-                        actions.push(Action::Rotate(false));
+                let these = if count == 1 { "page".to_string() } else { format!("{count} pages") };
+                menu::show(&resp, 240.0, true, |m| {
+                    if editing {
+                        page_items(m, i, None, &these, count < n as usize, true, actions);
+                        m.line();
                     }
-                    if ui.add(item("Rotate right")).clicked() {
-                        actions.push(Action::Rotate(true));
+                    if m.item(&format!("Extract {these}"), "") {
+                        actions.push(Action::Extract(None));
                     }
-                    if ui.add_enabled(n > 1, item(if count == 1 { "Delete page" } else { "Delete pages" })).clicked() {
-                        actions.push(Action::Delete);
-                    }
-                    ui.separator();
-                    let extract = if count == 1 { "Extract page".to_string() } else { format!("Extract {count} pages") };
-                    if ui.add(item(&extract)).clicked() {
-                        actions.push(Action::Extract);
-                    }
-                    if ui.add(item("Insert PDF before")).clicked() {
-                        actions.push(Action::InsertPdf(i));
-                    }
-                    if ui.add(item("Insert PDF after")).clicked() {
-                        actions.push(Action::InsertPdf(i + 1));
+                    if m.tick(editing, "Editing", "Ctrl+Shift+E") {
+                        actions.push(Action::ToggleEditing);
                     }
                 });
                 d.thumb_wanted.push(i);
@@ -2636,23 +2937,20 @@ impl App {
             }
             let path = r.path.clone();
             let pinned = r.pinned;
-            egui::Popup::context_menu(&resp).show(|ui| {
-                ui.set_min_width(200.0);
-                let item = |text: &str| egui::Button::new(RichText::new(text).font(theme::body()));
-                if ui.add(item("Open")).clicked() {
+            menu::show(&resp, 210.0, false, |m| {
+                if m.item("Open", "") {
                     actions.push(Action::Open(path.clone()));
                 }
-                if ui.add(item(if pinned { "Unpin" } else { "Pin to the start screen" })).clicked() {
+                if m.item(if pinned { "Unpin" } else { "Pin to the start screen" }, "") {
                     actions.push(Action::PinRecent(path.clone()));
                 }
-                if ui.add(item("Convert")).clicked() {
+                if m.item("Convert", "") {
                     actions.push(Action::Convert(vec![path.clone()]));
                 }
-                if ui.add(item("Show in folder")).clicked() {
-                    actions.push(Action::ShowInFolder(path.clone()));
-                }
-                ui.separator();
-                if ui.add(item("Remove from this list")).clicked() {
+                m.line();
+                file_items(m, &path, actions);
+                m.line();
+                if m.item("Remove from this list", "") {
                     actions.push(Action::ForgetRecent(path.clone()));
                 }
             });
@@ -2666,13 +2964,34 @@ impl App {
         ui.painter_at(rect).rect_filled(rect, 0, BG_000);
         if self.docs.is_empty() {
             self.empty_state(ui, rect, actions);
+            menu::show(&resp, 240.0, false, |m| {
+                if m.item("Open", "Ctrl+O") {
+                    actions.push(Action::OpenDialog);
+                }
+                if m.item_if(!self.closed.is_empty(), "Reopen closed tab", "Ctrl+Shift+T") {
+                    actions.push(Action::ReopenClosed);
+                }
+                if m.item("Books", "Ctrl+Shift+B") {
+                    actions.push(Action::Books(true));
+                }
+                if m.item("Convert files", "Ctrl+E") {
+                    actions.push(Action::Convert(Vec::new()));
+                }
+                m.line();
+                if m.item_if(self.settings.recent.iter().any(|r| !r.pinned), "Clear recent files", "") {
+                    actions.push(Action::ClearRecent);
+                }
+                if m.item("Settings", "Ctrl+,") {
+                    actions.push(Action::Settings);
+                }
+            });
             return;
         }
         let ppp = ui.ctx().pixels_per_point();
         let now = ui.input(|i| i.time);
         let frame = self.frame;
         let Self { docs, req, gens, active, settings, pen, present, wheel, sidebar, .. } = self;
-        let (night, sidebar) = (settings.night, *sidebar);
+        let sidebar = *sidebar;
         let pen = *pen;
         let present = present.is_some();
         let paper = if settings.night { Color32::from_rgb(22, 22, 22) } else { PAGE };
@@ -2942,90 +3261,18 @@ impl App {
             match &link {
                 Some(Link::Page(p)) if !pen => d.go_to(*p),
                 // Only ordinary web and mail links are opened; anything else is ignored.
-                Some(Link::Uri(u)) if !pen => {
-                    let lower = u.to_lowercase();
-                    if lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:") {
-                        crate::settings::open_url(u);
-                    }
-                }
+                Some(Link::Uri(u)) if !pen => actions.push(Action::OpenLink(u.clone())),
                 _ => {}
             }
         }
 
-        // Right-click menu. The click position is kept so "Remove highlight" knows its target.
+        // Right-click menu, for what was under the pointer then. Presentation mode has none.
         if resp.secondary_clicked() {
-            d.menu_at = pointer.and_then(|pos| {
-                let (page, prect) = vis.iter().copied().find(|(_, r)| r.contains(pos))?;
-                Some((page, (pos - prect.min) / k_cur))
-            });
+            d.menu_at = here;
         }
-        let over_highlight = d.menu_at.filter(|(page, at)| {
-            d.texts.get(page).is_some_and(|t| {
-                t.marks.iter().any(|h| at.x >= h[0] && at.x <= h[2] && at.y >= h[1] && at.y <= h[3])
-            })
-        });
-        let has_sel = d.sel.is_some();
-        let menu_at = d.menu_at;
-        let (fit, two_page, path) = (d.fit, d.two_page, d.path.clone());
-        let menu = if present { None } else { Some(&resp) };
-        menu.map(|resp| egui::Popup::context_menu(resp).show(|ui| {
-            ui.set_min_width(240.0);
-            ui.spacing_mut().button_padding.x = 10.0;
-            ui.spacing_mut().interact_size.y = 28.0;
-            ui.spacing_mut().item_spacing.y = 2.0;
-            let item = |text: &str, key: &str| {
-                egui::Button::new(RichText::new(text).font(theme::body())).shortcut_text(RichText::new(key).font(theme::caption()).color(INK_MUTED))
-            };
-            if has_sel {
-                for (name, key, act) in [
-                    ("Copy", "Ctrl+C", Action::Copy),
-                    ("Highlight", "H", Action::Markup(Markup::Highlight)),
-                    ("Underline", "U", Action::Markup(Markup::Underline)),
-                    ("Strike out", "S", Action::Markup(Markup::Strikeout)),
-                ] {
-                    if ui.add(item(name, key)).clicked() {
-                        actions.push(act);
-                    }
-                }
-            }
-            if let Some((page, at)) = menu_at {
-                if ui.add(item("Add note here", "")).clicked() {
-                    actions.push(Action::NoteAt(page, at));
-                }
-            }
-            if let Some((page, at)) = over_highlight {
-                if ui.add(item("Remove annotation", "")).clicked() {
-                    actions.push(Action::Unhighlight(page, at));
-                }
-            }
-            if ui.add(item("Find", "Ctrl+F")).clicked() {
-                actions.push(Action::SearchOpen);
-            }
-            ui.separator();
-            for (name, key, on, act) in [
-                ("Fit width", "Ctrl+1", fit == Fit::Width, Action::Fit(Fit::Width)),
-                ("Fit page", "Ctrl+2", fit == Fit::Page, Action::Fit(Fit::Page)),
-                ("Two pages side by side", "Ctrl+3", two_page, Action::TwoPage),
-                ("Night reading", "N", night, Action::ToggleNight),
-                ("Page thumbnails", "", sidebar, Action::ToggleSidebar),
-            ] {
-                if ui.add(item(name, key).selected(on)).clicked() {
-                    actions.push(act);
-                }
-            }
-            ui.separator();
-            for (name, key, act) in [
-                ("Rotate left", "Ctrl+Shift+R", Action::Rotate(false)),
-                ("Rotate right", "Ctrl+R", Action::Rotate(true)),
-                ("Present", "F5", Action::Present(true)),
-                ("Print", "Ctrl+P", Action::Print),
-                ("Convert", "Ctrl+E", Action::Convert(vec![path.clone()])),
-            ] {
-                if ui.add(item(name, key)).clicked() {
-                    actions.push(act);
-                }
-            }
-        }));
+        if !present {
+            page_menu(d, &resp, settings, pen, sidebar, actions);
+        }
         if resp.double_clicked() {
             if let Some((page, c)) = pointer.and_then(|p| locate(d, p, false)) {
                 let (a, b) = word_at(&d.texts[&page], c);
@@ -3135,7 +3382,7 @@ impl App {
             Some(Link::Page(p)) => Some(format!("Go to page {}", p + 1)),
             None => None,
         });
-        if let (Some(text), Some(pos), true) = (tip, pointer, resp.hovered() && !resp.dragged() && !pen) {
+        if let (Some(text), Some(pos), true) = (tip, pointer, resp.hovered() && !resp.dragged() && !pen && !menu::open(ui)) {
             let tip_painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("page-tip")));
             let galley = tip_painter.layout(text, theme::body(), INK, 320.0);
             let size = galley.size() + vec2(SPACE_3 * 2.0, SPACE_2 * 2.0);
@@ -3290,6 +3537,18 @@ impl App {
             if ui.checkbox(&mut self.settings.sidebar, RichText::new("Show page thumbnails").font(theme::body())).changed() {
                 self.sidebar = self.settings.sidebar;
             }
+
+            section(ui, "Editing");
+            ui.checkbox(
+                &mut self.settings.editing,
+                RichText::new("Let pages be rotated, moved, inserted and deleted").font(theme::body()),
+            )
+            .on_hover_text("Ctrl+Shift+E");
+            ui.label(
+                RichText::new("While this is off, no page is changed by accident. Highlights, notes and drawing always work.")
+                    .font(theme::caption())
+                    .color(INK_MUTED),
+            );
 
             section(ui, "Scanned pages");
             if ui
@@ -3558,7 +3817,11 @@ impl App {
                 let field = ui.add(
                     egui::TextEdit::multiline(text).desired_rows(4).desired_width(f32::INFINITY).font(theme::body()),
                 );
-                field.request_focus();
+                menu::edit(&field, text, false);
+                // An open menu has the keyboard.
+                if !menu::open(ui) {
+                    field.request_focus();
+                }
                 ui.add_space(SPACE_3);
                 ui.horizontal(|ui| {
                     let add = egui::Button::new(RichText::new("Add").font(theme::label()).color(ON_ACCENT)).fill(ACCENT);
@@ -3587,6 +3850,13 @@ impl App {
         };
         let plain = |text: &str| egui::Button::new(RichText::new(text).font(theme::label()));
 
+        // "Close others" asks about one changed tab after the other.
+        while self.confirm.is_none() {
+            let Some(id) = self.to_close.pop_front() else { break };
+            if self.docs.iter().any(|d| d.id == id && d.dirty) {
+                self.confirm = Some(Confirm::CloseTab(id));
+            }
+        }
         if let Some(confirm) = &self.confirm {
             let (title, body, one) = match confirm {
                 Confirm::CloseTab(id) => {
@@ -3623,6 +3893,9 @@ impl App {
             });
             if modal.should_close() {
                 choice = 3;
+            }
+            if choice == 3 {
+                self.to_close.clear();
             }
             if choice != 0 {
                 match (self.confirm.take().unwrap(), choice) {
@@ -3671,7 +3944,10 @@ impl App {
                 let note = if *wrong { format!("That password didn't open {name}.") } else { format!("{name} is locked.") };
                 ui.label(RichText::new(note).font(theme::body()).color(if *wrong { DANGER } else { INK_MUTED }));
                 let field = ui.add(egui::TextEdit::singleline(text).password(true).desired_width(f32::INFINITY));
-                field.request_focus();
+                menu::edit(&field, text, true);
+                if !menu::open(ui) {
+                    field.request_focus();
+                }
                 if ui.input(|i| i.key_pressed(Key::Enter)) {
                     choice = 1;
                 }
@@ -4274,5 +4550,21 @@ impl eframe::App for App {
             self.shown_title = title;
         }
         self.run_selftest(&ctx, started.elapsed());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_page_changes_need_editing() {
+        let pages = [Action::Rotate(true, None), Action::Rotate(false, Some(1)), Action::Delete(None), Action::Delete(Some(0)), Action::MovePages(vec![1], 0), Action::InsertPdf(0)];
+        assert!(pages.iter().all(Action::edits_pages));
+        let free = [
+            Action::Highlight([0; 3]), Action::Markup(Markup::Underline), Action::NoteAt(0, Vec2::ZERO), Action::Unhighlight(0, Vec2::ZERO), Action::TogglePen,
+            Action::Undo, Action::Redo, Action::Extract(None), Action::Save, Action::SaveAs, Action::Print, Action::Convert(Vec::new()), Action::ToggleEditing,
+        ];
+        assert!(!free.iter().any(Action::edits_pages));
     }
 }

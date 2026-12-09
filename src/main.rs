@@ -3,6 +3,7 @@
 mod app;
 mod books;
 mod convert;
+mod menu;
 mod neural;
 mod ocr;
 mod print;

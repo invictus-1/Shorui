@@ -1,5 +1,6 @@
 //! The PDFium worker. PDFium is single-threaded, so one thread owns the library and every open
 //! document. The UI sends requests and gets back ready-to-draw textures; it never waits.
+//! On Android the same worker runs behind android/core/src/pdf.rs, with a stand-in for egui.
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -8,7 +9,7 @@ use std::{
     os::raw::c_int,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::SystemTime,
@@ -29,7 +30,7 @@ pub const TILE: u32 = 1024;
 const PAGE_CACHE: usize = 24;
 /// Undo history: how many steps, and how much memory whole-document snapshots may hold.
 const UNDO_STEPS: usize = 40;
-const UNDO_BYTES: usize = 512 << 20;
+const UNDO_BYTES: usize = if cfg!(windows) { 512 << 20 } else { 96 << 20 };
 /// Files up to this size are read into memory, so nothing stays locked and a file that changes or
 /// goes away (a USB stick, a program saving over it) can't garble the open document.
 const IN_MEMORY: u64 = 64 << 20;
@@ -103,9 +104,12 @@ pub enum Req {
     Redo { id: DocId },
     /// Writes the given pages to a new PDF.
     Extract { id: DocId, pages: Vec<u32>, path: PathBuf },
+    #[cfg(windows)]
     Print { id: DocId, job: crate::print::Job },
     /// The first page of a file that isn't open, small, for the start screen.
     Cover { path: PathBuf, width: u32 },
+    /// From the bookshelf (render_pages.rs), which waits for the answer.
+    Call(pages::Call),
     /// From a helper thread: a file to open has been read, or can't be.
     Loaded { id: DocId, path: PathBuf, password: Option<String>, source: std::io::Result<Source> },
     /// From a helper thread: the file a cover was asked for.
@@ -115,6 +119,11 @@ pub enum Req {
     /// From the OCR thread: a page has been read. `result` is None when no engine could run.
     Ocr { id: DocId, page: u32, epoch: u64, kind: Kind, result: Option<Recognised> },
 }
+
+#[path = "render_pages.rs"]
+pub mod pages;
+
+static WORKER: OnceLock<Sender<Req>> = OnceLock::new();
 
 #[derive(Clone, PartialEq)]
 pub enum Link {
@@ -253,6 +262,7 @@ pub enum Resp {
 pub fn spawn(ctx: egui::Context, gens: Arc<Gens>, kind: Kind) -> (Sender<Req>, Receiver<Resp>) {
     let (req_tx, req_rx) = unbounded();
     let (resp_tx, resp_rx) = unbounded();
+    let _ = WORKER.set(req_tx.clone());
     let ocr_tx = ocr::spawn(req_tx.clone(), gens.ocr_status.clone(), ctx.clone());
     let _ = ocr_tx.send(ocr::Msg::Use(kind));
     std::thread::Builder::new()
@@ -334,7 +344,7 @@ fn stamp_of(m: &std::fs::Metadata) -> Stamp {
 }
 
 fn read_source(path: &Path) -> std::io::Result<Source> {
-    let mut f = File::open(path)?;
+    let mut f = crate::books::files::open(path)?;
     let stamp = stamp_of(&f.metadata()?);
     if stamp.1 <= IN_MEMORY {
         if let Some(held) = Held::take(stamp.1 as usize) {
@@ -349,7 +359,7 @@ fn read_source(path: &Path) -> std::io::Result<Source> {
 fn explain_io(e: &std::io::Error) -> String {
     match e.kind() {
         std::io::ErrorKind::NotFound => "The file isn't there any more.".into(),
-        std::io::ErrorKind::PermissionDenied => "Windows doesn't let Shorui use it.".into(),
+        std::io::ErrorKind::PermissionDenied => if cfg!(windows) { "Windows doesn't let Shorui use it." } else { "Android doesn't let Shorui use it." }.into(),
         _ => e.to_string(),
     }
 }
@@ -784,14 +794,18 @@ fn run(
     self_tx: Sender<Req>,
     kind: Kind,
 ) {
-    let lib = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("pdfium.dll")))
-        .unwrap_or_else(|| PathBuf::from("pdfium.dll"));
+    let lib = if cfg!(windows) {
+        std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("pdfium.dll"))).unwrap_or_else(|| PathBuf::from("pdfium.dll"))
+    } else {
+        // Beside our own library. By its name alone, Android up to 7 gives out a PDFium of its own.
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
+        let ours = maps.lines().find_map(|l| l.get(l.find('/')?..)?.strip_suffix("/libshorui.so"));
+        Path::new(ours.unwrap_or_default()).join("libpdfium.so")
+    };
     let bindings = match Pdfium::bind_to_library(&lib) {
         Ok(b) => b,
         Err(e) => {
-            let _ = out.send(Resp::Fatal(format!("Can't load pdfium.dll. {e}")));
+            let _ = out.send(Resp::Fatal(format!("Can't load {}. {e}", lib.file_name().unwrap_or_default().to_string_lossy())));
             ctx.request_repaint();
             return;
         }
@@ -1216,6 +1230,7 @@ impl Worker {
                     Err(e) => Resp::Notice { text: format!("Can't extract. {}", explain(&e)), error: true },
                 });
             }
+            #[cfg(windows)]
             Req::Print { id, job } => {
                 let pages = self.docs.get(&id).map(|d| d.doc.pages().len() as u32).unwrap_or(0);
                 let result = crate::print::run(job, pages, |index, dc, w, h| {
@@ -1241,6 +1256,7 @@ impl Worker {
                     Err(e) => Resp::Notice { text: format!("Can't print. {e}"), error: true },
                 });
             }
+            Req::Call(f) => f.run(self),
             Req::Cover { path, width } => {
                 let tx = self.self_tx.clone();
                 std::thread::spawn(move || {
@@ -1426,7 +1442,8 @@ impl Worker {
                 ("", result)
             }
             Edit::Insert { path, at } => {
-                let src = match self.pdfium.load_pdf_from_file(&path, None) {
+                let file = crate::books::files::open(&path).map_err(PdfiumError::IoError);
+                let src = match file.and_then(|f| self.pdfium.load_pdf_from_reader(f, None)) {
                     Ok(src) => src,
                     Err(e) => {
                         // Nothing has changed yet.

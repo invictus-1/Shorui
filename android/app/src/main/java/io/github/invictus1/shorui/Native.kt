@@ -25,6 +25,7 @@ object Native {
     @JvmStatic external fun next(): String?
     @JvmStatic external fun add(files: String, read: Boolean)
     @JvmStatic external fun addFolder(folder: String)
+    @JvmStatic external fun insert(file: String, at: Int)
 
     /** Passes on what the page and the engine want, for as long as the app lives. */
     fun listen(tell: (JSONObject) -> Unit) {
@@ -94,18 +95,24 @@ object Files {
     }
 
     private val kinds = mapOf("application/epub+zip" to "epub", "application/x-mobipocket-ebook" to "mobi", "application/vnd.amazon.ebook" to "azw3", "application/vnd.amazon.mobi8-ebook" to "azw3",
-        "application/vnd.comicbook+zip" to "cbz", "application/x-cbz" to "cbz", "application/x-fictionbook+xml" to "fb2", "text/plain" to "txt")
-    private val known = Regex("\\.(epub|azw3?|mobi|prc|cbz|fb2(\\.zip)?|fbz|txt)$", RegexOption.IGNORE_CASE)
+        "application/vnd.comicbook+zip" to "cbz", "application/x-cbz" to "cbz", "application/x-fictionbook+xml" to "fb2", "text/plain" to "txt",
+        "application/pdf" to "pdf", "application/msword" to "doc", "application/rtf" to "rtf", "text/rtf" to "rtf", "text/html" to "html", "text/markdown" to "md", "text/csv" to "csv",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" to "docx", "application/vnd.oasis.opendocument.text" to "odt",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" to "pptx", "application/vnd.oasis.opendocument.presentation" to "odp",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" to "xlsx", "application/vnd.ms-excel" to "xls", "application/vnd.oasis.opendocument.spreadsheet" to "ods")
+    private val known = Regex("\\.(epub|azw3?|mobi|prc|cbz|fb2(\\.zip)?|fbz|txt|log|pdf|doc[xm]?|odt|rtf|ppt[xm]|odp|xls[xm]?|ods|csv|tsv|x?html?|md|markdown)$", RegexOption.IGNORE_CASE)
     private const val MOST = 2L shl 30
 
-    fun copy(c: Context, u: Uri): File {
+    private fun ending(type: String?): String? =
+        type?.let { kinds[it.lowercase()] ?: MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }?.takeIf { known.containsMatchIn(".$it") }
+
+    /** `said` is the kind the other app gave, for files Android itself knows nothing about. */
+    fun copy(c: Context, u: Uri, said: String? = null): File {
         // Never one of our own files, which another app could name to have a look at it.
         if (u.scheme != "content" || u.authority?.startsWith(c.packageName) == true) throw Exception("Open this book from a file manager, or with \"Add books\".")
         var name = clean(name(u) ?: u.lastPathSegment?.substringAfterLast('/') ?: "Book").takeLast(120)
         if (!known.containsMatchIn(name)) {
-            val type = c.contentResolver.getType(u)
-            val end = kinds[type] ?: MimeTypeMap.getSingleton().getExtensionFromMimeType(type)
-            if (end == null || !known.containsMatchIn(".$end")) throw Exception("$name: Shorui doesn't know this kind of book.")
+            val end = ending(c.contentResolver.getType(u)) ?: ending(said) ?: throw Exception("$name: Shorui doesn't know this kind of file.")
             name += ".$end"
         }
         name = name.trimStart('.').ifEmpty { "Book" }

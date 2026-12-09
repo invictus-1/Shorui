@@ -34,7 +34,10 @@ impl Source for Epub {
 }
 
 pub fn open(path: &Path) -> Result<Book, String> {
-    let zip = Zip::open(path).ok_or(DAMAGED)?;
+    read_zip(Zip::open(path).ok_or(DAMAGED)?)
+}
+
+pub fn read_zip(zip: Zip) -> Result<Book, String> {
     let read = |name: &str| zip.read_xml(name);
     let encryption = read("META-INF/encryption.xml");
     if protected(&zip, encryption.as_ref()) {

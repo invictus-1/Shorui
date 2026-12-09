@@ -43,10 +43,11 @@ foreach ($abi in $kinds.Keys) {
     $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($so))
     if ($text.IndexOf("\$env:USERNAME\", [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "libshorui.so ($abi) holds a user name" }
     Copy-Item $so $jni -Force
+    Copy-Item (Join-Path $root "vendor\pdfium\android\$abi\libpdfium.so") $jni -Force
 }
 $assets = Join-Path $here 'app\src\main\assets'
 New-Item -ItemType Directory -Force $assets | Out-Null
-$all = foreach ($f in 'ADDITIONAL-TERMS.md', 'LICENSE', 'THIRD_PARTY.md', 'assets\rust-libraries.txt') { Get-Content -LiteralPath (Join-Path $root $f) -Raw -Encoding utf8 }
+$all = foreach ($f in 'ADDITIONAL-TERMS.md', 'LICENSE', 'THIRD_PARTY.md', 'vendor\pdfium\LICENSE', 'assets\rust-libraries.txt') { Get-Content -LiteralPath (Join-Path $root $f) -Raw -Encoding utf8 }
 [IO.File]::WriteAllText((Join-Path $assets 'licences.txt'), ($all -join "`n`n"))
 
 # 3. the APK

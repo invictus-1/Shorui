@@ -54,6 +54,8 @@ pub struct Shelf {
     pub books: Vec<Entry>,
     /// Looked through for new books whenever the shelf opens.
     pub folders: Vec<PathBuf>,
+    /// Those of them whose PDFs come to the shelf, too.
+    pub with_pdfs: Vec<PathBuf>,
 }
 
 /// Anything the page keeps as it likes: marks of one book, or the reading settings.
@@ -310,9 +312,11 @@ impl Library {
 
     /// Book files in a folder that aren't on the shelf yet.
     pub fn look(&self, folder: &Path) -> Vec<PathBuf> {
-        let mut known: std::collections::HashSet<PathBuf> = self.shelf().books.into_iter().map(|b| b.path).collect();
+        let s = self.shelf();
+        let pdfs = s.with_pdfs.iter().any(|f| f == folder);
+        let mut known: std::collections::HashSet<PathBuf> = s.books.into_iter().map(|b| b.path).collect();
         known.extend(self.trouble().into_iter().filter(|t| t.1 > 1).map(|t| t.0));
-        let mut out = files::list(folder, MOST_FOUND, |p| book::format(p).is_some_and(|f| f != "txt") && !known.contains(p));
+        let mut out = files::list(folder, MOST_FOUND, |p| book::format(p).is_some_and(|f| if f == "pdf" { pdfs } else { f != "txt" && book::KINDS.contains(&f) }) && !known.contains(p));
         out.sort();
         out
     }
@@ -330,6 +334,21 @@ impl Library {
         let Some(file) = self.file("covers", id, "jpg") else { return false };
         let picture = b.cover.as_ref().and_then(|c| b.source.get(c)).and_then(|f| shrink(&f.bytes));
         picture.is_some_and(|p| write_safely(&file, &p, None).is_ok())
+    }
+
+    /// Where the changed copy of a book is, if there is one.
+    pub fn edited(&self, id: &str, ext: &str) -> Option<PathBuf> {
+        self.file("edited", id, ext)
+    }
+
+    /// Pages of a comic with your text drawn on them, for a copy that is being made.
+    pub fn drawn(&self) -> PathBuf {
+        self.dir.join("drawn")
+    }
+
+    /// A folder for files on their way out of Shorui.
+    pub fn out(&self) -> PathBuf {
+        self.dir.join("out")
     }
 
     fn notes_file(&self, id: &str) -> Option<PathBuf> {
@@ -448,7 +467,7 @@ pub fn on_paper(img: &image::DynamicImage) -> image::RgbImage {
 }
 
 /// A cover as a small JPEG.
-fn shrink(bytes: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn shrink(bytes: &[u8]) -> Option<Vec<u8>> {
     let img = picture(bytes)?;
     if img.width() < 40 || img.height() < 40 {
         return None;

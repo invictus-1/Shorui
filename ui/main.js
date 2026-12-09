@@ -32,6 +32,7 @@ window.shorui = (e) => {
   if (e.type === 'shelf') shelf.news(e);
   else if (e.type === 'read') read(e.id);
   else if (e.type === 'say') say(e.text);
+  else if (e.type === 'pdf') reader.pdfNow(e);
   else if (e.type === 'full') reader.setFull(e.on);
   else if (e.type === 'back') back();
   else if (e.type === 'turn') reader.turn(e.by);
@@ -67,7 +68,7 @@ async function start() {
   if (LOCK.includes('scripts')) await api('loose');
   reader.onKey(windowKey);
   await reader.loadSettings();
-  shelf.start(read, reader.prefs);
+  shelf.start(read, reader.prefs, reader.allSettings);
   await shelf.refresh();
   tell('ready');
   shelf.look();
