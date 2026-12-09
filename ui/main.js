@@ -45,7 +45,7 @@ window.shorui = (e) => {
 // Shortcuts that belong to the window, wherever the keyboard is.
 function windowKey(e) {
   const k = e.key.toLowerCase();
-  const what = !e.ctrlKey || e.altKey ? '' : e.shiftKey && k === 'b' ? 'pdfs' : { o: 'open', ',': 'settings', tab: 'tab' }[k];
+  const what = !e.ctrlKey || e.altKey ? '' : e.shiftKey && k === 'b' ? 'pdfs' : { o: 'open', e: 'convert', ',': 'settings', tab: 'tab' }[k];
   if (what) { e.preventDefault(); tell('key', { key: what }); }
   return !!what;
 }

@@ -141,10 +141,10 @@ fn em(v: &str) -> Option<f32> {
 
 /// Rules for `p`, `.note` and `p.note`. Longer ones are left out.
 #[derive(Default)]
-struct Sheet(HashMap<String, String>);
+pub(crate) struct Sheet(pub(crate) HashMap<String, String>);
 
 impl Sheet {
-    fn read(&mut self, css: &str) {
+    pub(crate) fn read(&mut self, css: &str) {
         let mut plain = String::new();
         let mut rest = css;
         while let Some((before, after)) = rest.split_once("/*") {
@@ -424,7 +424,7 @@ impl Writer<'_> {
 }
 
 /// A book as a MOBI file.
-fn write(b: &Book) -> Result<Vec<u8>, String> {
+pub(crate) fn write(b: &Book) -> Result<Vec<u8>, String> {
     let mut w = Writer {
         book: b,
         out: Vec::new(),

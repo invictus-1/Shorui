@@ -147,6 +147,11 @@ function tame(doc, hooks) {
   });
   doc.addEventListener('keydown', hooks.key);
   for (const e of ['contextmenu', 'dragstart', 'submit', 'auxclick']) doc.addEventListener(e, (x) => x.preventDefault());
+  if (!droid) doc.addEventListener('contextmenu', (e) => {
+    const f = doc.defaultView?.frameElement, r = f?.getBoundingClientRect();
+    // A page can be shown smaller or larger than it is.
+    if (f) hooks.context(r.left + (e.clientX * r.width) / f.offsetWidth, r.top + (e.clientY * r.height) / f.offsetHeight);
+  });
 }
 
 /** Listens until `off` is called. */
@@ -347,13 +352,13 @@ export class Flow {
     const s = this.settings, paper = PAPERS[s.paper], paged = s.mode === 'pages', upright = this.vertical;
     const mode = upright ? (this.own === 'vertical-lr' ? 'vertical-lr' : 'vertical-rl') : 'horizontal-tb';
     const hw = this.host.clientWidth, hh = this.host.clientHeight;
-    const side = Math.min(s.margin, hw * 0.12), top = paged ? Math.round(Math.min(36, hh * 0.06)) : 0;
+    const side = s.fill ? Math.min(24, hw * 0.04) : Math.min(s.margin, hw * 0.12), top = paged ? Math.round(Math.min(s.fill ? 16 : 36, hh * 0.06)) : 0;
     // As many letters a line whatever their size.
-    const longest = Math.round(s.width * (s.size / 19));
+    const longest = s.fill ? hw : Math.round(s.width * (s.size / 19));
     let w = hw, h = hh - 2 * top, column = 0, layout;
     this.columns = 1;
     if (paged && upright) {
-      w = Math.round(Math.min(hw - 2 * side, 1500));
+      w = Math.round(Math.min(hw - 2 * side, s.fill ? hw : 1500));
       column = h;
       this.step = h + GAP;
     } else if (paged) {
@@ -705,7 +710,7 @@ export class Flow {
       waiting = setTimeout(() => this.frame === frame && this.tap(p.x), 300);
     });
     // Selections that end outside the page don't click it.
-    if (!droid) doc.addEventListener('pointerup', () => setTimeout(() => { const sel = this.frame === frame && this.selection(); if (sel) hooks.selected(sel); }, 0));
+    if (!droid) doc.addEventListener('pointerup', (e) => e.button !== 2 && setTimeout(() => { const sel = this.frame === frame && this.selection(); if (sel) hooks.selected(sel); }, 0));
   }
 }
 
@@ -718,16 +723,61 @@ export class Pages {
     this.resized.observe(host);
     this.off = listener();
     const { on } = this.off;
-    on(host, 'wheel', (e) => {
-      const scrolls = host.scrollHeight > host.clientHeight + 2;
-      const end = e.deltaY > 0 ? host.scrollTop + host.clientHeight >= host.scrollHeight - 2 : host.scrollTop < 2;
-      if (e.ctrlKey || !scrolls) { e.preventDefault(); hooks.wheel(e); } else if (end) hooks.wheel(e, true);
-    }, { passive: false });
+    on(host, 'wheel', (e) => this.roll(e), { passive: false });
     let busy = false;
     on(host, window.PointerEvent ? 'pointerdown' : 'touchstart', () => { busy = hooks.press(); });
-    on(host, 'click', (e) => { if (!busy) this.tap(e.clientX, e.clientY); });
+    on(host, 'click', (e) => { if (!busy && !this.from?.far) this.tap(e.clientX, e.clientY); });
+    if (!droid) this.pull(host, host, on);
     this.near = { k: 1, x: 0, y: 0 };
     if (droid) this.fingers(host, on);
+  }
+
+  /** The mouse can pull a page about that is larger than the window. `holder` keeps hold of the mouse. */
+  pull(target, holder, on) {
+    const { host } = this;
+    on(target, 'pointerdown', (e) => {
+      // Not on the scroll bars.
+      const inside = target !== host || (e.offsetX < host.clientWidth && e.offsetY < host.clientHeight) || e.target !== host;
+      this.from = inside && e.button === 0 && e.pointerType === 'mouse' && host.classList.contains('grab') ? { x: e.screenX, y: e.screenY, left: host.scrollLeft, top: host.scrollTop } : null;
+    });
+    on(target, 'mousedown', (e) => { if (this.from) e.preventDefault(); });
+    on(target, 'pointermove', (e) => {
+      const { from } = this;
+      if (!from || !(e.buttons & 1)) return;
+      const x = e.screenX - from.x, y = e.screenY - from.y;
+      if (!from.far && Math.hypot(x, y) < 6) return;
+      if (!from.far) holder.setPointerCapture(e.pointerId);
+      from.far = true;
+      host.scrollTo(from.left - x, from.top - y);
+    });
+  }
+
+  /** How far a page that is larger than the window can still be moved. Down, or to the next side. */
+  room(d) {
+    const h = this.host, y = h.scrollHeight - h.clientHeight, x = h.scrollWidth - h.clientWidth;
+    if (y > 2) return { top: d > 0 ? y - h.scrollTop : -h.scrollTop };
+    if (x <= 2) return null;
+    const left = d > 0 !== this.leftward;
+    return { left: left ? x - h.scrollLeft : -h.scrollLeft };
+  }
+
+  /** Moves along such a page. False at its end. */
+  along(d, by, behavior = 'smooth') {
+    const r = this.room(d), n = r && (r.top ?? r.left);
+    if (!n || Math.abs(n) < 2) return false;
+    this.host.scrollBy({ [r.top == null ? 'left' : 'top']: Math.sign(n) * by, behavior });
+    return true;
+  }
+
+  roll(e, inside) {
+    const r = !e.ctrlKey && this.room(Math.sign(e.deltaY));
+    if (!r) { e.preventDefault(); return this.hooks.wheel(e); }
+    if (e.shiftKey && !inside) return;
+    if (inside || r.top == null) {
+      e.preventDefault();
+      if (this.along(Math.sign(e.deltaY), Math.abs(e.deltaY), 'auto')) return;
+    }
+    if (Math.abs(r.top ?? r.left) < 2) this.hooks.wheel(e, true);
   }
 
   // ---- closer, by touch
@@ -831,13 +881,15 @@ export class Pages {
         (doc.head ?? doc.documentElement).appendChild(st);
         tame(doc, this.hooks);
         let busy = false;
-        doc.addEventListener('wheel', (e) => { e.preventDefault(); this.hooks.wheel(e); }, { passive: false });
+        doc.addEventListener('wheel', (e) => this.roll(e, true), { passive: false });
         doc.addEventListener('pointerdown', () => { busy = this.hooks.press(); });
         doc.addEventListener('click', (e) => {
           const link = linkAt(e, doc), r = f.getBoundingClientRect();
+          if (this.from?.far) return e.preventDefault();
           if (link) this.hooks.link(link); else if (!busy) this.tap(r.left + (e.clientX / w) * r.width, r.top + (e.clientY / h) * r.height);
         });
-        if (droid) this.fingers(doc, (t, type, f, o) => t.addEventListener(type, f, o));
+        const on = (t, type, f, o) => t.addEventListener(type, f, o);
+        if (droid) this.fingers(doc, on); else this.pull(doc, doc.documentElement, on);
       };
       return f;
     };
@@ -868,13 +920,22 @@ export class Pages {
     const got = (await Promise.all([this.get(i), two ? this.get(i + 1) : null])).filter(Boolean);
     if (token !== this.token || !this.host.clientWidth) return;
     this.shown = two ? [i, i + 1] : [i];
-    const tall = this.settings.fit === 'width';
-    this.host.classList.toggle('tall', tall);
-    const W = this.host.clientWidth, H = this.host.clientHeight, high = got[0].h;
+    const { fit, zoom = 1 } = this.settings, tall = fit === 'width', { host } = this;
+    // Where its middle is, to stay there.
+    const x = (host.scrollLeft + host.clientWidth / 2) / host.scrollWidth, y = host.scrollTop ? (host.scrollTop + host.clientHeight / 2) / host.scrollHeight : 0;
+    host.style.overflow = '';
+    host.classList.toggle('tall', tall);
+    const W = host.clientWidth, H = host.clientHeight, high = got[0].h;
     // Both as high as the first.
     const widths = got.map((p) => (p.w / p.h) * high);
     const total = widths.reduce((a, b) => a + b);
-    const k = tall ? W / total : Math.min(W / total, H / high);
+    // The scroll bar takes its part.
+    const BAR = droid ? 0 : 12, a = W / total, b = H / high;
+    let k = tall ? a : fit === 'height' ? (total * b > W + 1 ? (H - BAR) / high : b) : fit !== 'cover' ? Math.min(a, b) : a > b ? (W - BAR) / total : b > a ? (H - BAR) / high : a;
+    k *= zoom;
+    const wider = total * k > W + 1, longer = high * k > H + 1;
+    if (!tall || wider) host.style.overflow = `${wider ? 'auto' : 'hidden'} ${tall ? 'scroll' : longer ? 'auto' : 'hidden'}`;
+    host.classList.toggle('grab', wider || longer);
     const nodes = got.map((p, n) => {
       const w = widths[n] * k, h = high * k, node = p.node ?? p.make();
       if (p.make) node.style.transform = `scale(${w / p.w}, ${h / p.h})`;
@@ -883,7 +944,8 @@ export class Pages {
       return box;
     });
     this.host.replaceChildren(el('div', { className: `spread ${this.settings.light}` }, this.leftward ? nodes.reverse() : nodes));
-    if (!quiet) this.host.scrollTop = 0;
+    host.scrollLeft = quiet ? x * host.scrollWidth - host.clientWidth / 2 : this.leftward ? host.scrollWidth : 0;
+    host.scrollTop = quiet && y ? y * host.scrollHeight - host.clientHeight / 2 : 0;
     this.put(1, 0, 0);
     this.hooks.moved(quiet);
     for (const n of droid ? [1, 2] : [1, 2, 3, 4]) this.get(i + (two ? 1 : 0) + n);

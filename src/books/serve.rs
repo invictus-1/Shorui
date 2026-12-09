@@ -23,6 +23,9 @@ pub enum Wish {
     /// Ask for files, or a folder, to add.
     AddFiles,
     AddFolder,
+    /// Show the converter with these books in it.
+    #[cfg(windows)]
+    Convert(Vec<PathBuf>),
     /// Files dropped on the page.
     Dropped(Vec<PathBuf>),
     /// The open book's title, or nothing for the shelf.
@@ -344,6 +347,16 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
         "show" => {
             let e = lib.find(id).filter(|e| e.path.is_file()).ok_or("The file isn't there any more.")?;
             settings::show_in_folder(&e.path);
+            Ok(Value::Null)
+        }
+        #[cfg(windows)]
+        "convert" => {
+            let ids = v["ids"].as_array().into_iter().flatten().filter_map(Value::as_str);
+            let files: Vec<_> = ids.filter_map(|i| lib.find(i)).map(|e| e.path.clone()).filter(|p| p.is_file()).collect();
+            if files.is_empty() {
+                return Err("The file isn't there any more.".into());
+            }
+            s.wish(Wish::Convert(files));
             Ok(Value::Null)
         }
         #[cfg(windows)]

@@ -10,17 +10,17 @@
 //!   with the same rule, and no file in a book is ever sent as a script.
 //! - The page can't name files on this PC. It knows books by their ids.
 
-mod book;
-mod comic;
+pub mod book;
+pub mod comic;
 mod epub;
-mod files;
-mod kindle;
-mod library;
+pub mod files;
+pub mod kindle;
+pub(crate) mod library;
 mod mobi;
 mod serve;
-mod text;
-mod xml;
-mod zip;
+pub mod text;
+pub mod xml;
+pub mod zip;
 
 use std::{
     path::{Path, PathBuf},

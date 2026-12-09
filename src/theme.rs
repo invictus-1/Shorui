@@ -202,6 +202,7 @@ pub enum Icon {
     Star,
     StarFilled,
     Book,
+    Convert,
 }
 
 /// Draws a 16px outline icon centred on `c` with a 1.5px stroke.
@@ -238,6 +239,13 @@ pub fn paint_icon(p: &Painter, c: Pos2, icon: Icon, color: Color32) {
         Icon::Book => {
             poly(&[(0.0, -4.0), (-2.5, -5.5), (-7.0, -5.5), (-7.0, 4.5), (-2.5, 4.5), (0.0, 6.0), (2.5, 4.5), (7.0, 4.5), (7.0, -5.5), (2.5, -5.5), (0.0, -4.0)]);
             seg((0.0, -4.0), (0.0, 6.0));
+        }
+        // One arrow there, one back.
+        Icon::Convert => {
+            seg((-6.5, -3.0), (6.5, -3.0));
+            poly(&[(3.5, -6.0), (6.5, -3.0), (3.5, 0.0)]);
+            seg((-6.5, 4.0), (6.5, 4.0));
+            poly(&[(-3.5, 1.0), (-6.5, 4.0), (-3.5, 7.0)]);
         }
         Icon::Minus => seg((-5.0, 0.0), (5.0, 0.0)),
         Icon::Plus => {

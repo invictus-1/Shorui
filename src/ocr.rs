@@ -66,9 +66,9 @@ impl Kind {
 // ------------------------------------------------------------------ Windows engine
 
 pub struct Windows {
-    engine: OcrEngine,
+    pub engine: OcrEngine,
     /// The largest image side the engine accepts, in pixels.
-    max_dim: u32,
+    pub max_dim: u32,
 }
 
 impl Windows {

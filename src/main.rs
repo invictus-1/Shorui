@@ -2,6 +2,7 @@
 
 mod app;
 mod books;
+mod convert;
 mod neural;
 mod ocr;
 mod print;
@@ -16,6 +17,11 @@ use std::{ffi::OsString, path::PathBuf, time::Instant};
 
 fn main() -> eframe::Result {
     let t0 = Instant::now();
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--convert") {
+        // Deeply nested documents need room.
+        let work = std::thread::Builder::new().stack_size(256 << 20).spawn(|| convert::work::run(std::env::args_os().skip(2).collect()));
+        std::process::exit(work.ok().and_then(|w| w.join().ok()).unwrap_or(3));
+    }
     // A thread reading a damaged book may fail, and the book is refused. Any other panic ends
     // Shorui on the spot.
     let report = std::panic::take_hook();

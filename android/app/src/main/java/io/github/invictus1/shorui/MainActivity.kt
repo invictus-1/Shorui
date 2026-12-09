@@ -397,7 +397,9 @@ class MainActivity : Activity() {
             val b = i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
             put("top", b.top); put("bottom", b.bottom); put("left", b.left); put("right", b.right)
         } else {
-            put("top", i.systemWindowInsetTop); put("bottom", i.stableInsetBottom); put("left", i.systemWindowInsetLeft); put("right", i.systemWindowInsetRight)
+            // Android 7 says 0 for the stable one. The other one has the keyboard in it.
+            val nav = resources.getIdentifier("navigation_bar_height", "dimen", "android").let { if (it > 0) resources.getDimensionPixelSize(it) else 0 }
+            put("top", i.systemWindowInsetTop); put("bottom", maxOf(i.stableInsetBottom, minOf(i.systemWindowInsetBottom, nav))); put("left", i.systemWindowInsetLeft); put("right", i.systemWindowInsetRight)
         }
         put("cut", if (Build.VERSION.SDK_INT >= 28) i.displayCutout?.safeInsetTop ?: 0 else 0)
         event(e)

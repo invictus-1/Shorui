@@ -354,7 +354,7 @@ fn fb_node(n: &Node, level: u8, ids: &HashMap<String, usize>, out: &mut String) 
     *out += &format!("</{close}>");
 }
 
-fn base64(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64(s: &str) -> Option<Vec<u8>> {
     let (mut out, mut acc, mut bits) = (Vec::with_capacity(s.len() * 3 / 4), 0u32, 0);
     for b in s.bytes().filter(|b| !b.is_ascii_whitespace() && *b != b'=') {
         let v = match b {

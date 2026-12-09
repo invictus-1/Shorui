@@ -1,0 +1,506 @@
+//! The "Convert files" window, and the processes behind it.
+
+use std::{
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        mpsc::{Receiver, Sender, channel},
+    },
+};
+
+use eframe::egui::{self, Align2, CornerRadius, Id, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+
+use super::{
+    free,
+    kinds::{self, GROUPS, Kind, WRITES},
+    part,
+};
+use crate::{
+    settings,
+    theme::{self, *},
+};
+
+#[derive(Clone, PartialEq)]
+enum State {
+    Waiting,
+    Working(f32),
+    Made(PathBuf),
+    /// It has a password. What is typed so far, and whether one was wrong.
+    Locked(String, bool),
+    Failed(String),
+}
+
+struct File {
+    path: PathBuf,
+    name: String,
+    state: State,
+}
+
+enum News {
+    Step(f32),
+    Made(PathBuf),
+    Failed(String),
+}
+
+/// The conversion that is running.
+struct Job {
+    /// Which files it is about: one, or all the pictures that become one.
+    files: Vec<usize>,
+    id: u64,
+    to: PathBuf,
+    /// With a password.
+    tried: bool,
+    child: Arc<Mutex<Option<Child>>>,
+}
+
+pub struct Window {
+    pub open: bool,
+    files: Vec<File>,
+    to: &'static str,
+    paper: usize,
+    /// Pictures become one PDF or comic.
+    together: bool,
+    /// Where results go. None: beside each file.
+    folder: Option<PathBuf>,
+    /// "Convert" was pressed and not everything is done.
+    going: bool,
+    job: Option<Job>,
+    news: (Sender<(u64, News)>, Receiver<(u64, News)>),
+    jobs: u64,
+    /// How many are made since the last message about it.
+    made: usize,
+}
+
+const PAPERS: [(&str, &str); 3] = [("A4", ""), ("A5", "--a5"), ("Letter", "--letter")];
+
+impl Default for Window {
+    fn default() -> Self {
+        Self { open: false, files: Vec::new(), to: "pdf", paper: 0, together: true, folder: None, going: false, job: None, news: channel(), jobs: 0, made: 0 }
+    }
+}
+
+impl Window {
+    /// Closed and empty. Tests can start it open: `SHORUI_CONVERT` has the files, with "|" between
+    /// them, and `SHORUI_CONVERT_TO` starts converting.
+    pub fn start_with() -> Self {
+        let mut w = Self::default();
+        if cfg!(debug_assertions) && let Ok(files) = std::env::var("SHORUI_CONVERT") {
+            w.show(files.split('|').map(PathBuf::from).collect());
+            if let Some(t) = std::env::var("SHORUI_CONVERT_TO").ok().and_then(|t| WRITES.iter().find(|w| w.0 == t)) {
+                (w.to, w.going) = (t.0, true);
+            }
+        }
+        w
+    }
+
+    /// Opens the window with these files in it. What was there and is done goes.
+    pub fn show(&mut self, files: Vec<PathBuf>) {
+        if !self.going && !self.open {
+            self.files.clear();
+        }
+        self.open = true;
+        for path in files {
+            let path = std::path::absolute(&path).unwrap_or(path);
+            if kinds::of(&path).is_none() || self.files.iter().any(|f| f.path == path) || self.files.len() >= 2000 {
+                continue;
+            }
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            self.files.push(File { path, name, state: State::Waiting });
+        }
+        // What people most likely want from this.
+        if !self.going && !self.files.iter().any(|f| kinds::can(&f.path, self.to)) {
+            self.to = ["epub", "pdf"].into_iter().find(|t| self.files.iter().any(|f| kinds::can(&f.path, t))).unwrap_or("pdf");
+        }
+    }
+
+    fn pictures(&self) -> Vec<usize> {
+        self.files.iter().enumerate().filter(|(_, f)| f.state == State::Waiting && matches!(kinds::of(&f.path), Some((_, Kind::Picture)))).map(|f| f.0).collect()
+    }
+
+    fn can_join(&self) -> bool {
+        matches!(self.to, "pdf" | "cbz") && self.pictures().len() > 1
+    }
+
+    /// Starts the next one, if there is one.
+    fn next(&mut self, ctx: &egui::Context) {
+        let ready = |f: &File| f.state == State::Waiting && kinds::can(&f.path, self.to);
+        let Some(first) = self.files.iter().position(ready) else {
+            self.going = false;
+            return;
+        };
+        let pictures = self.pictures();
+        let files = if self.together && self.can_join() && pictures.contains(&first) { pictures } else { vec![first] };
+        self.start(ctx, files, "");
+    }
+
+    fn start(&mut self, ctx: &egui::Context, files: Vec<usize>, password: &str) {
+        let from: Vec<_> = files.iter().map(|i| self.files[*i].path.clone()).collect();
+        let dir = self.folder.clone().or_else(|| from[0].parent().map(Path::to_path_buf)).unwrap_or_default();
+        let name = from[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let stem = name.strip_suffix(".fb2.zip").or(name.rsplit_once('.').map(|n| n.0)).unwrap_or(&name);
+        let to = free(&dir.join(format!("{stem}.{}", self.to)));
+        for i in &files {
+            self.files[*i].state = State::Working(0.0);
+        }
+        self.jobs += 1;
+        let id = self.jobs;
+        let child = Arc::new(Mutex::new(None));
+        let temp = std::env::temp_dir().join(format!("{TEMP}{}-{id}", std::process::id()));
+        match begin(&from, &to, PAPERS[self.paper].1, password, &temp) {
+            Ok(mut c) => {
+                let out = c.stdout.take();
+                *child.lock().unwrap() = Some(c);
+                let (tell, ctx, child) = (self.news.0.clone(), ctx.clone(), child.clone());
+                std::thread::spawn(move || {
+                    let mut last = None;
+                    for line in out.into_iter().flat_map(|o| BufReader::new(o).lines()).map_while(Result::ok) {
+                        let news = match line.split_once(' ') {
+                            Some(("step", v)) => News::Step(v.parse().unwrap_or(0.0)),
+                            Some(("made", p)) => News::Made(p.into()),
+                            Some(("failed", why)) => News::Failed(why.into()),
+                            _ => continue,
+                        };
+                        if let News::Step(_) = news {
+                            let _ = tell.send((id, news));
+                            ctx.request_repaint();
+                        } else {
+                            last = Some(news);
+                        }
+                    }
+                    if let Some(mut c) = child.lock().unwrap().take() {
+                        let _ = c.wait();
+                    }
+                    // No last word: the file brought it down.
+                    let last = last.unwrap_or(News::Failed("This file is damaged, or too much for Shorui.".into()));
+                    let _ = tell.send((id, last));
+                    ctx.request_repaint();
+                    // If it was stopped, its browser holds on to this for some seconds.
+                    for _ in 0..30 {
+                        if std::fs::remove_dir_all(&temp).is_ok() || !temp.exists() {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                    }
+                });
+            }
+            Err(e) => {
+                let _ = self.news.0.send((id, News::Failed(format!("The conversion didn't start: {e}"))));
+                ctx.request_repaint();
+            }
+        }
+        self.job = Some(Job { files, id, to, tried: !password.is_empty(), child });
+    }
+
+    /// Ends the conversion that is running. Also for when Shorui closes.
+    pub fn stop(&mut self) {
+        self.going = false;
+        let Some(job) = self.job.take() else { return };
+        if let Some(mut c) = job.child.lock().unwrap().take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        clear(&job.to);
+        for i in job.files {
+            self.files[i].state = State::Waiting;
+        }
+    }
+
+    /// Once per frame, also while the window is closed. Says something when all are done.
+    pub fn poll(&mut self, ctx: &egui::Context) -> Option<String> {
+        while let Ok((id, news)) = self.news.1.try_recv() {
+            let Some(job) = self.job.as_ref().filter(|j| j.id == id) else { continue };
+            let state = match news {
+                News::Step(v) => State::Working(v),
+                News::Made(p) => State::Made(p),
+                News::Failed(why) if why == "password" => State::Locked(String::new(), job.tried),
+                News::Failed(why) => {
+                    clear(&job.to);
+                    State::Failed(why)
+                }
+            };
+            for i in &job.files {
+                self.files[*i].state = state.clone();
+            }
+            if !matches!(state, State::Working(_)) {
+                self.made += usize::from(matches!(state, State::Made(_)));
+                self.job = None;
+            }
+        }
+        if self.going && self.job.is_none() {
+            self.next(ctx);
+            if !self.going && !self.open {
+                let made = std::mem::take(&mut self.made);
+                let bad = self.files.iter().filter(|f| matches!(f.state, State::Failed(_) | State::Locked(..))).count();
+                let good = if made == 1 { "1 file converted".to_string() } else { format!("{made} files converted") };
+                return Some(if bad == 0 { format!("{good}.") } else { format!("{good}, {bad} not. Ctrl+E shows why.") });
+            }
+        }
+        None
+    }
+
+    pub fn ui(&mut self, ctx: &egui::Context) {
+        if !self.open {
+            return;
+        }
+        let dropped: Vec<_> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        if !dropped.is_empty() {
+            self.show(dropped);
+        }
+        let primary = |text: &str| egui::Button::new(RichText::new(text).font(theme::label()).color(ON_ACCENT)).fill(ACCENT);
+        let plain = |text: &str| egui::Button::new(RichText::new(text).font(theme::label()));
+        let screen = ctx.content_rect();
+        let wide = (screen.width() - 80.0).clamp(400.0, 600.0);
+        let mut close = false;
+        let modal = egui::Modal::new(Id::unique("convert")).frame(theme::modal_frame()).show(ctx, |ui| {
+            ui.set_width(wide);
+            ui.spacing_mut().item_spacing.y = SPACE_2;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Convert files").font(theme::title()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if !self.files.is_empty() && ui.add(plain("Add files")).clicked() {
+                        self.ask();
+                    }
+                });
+            });
+            ui.add_space(SPACE_1);
+            if self.files.is_empty() {
+                self.nothing(ui);
+            } else {
+                let most = (screen.height() - 470.0).clamp(54.0, 320.0);
+                egui::ScrollArea::vertical().max_height(most).auto_shrink([false, true]).show(ui, |ui| self.list(ui));
+            }
+            ui.add_space(SPACE_2);
+            self.targets(ui);
+            ui.add_space(SPACE_3);
+            ui.horizontal(|ui| {
+                if self.going || self.job.is_some() {
+                    if ui.add(plain("Stop")).clicked() {
+                        self.stop();
+                    }
+                } else {
+                    let n = self.files.iter().filter(|f| f.state == State::Waiting && kinds::can(&f.path, self.to)).count();
+                    let text = if n > 1 { format!("Convert {n} files") } else { "Convert".into() };
+                    if ui.add_enabled(n > 0, primary(&text)).clicked() {
+                        (self.going, self.made) = (true, 0);
+                        ctx.request_repaint();
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    close |= ui.add(plain(if self.going { "Hide" } else { "Close" })).clicked();
+                });
+            });
+        });
+        if close || modal.should_close() {
+            self.open = false;
+        }
+    }
+
+    fn ask(&mut self) {
+        let all: Vec<_> = kinds::READS.iter().map(|r| r.0).chain(["zip"]).collect();
+        if let Some(files) = rfd::FileDialog::new().add_filter("Documents, books and pictures", &all).pick_files() {
+            self.show(files);
+        }
+    }
+
+    fn nothing(&mut self, ui: &mut Ui) {
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 120.0), Sense::click());
+        let line = Stroke::new(1.0, if resp.hovered() { ACCENT_BRIGHT } else { LINE_STRONG });
+        ui.painter().rect(rect, CornerRadius::same(RADIUS_MD), BG_100, line, StrokeKind::Inside);
+        ui.painter().text(rect.center() - vec2(0.0, 11.0), Align2::CENTER_CENTER, "Drop files here, or click to choose", theme::body(), INK);
+        ui.painter().text(rect.center() + vec2(0.0, 13.0), Align2::CENTER_CENTER, "PDFs, ebooks, Word, Excel, PowerPoint, web pages, text, pictures", theme::caption(), INK_MUTED);
+        if resp.clicked() {
+            self.ask();
+        }
+    }
+
+    fn list(&mut self, ui: &mut Ui) {
+        let (mut gone, mut unlock) = (None, None);
+        ui.spacing_mut().item_spacing.y = SPACE_1;
+        for (i, f) in self.files.iter_mut().enumerate() {
+            let tall = match f.state {
+                State::Locked(..) => 74.0,
+                State::Failed(_) => 62.0,
+                _ => 40.0,
+            };
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
+            if !ui.is_rect_visible(rect) {
+                continue;
+            }
+            ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_MD), BG_100);
+            let mid = rect.min.y + 20.0;
+            let mut right = rect.max.x - SPACE_2;
+            let busy = matches!(f.state, State::Working(_));
+            if !busy {
+                let x = Rect::from_center_size(pos2(right - 10.0, mid), vec2(24.0, 24.0));
+                let resp = ui.interact(x, Id::unique(("convert-x", i)), Sense::click()).on_hover_text("Take off the list");
+                theme::paint_icon(ui.painter(), x.center(), Icon::Close, if resp.hovered() { INK } else { INK_MUTED });
+                if resp.clicked() {
+                    gone = Some(i);
+                }
+                right = x.min.x - SPACE_2;
+            }
+            let mut note = |ui: &Ui, text: &str, color| {
+                let r = ui.painter().text(pos2(right, mid), Align2::RIGHT_CENTER, text, theme::caption(), color);
+                right = r.min.x - SPACE_3;
+            };
+            match &mut f.state {
+                State::Waiting if !kinds::can(&f.path, self.to) => {
+                    let name = WRITES.iter().find(|w| w.0 == self.to).map_or("", |w| w.1);
+                    note(ui, &format!("Not to {name}"), INK_MUTED);
+                }
+                State::Waiting => {}
+                State::Working(v) => {
+                    note(ui, &format!("{:.0}%", *v * 100.0), INK_MUTED);
+                    let v = ui.ctx().animate_value_with_time(Id::unique(("convert-bar", &f.path)), *v, 0.25);
+                    let bar = Rect::from_min_max(pos2(rect.min.x + 4.0, rect.max.y - 3.0), pos2(rect.max.x - 4.0, rect.max.y - 1.0));
+                    ui.painter().rect_filled(bar, 1, LINE);
+                    ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * v, 2.0)), 1, ACCENT_BRIGHT);
+                }
+                State::Made(p) => {
+                    let show = Rect::from_min_max(pos2(right - 96.0, mid - 13.0), pos2(right, mid + 13.0));
+                    let resp = ui.interact(show, Id::unique(("convert-show", i)), Sense::click()).on_hover_text(p.display().to_string());
+                    ui.painter().text(show.right_center(), Align2::RIGHT_CENTER, "Show in folder", theme::label(), if resp.hovered() { INK } else { ACCENT_BRIGHT });
+                    if resp.clicked() {
+                        settings::show_in_folder(p);
+                    }
+                    right = show.min.x - SPACE_3;
+                }
+                State::Locked(text, wrong) => {
+                    let field = Rect::from_min_size(pos2(rect.min.x + SPACE_3, rect.min.y + 36.0), vec2(230.0, 24.0));
+                    let hint = if *wrong { "Not that one. Try again" } else { "This PDF has a password" };
+                    let resp = ui.put(field, egui::TextEdit::singleline(text).password(true).hint_text(hint).font(theme::body()));
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !text.is_empty() && self.job.is_none() {
+                        unlock = Some((i, std::mem::take(text)));
+                    }
+                }
+                State::Failed(why) => {
+                    let g = cut(ui, why, theme::caption(), DANGER, rect.width() - 2.0 * SPACE_3);
+                    ui.painter().galley(pos2(rect.min.x + SPACE_3, rect.min.y + 36.0), g, DANGER);
+                    ui.interact(rect, Id::unique(("convert-why", i)), Sense::hover()).on_hover_text(why.as_str());
+                }
+            }
+            let g = cut(ui, &f.name, theme::body(), INK, right - rect.min.x - SPACE_3);
+            ui.painter().galley(pos2(rect.min.x + SPACE_3, mid - g.size().y / 2.0), g, INK);
+        }
+        if let Some((i, password)) = unlock {
+            self.start(ui.ctx(), vec![i], &password);
+        }
+        // Numbers in a running job would point to the wrong files.
+        if let Some(i) = gone.filter(|_| self.job.is_none()) {
+            self.files.remove(i);
+        }
+    }
+
+    fn targets(&mut self, ui: &mut Ui) {
+        ui.add_enabled_ui(!self.going && self.job.is_none(), |ui| {
+            for (group, range) in GROUPS {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    side(ui, group);
+                    for (end, name, what) in &WRITES[range] {
+                        let fits = self.files.is_empty() || self.files.iter().any(|f| kinds::can(&f.path, end));
+                        let on = self.to == *end;
+                        let text = RichText::new(*name).font(theme::label());
+                        let button = if on { egui::Button::new(text.color(ON_ACCENT)).fill(ACCENT) } else { egui::Button::new(text) };
+                        if ui.add_enabled(fits, button).on_hover_text(*what).on_disabled_hover_text("Not from these files").clicked() && !on {
+                            self.to = end;
+                            // The same files again, as something else.
+                            for f in &mut self.files {
+                                f.state = State::Waiting;
+                            }
+                        }
+                    }
+                });
+            }
+            let what = WRITES.iter().find(|w| w.0 == self.to).map_or("", |w| w.2);
+            // Pages of a PDF become pictures as they are. The rest is set anew.
+            let anew = |f: &File| match kinds::of(&f.path) {
+                Some((_, Kind::Office | Kind::Slides)) => true,
+                Some((_, Kind::Pdf)) => !matches!(self.to, "cbz" | "jpg" | "png" | "txt" | "csv"),
+                _ => false,
+            };
+            let simpler = if self.files.iter().any(|f| kinds::can(&f.path, self.to) && anew(f)) { ". Keeps text and pictures, not the exact layout" } else { "" };
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                side(ui, "");
+                ui.label(RichText::new(format!("{what}{simpler}")).font(theme::caption()).color(INK_MUTED));
+            });
+            ui.add_space(SPACE_1);
+            let row = |ui: &mut Ui| ui.spacing_mut().item_spacing.x = SPACE_3;
+            let printed = |f: &File| !matches!(kinds::of(&f.path), Some((_, Kind::Picture | Kind::Comic)));
+            if self.to == "pdf" && self.files.iter().any(printed) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    side(ui, "Paper");
+                    row(ui);
+                    for (i, (name, _)) in PAPERS.iter().enumerate() {
+                        ui.radio_value(&mut self.paper, i, RichText::new(*name).font(theme::body()));
+                    }
+                });
+            }
+            if self.can_join() {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    side(ui, "");
+                    ui.checkbox(&mut self.together, RichText::new("Put all pictures into one file").font(theme::body()));
+                });
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                side(ui, "Save");
+                row(ui);
+                if ui.radio(self.folder.is_none(), RichText::new("beside the original").font(theme::body())).clicked() {
+                    self.folder = None;
+                }
+                let name = self.folder.as_ref().map(|f| f.file_name().map_or(f.display().to_string(), |n| n.to_string_lossy().into_owned()));
+                let text = name.map_or("in another folder".into(), |n| format!("in {}", n.chars().take(30).collect::<String>()));
+                if ui.radio(self.folder.is_some(), RichText::new(text).font(theme::body())).clicked() {
+                    self.folder = rfd::FileDialog::new().pick_folder().or(self.folder.take());
+                }
+            });
+        });
+    }
+}
+
+/// How much room the words on the left have.
+const SIDE: f32 = 62.0;
+
+fn side(ui: &mut Ui, text: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(SIDE, 28.0), Sense::hover());
+    ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, text, theme::label(), INK_MUTED);
+}
+
+/// Takes away half of a result. The name was free before, so it is ours.
+fn clear(to: &Path) {
+    let half = part(to);
+    let _ = if half.is_dir() { std::fs::remove_dir_all(&half) } else { std::fs::remove_file(&half) };
+}
+
+fn cut(ui: &Ui, text: &str, font: egui::FontId, color: egui::Color32, width: f32) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(20.0));
+    ui.painter().layout_job(job)
+}
+
+/// What a conversion needs on the way lies in a folder of its own with this name, in Windows' one.
+const TEMP: &str = "shorui-convert-";
+
+fn begin(from: &[PathBuf], to: &Path, paper: &str, password: &str, temp: &Path) -> std::io::Result<Child> {
+    use std::os::windows::process::CommandExt;
+    const BELOW_NORMAL: u32 = 0x4000;
+    // Left behind when Shorui was closed in the middle of it, or the PC went off.
+    let old = |e: &std::fs::DirEntry| e.file_name().to_string_lossy().starts_with(TEMP) && e.metadata().is_ok_and(|m| m.is_dir() && m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|a| a.as_secs() > 86_400)));
+    for e in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten().filter(old) {
+        let _ = std::fs::remove_dir_all(e.path());
+    }
+    std::fs::create_dir_all(temp)?;
+    let mut c = Command::new(std::env::current_exe()?);
+    c.env("TEMP", temp).env("TMP", temp).arg("--convert").args(Some(paper).filter(|p| !p.is_empty())).args(from).arg(to);
+    let mut c = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(BELOW_NORMAL).spawn()?;
+    if let Some(mut i) = c.stdin.take() {
+        let _ = writeln!(i, "{password}");
+    }
+    Ok(c)
+}

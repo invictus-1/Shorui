@@ -25,6 +25,14 @@ const PATHS = {
   full: 'M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4',
   close: 'm4 4 8 8m0-8-8 8',
   plus: 'M8 3v10M3 8h10',
+  minus: 'M3 8h10',
+  page: 'M4 2h8v12H4ZM6.5 5.5h3M6.5 8h3',
+  wide: 'M1.5 3v10M14.5 3v10M4 8h8M6 6 4 8l2 2M10 6l2 2-2 2',
+  high: 'M3 1.5h10M3 14.5h10M8 4v8M6 6l2-2 2 2M6 10l2 2 2-2',
+  cover: 'M2 2.5h12v11H2ZM5 8V5.5h2.5M11 8v2.5H8.5',
+  two: 'M1.5 3h6v10h-6ZM8.5 3h6v10h-6Z',
+  scroll: 'M8 2v12M5 5l3-3 3 3M5 11l3 3 3-3',
+  paper: 'M8 2a6 6 0 1 1 0 12A6 6 0 0 1 8 2ZM8 2v12M8 5h4.8M8 8h6M8 11h4.8',
   side: 'M2 3h12v10H2ZM6 3v10',
   folder: 'M1.5 13V3H6l1.5 2h7v8Z',
   copy: 'M5.5 5.5h8v8h-8ZM3 10.5h-.5v-8h8V3',
@@ -100,13 +108,24 @@ export function popup(x, y, node, { above = false, kind = '', onclose } = {}) {
   const back = document.activeElement;
   const box = el('div', { className: `popup ${kind}` }, node);
   document.body.append(box);
+  // The button that opened it stays in sight.
+  if (kind === 'sheet' && !droid) box.style.maxHeight = Math.max(160, innerHeight - y - 8) + 'px';
   const r = box.getBoundingClientRect();
   let top = above ? y - r.height - 8 : y;
   const least = 8 + insets.top;
   if (top < least) top = y + 32;
   box.style.left = Math.max(8, Math.min(above ? x - r.width / 2 : x, innerWidth - r.width - 8)) + 'px';
   box.style.top = Math.max(least, Math.min(top, innerHeight - insets.bottom - r.height - 8)) + 'px';
-  const down = (e) => { if (!box.contains(e.target)) close(); };
+  // A second click on the button that opened it only closes it.
+  const opener = window.event?.type === 'click' && window.event.target?.closest?.('button');
+  const down = (e) => {
+    if (box.contains(e.target)) return;
+    close();
+    if (!opener || !opener.contains(e.target)) return;
+    const stop = (c) => { if (opener.contains(c.target)) { c.stopPropagation(); c.preventDefault(); } };
+    addEventListener('click', stop, { capture: true, once: true });
+    addEventListener('pointerdown', () => removeEventListener('click', stop, true), { capture: true, once: true });
+  };
   const close = () => {
     if (!box.isConnected) return;
     closeOpen = null;
@@ -126,18 +145,22 @@ export function closePopup() {
   return !!was;
 }
 
+/** Items have a name and what they do, and some a shortcut (key) and whether they are on. A node goes
+ * in as it is, and '-' is a line. */
 export function menu(x, y, items) {
-  const list = el('div', { className: 'menu', role: 'menu' }, items.filter(Boolean).map((i) =>
-    el('button', { role: 'menuitem', className: i.danger ? 'danger' : '', onclick: () => { closePopup(); i.do(); } }, i.name)));
+  const all = items.filter(Boolean), rich = all.some((i) => i.key || 'on' in Object(i));
+  const list = el('div', { className: rich ? 'menu rich' : 'menu', role: 'menu' }, all.map((i) => (i === '-' ? el('hr') : i instanceof Node ? i
+    : el('button', { role: 'on' in i ? 'menuitemcheckbox' : 'menuitem', 'aria-checked': 'on' in i && String(i.on), className: i.danger ? 'danger' : '', onclick: () => { closePopup(); i.do(); } },
+      rich && el('i', {}, i.on && icon('check')), el('span', {}, i.name), i.key && el('kbd', {}, i.key)))));
   list.addEventListener('keydown', (e) => {
     const d = { ArrowDown: 1, ArrowUp: -1 }[e.key];
     if (!d) return;
     e.preventDefault();
-    const b = [...list.children];
+    const b = [...list.querySelectorAll('[role^=menuitem]')];
     b[(b.indexOf(document.activeElement) + d + b.length) % b.length].focus();
   });
   popup(x, y, list);
-  list.firstChild.focus();
+  list.querySelector('[role^=menuitem]').focus();
 }
 
 /** Asks for a name. */

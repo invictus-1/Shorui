@@ -337,27 +337,15 @@ fn uninstall(o: &Opts, progress: &dyn Fn(&str, f32)) -> Result<(), String> {
     Ok(())
 }
 
-/// A running exe can't delete itself, so a hidden helper removes the uninstaller a moment after
-/// this process exits, then the folder if (and only if) nothing else is left in it.
-fn remove_self_later(dir: &Path) {
-    use std::os::windows::process::CommandExt;
+/// A running exe can't be deleted, but it can be moved. The uninstaller steps aside into Windows'
+/// folder for temporary files, where Seikatsu or Windows' own cleaning takes it. Its folder goes if
+/// (and only if) nothing else is left in it.
+fn step_aside(dir: &Path) {
     let uninstaller = dir.join("uninstall.exe");
-    if !uninstaller.exists() {
-        let _ = std::fs::remove_dir(dir);
-        return;
+    if std::fs::remove_file(&uninstaller).is_err() {
+        let _ = std::fs::rename(&uninstaller, std::env::temp_dir().join(format!("shorui-uninstalled-{}.tmp", std::process::id())));
     }
-    let script = format!(
-        "\"{}\" -n 2 127.0.0.1 >nul & del /q \"{}\" & rmdir \"{}\"",
-        system(r"System32\ping.exe").display(),
-        uninstaller.display(),
-        dir.display()
-    );
-    let _ = std::process::Command::new(system(r"System32\cmd.exe"))
-        // /d: no AutoRun commands. The outer quotes are the ones cmd takes off.
-        .raw_arg(format!("/d /s /c \"{script}\""))
-        .current_dir(std::env::temp_dir())
-        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-        .spawn();
+    let _ = std::fs::remove_dir(dir);
 }
 
 // ------------------------------------------------------------------ the window
@@ -767,7 +755,7 @@ impl eframe::App for Setup {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if self.removed {
-            remove_self_later(&self.opts.dir);
+            step_aside(&self.opts.dir);
         } else if self.launch && matches!(self.screen, Screen::Done) && self.mode == Mode::Install {
             let _ = std::process::Command::new(self.opts.dir.join("shorui.exe")).current_dir(&self.opts.dir).spawn();
         }
@@ -833,7 +821,7 @@ fn without_window(mode: Mode, opts: &Opts, e: &eframe::Error) {
     }
     let result = match mode {
         Mode::Install => install(opts, &|_, _| {}).map(|_| ()),
-        Mode::Uninstall => uninstall(opts, &|_, _| {}).map(|_| remove_self_later(&opts.dir)),
+        Mode::Uninstall => uninstall(opts, &|_, _| {}).map(|_| step_aside(&opts.dir)),
     };
     say(result.map_or_else(|e| e.to_string(), |()| format!("Shorui is {done}.")), MB_OK);
 }
@@ -865,7 +853,7 @@ fn main() -> eframe::Result {
     if has("--silent") || has("/S") {
         let result = match mode {
             Mode::Install => install(&opts, &|_, _| {}),
-            Mode::Uninstall => uninstall(&opts, &|_, _| {}).map(|_| remove_self_later(&opts.dir)),
+            Mode::Uninstall => uninstall(&opts, &|_, _| {}).map(|_| step_aside(&opts.dir)),
         };
         std::process::exit(if result.is_ok() { 0 } else { 1 });
     }

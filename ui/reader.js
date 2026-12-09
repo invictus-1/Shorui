@@ -1,18 +1,25 @@
 // The open book: its bars, contents, search, marks and reading settings.
 
-import { api, closePopup, droid, el, hush, icon, iconButton, percent, popup, say, tell } from './lib.js';
+import { menu, api, closePopup, droid, el, hush, icon, iconButton, percent, popup, say, tell } from './lib.js';
 import { canSpeak, chapterDoc, COLORS, Flow, FONTS, INKS, inkOf, KINDS, Pages, PAPERS, plain, textOf } from './view.js';
 
-const DEFAULTS = { font: 'book', size: 19, line: 1.6, width: 640, margin: 64, align: 'book', paper: 'dark', mode: 'pages', columns: 'auto', direction: 'auto', furigana: true, fit: 'page', light: 'normal', sort: 'opened', side: true,
+const DEFAULTS = { font: 'book', size: 19, line: 1.6, width: 640, margin: 64, align: 'book', paper: 'dark', mode: 'pages', fill: false, columns: 'auto', direction: 'auto', furigana: true, fit: 'page', light: 'normal', sort: 'opened', side: true,
   colored: true, colors: { head: 'violet', bold: 'amber', italic: 'teal', under: 'pink', link: 'blue', speech: 'off' } };
 if (droid) Object.assign(DEFAULTS, { size: 18, margin: 24, volume: false, side: false });
 const RANGES = { size: [12, 40, 1], line: [1.1, 2.4, 0.1], width: [420, 1000, 20], margin: [0, 200, 8] };
+
+/** What the reading settings change, for going back to the usual ones. */
+const LOOK = { flow: ['paper', 'colored', 'colors', 'font', 'size', 'line', 'width', 'margin', 'fill', 'align', 'mode', 'columns', 'direction', 'furigana'], pages: ['columns', 'fit', 'light'] };
+const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5];
+const FITS = [['page', 'Whole page', 'page'], ['width', 'Full width', 'wide'], ...(droid ? [] : [['height', 'Full height', 'high'], ['cover', 'Fill the screen', 'cover']])];
 
 const box = document.getElementById('reader');
 let settings = { ...DEFAULTS };
 let book = null, view = null, marks = null, found = null, trail = [], leave = () => {};
 let ui = {};
 let opening = 0;
+/** Pages of pictures can be shown larger. Not kept: the next book fits again. */
+let zoom = 1;
 
 export async function loadSettings() {
   const s = (await api('settings').catch(() => null)) ?? {};
@@ -40,9 +47,10 @@ export async function open(id, onleave) {
   marks = { bookmarks: [], highlights: [], rtl: null, ...m };
   found = null;
   trail = [];
+  zoom = 1;
   build();
   tell('title', { title: book.entry.title });
-  const hooks = { key, moved, edge, link, selected, marked, tap, wheel, press: closePopup };
+  const hooks = { key, moved, edge, link, selected, marked, tap, wheel, context, press: closePopup };
   view = new (book.kind === 'flow' ? Flow : Pages)(ui.host, book, viewSettings(), hooks);
   view.mark(marks.highlights, null);
   box.focus();
@@ -90,17 +98,19 @@ function bars(on) {
 /** Android's volume buttons. */
 export const turn = (by) => { if (view && !document.querySelector('.popup')) view.turn(by); };
 
-const viewSettings = () => ({ ...settings, rtl: marks.rtl });
+const viewSettings = () => ({ ...settings, rtl: marks.rtl, zoom });
 
 // ---- the frame around the pages ---------------------------------------------------------------
 
 function build() {
   const flow = book.kind === 'flow';
   ui = {
-    host: el('div', { className: 'host' }),
+    host: el('div', { className: 'host', oncontextmenu: (e) => !droid && context(e.clientX, e.clientY) }),
     panel: el('aside', { hidden: true }),
     title: el('div', { className: 'title' }, book.entry.title),
     mark: iconButton('mark', 'Bookmark this page  Ctrl+D', toggleBookmark),
+    hot: el('div', { className: 'hot', role: 'toolbar', 'aria-label': 'Quick settings' }),
+    aa: iconButton('Aa', 'Reading settings  Ctrl+T', showSettings),
     where: el('span', { className: 'where' }),
     part: el('span', { className: 'part' }),
     slider: el('input', { type: 'range', min: 0, max: 1000, value: 0, 'aria-label': 'Place in the book', onchange: (e) => jump(() => view.goProgress(e.target.value / 1000)) }),
@@ -113,12 +123,14 @@ function build() {
       iconButton('list', 'Contents, bookmarks and notes  Ctrl+B', () => showPanel('contents')),
       flow && iconButton('search', 'Find in this book  Ctrl+F', () => showPanel('search')),
       ui.title,
+      ui.hot,
       ui.mark,
-      iconButton('Aa', 'Reading settings  Ctrl+T', (e) => showSettings(e.currentTarget)),
+      ui.aa,
       !droid && iconButton('full', 'Full screen  F11', toggleFull)),
     el('div', { className: 'middle' }, ui.panel, ui.host),
     el('footer', {}, ui.where, ui.slider, ui.part),
     ui.returnTo);
+  ui.hot.append(...hotbar());
   box.tabIndex = -1;
   if (droid) {
     box.classList.add('full');
@@ -139,7 +151,7 @@ const toggleFull = () => tell('full', { on: !box.classList.contains('full') });
 /** In full screen the bars come when the mouse is near an edge. */
 export function nearEdge(y) {
   if (!book || !box.classList.contains('full')) return;
-  box.classList.toggle('bars', y < 56 || y > innerHeight - 48 || !!document.querySelector('.popup'));
+  box.classList.toggle('bars', y < box.querySelector('header').offsetHeight + 12 || y > innerHeight - 48 || !!document.querySelector('.popup'));
 }
 
 // ---- moving around ----------------------------------------------------------------------------
@@ -180,6 +192,7 @@ function moved(quiet) {
     ui.where.textContent = `Page ${n} of ${view.pages}`;
   }
   ui.mark.classList.toggle('on', !!bookmarkHere());
+  for (const f of ui.fresh) f();
   for (const b of ui.panel.querySelectorAll('[data-toc]')) b.classList.toggle('on', book.toc[b.dataset.toc] === here);
   // Looking something up in the notes at the end doesn't move your place, or finish the book.
   if (!quiet && !view.aside) savePlace(!jumping);
@@ -266,7 +279,7 @@ function wheel(e, pastEnd) {
   const d = Math.sign(rolled);
   rolled = 0;
   turnedAt = now;
-  if (e.ctrlKey) { if (book.kind === 'flow') set('size', settings.size - d); } else view.turn(d);
+  if (e.ctrlKey) larger(-d); else view.turn(d);
 }
 
 let first = () => false;
@@ -285,16 +298,18 @@ export function key(e) {
   if (e.target.matches?.('button') && (on === ' ' || on === 'Enter')) return;
   const scroll = settings.mode === 'scroll' && book.kind === 'flow' && !view.vertical;
   const by = (n) => () => { view.root.scrollBy({ top: n }); };
+  // First along a page that is larger than the window.
+  const step = (d, by = innerHeight * 0.8) => () => { if (!view.along?.(d, by)) view.turn(d); };
   const left = () => view.turn(view.leftward ? 1 : -1), right = () => view.turn(view.leftward ? -1 : 1);
   const f = {
     ArrowLeft: left, ArrowRight: right,
-    ArrowDown: scroll ? by(80) : () => view.turn(1), ArrowUp: scroll ? by(-80) : () => view.turn(-1),
-    PageDown: () => view.turn(1), PageUp: () => view.turn(-1), ' ': () => view.turn(1),
+    ArrowDown: scroll ? by(80) : step(1, 120), ArrowUp: scroll ? by(-80) : step(-1, 120),
+    PageDown: step(1), PageUp: step(-1), ' ': step(1),
     Home: () => jump(() => view.go({ chapter: 0, offset: 0 })), End: () => jump(() => view.goProgress(1)),
     Escape: back, F11: toggleFull, Backspace: goBack,
     'Ctrl+w': close, 'Ctrl+d': toggleBookmark, 'Ctrl+b': () => showPanel('contents'), 'Ctrl+t': () => showSettings(),
     'Ctrl+f': () => book.kind === 'flow' && showPanel('search'), 'Ctrl+c': copySelection,
-    'Ctrl++': () => set('size', settings.size + 1), 'Ctrl+=': () => set('size', settings.size + 1), 'Ctrl+-': () => set('size', settings.size - 1), 'Ctrl+0': () => set('size', DEFAULTS.size),
+    'Ctrl++': () => larger(1), 'Ctrl+=': () => larger(1), 'Ctrl+-': () => larger(-1), 'Ctrl+0': () => larger(0),
   }[on];
   if (!f) return;
   e.preventDefault();
@@ -351,20 +366,23 @@ const copy = (text) => (droid ? tell('copy', { text }) : navigator.clipboard.wri
 const swatches = (on, pick) => Object.entries(COLORS).map(([name, c]) =>
   el('button', { className: 'swatch' + (on === name ? ' on' : ''), title: `Highlight in ${name}`, 'aria-label': `Highlight in ${name}`, style: `--c: rgb(${c})`, onclick: () => pick(name) }));
 
+/** Highlights what is selected. */
+function highlight(sel, color) {
+  const { at, ...place } = sel;
+  const h = { ...place, color, note: '', in: current()?.title ?? '', at: Date.now() };
+  // One that covers others takes their place.
+  marks.highlights = marks.highlights.filter((m) => m.chapter !== h.chapter || m.start < h.start || m.end > h.end);
+  marks.highlights.push(h);
+  localColor = color;
+  closePopup();
+  view.unselect();
+  saveMarks();
+  return h;
+}
+
 /** Text was selected: what to do with it? */
 function selected(sel) {
-  const add = (color) => {
-    const { at, ...place } = sel;
-    const h = { ...place, color, note: '', in: current()?.title ?? '', at: Date.now() };
-    // One that covers others takes their place.
-    marks.highlights = marks.highlights.filter((m) => m.chapter !== h.chapter || m.start < h.start || m.end > h.end);
-    marks.highlights.push(h);
-    localColor = color;
-    closePopup();
-    view.unselect();
-    saveMarks();
-    return h;
-  };
+  const add = (color) => highlight(sel, color);
   popup(sel.at.x, sel.at.y, el('div', { className: 'bar' }, swatches('', add),
     iconButton('note', 'Add a note', () => marked(add(localColor), sel.at)),
     iconButton('copy', 'Copy  Ctrl+C', () => { copy(sel.text); closePopup(); view.unselect(); })), { above: true });
@@ -500,6 +518,108 @@ function searchBox() {
 
 // ---- reading settings -------------------------------------------------------------------------------
 
+/** Larger letters, or pages. 0: as usual. */
+function larger(d) {
+  if (book.kind === 'flow') return set('size', d ? settings.size + d : DEFAULTS.size);
+  if (droid) return; // two fingers do that
+  zoom = d ? (d > 0 ? ZOOMS.find((z) => z > zoom) : ZOOMS.findLast((z) => z < zoom)) ?? zoom : 1;
+  view.apply(viewSettings());
+}
+
+const fit = (how) => { zoom = 1; set('fit', how); };
+const isTwo = () => (book.kind === 'flow' ? settings.mode === 'pages' && view.columns === 2 : view.shown.length === 2);
+function two() {
+  const on = !isTwo();
+  if (book.kind === 'flow' && settings.mode !== 'pages') settings.mode = 'pages';
+  set('columns', on ? '2' : '1');
+}
+
+/** The papers as small dots. */
+const paperDots = () => el('div', { className: 'paper-dots' }, Object.entries(PAPERS).map(([id, p]) =>
+  el('button', { title: p.name, 'aria-label': p.name, 'aria-pressed': String(settings.paper === id), style: `background: ${p.bg}; color: ${p.ink}`, onclick: () => { closePopup(); set('paper', id); } }, 'a')));
+const lights = () => [['normal', 'As they are'], ['dim', 'Dimmed'], ['invert', 'Inverted, for white pages at night']].map(([v, name]) => ({ name, on: settings.light === v, do: () => set('light', v) }));
+
+/** What you want at hand while reading. */
+function hotbar() {
+  ui.fresh = [];
+  const quick = (name, tip, act, on) => {
+    const b = iconButton(name, tip, act);
+    if (on) ui.fresh.push(() => { b.classList.toggle('on', on()); b.setAttribute('aria-pressed', String(on())); });
+    return b;
+  };
+  const below = (e) => { const r = e.currentTarget.getBoundingClientRect(); return [r.left, r.bottom + 6]; };
+  const flow = book.kind === 'flow', gap = () => el('i');
+  const now = el('button', { className: 'now-size', title: flow ? 'Text size. Click for the default  Ctrl+0' : 'Click to fit again  Ctrl+0', onclick: () => larger(0) });
+  ui.fresh.push(() => { now.textContent = flow ? settings.size : Math.round(zoom * 100) + '%'; });
+  const size = flow || !droid ? [quick('minus', flow ? 'Smaller text  Ctrl+-' : 'Zoom out  Ctrl+-', () => larger(-1)), now, quick('plus', flow ? 'Larger text  Ctrl++' : 'Zoom in  Ctrl++', () => larger(1)), gap()] : [];
+  const pair = quick('two', 'Two pages side by side', two, isTwo);
+  ui.fresh.push(() => { pair.hidden = flow && view.vertical; });
+  return [...size, ...(flow ? [
+    quick('wide', 'Fill the window', () => set('fill', !settings.fill), () => settings.fill),
+    pair,
+    quick('scroll', 'Scroll instead of turning pages', () => set('mode', settings.mode === 'pages' ? 'scroll' : 'pages'), () => settings.mode !== 'pages'),
+    gap(),
+    quick('paper', 'Paper', (e) => popup(...below(e), paperDots())),
+  ] : [
+    ...FITS.map(([v, name, pic]) => quick(pic, name, () => fit(v), () => settings.fit === v)),
+    pair,
+    gap(),
+    quick('paper', 'Brightness', (e) => menu(...below(e), lights())),
+  ])];
+}
+
+/** The right-click menu. */
+function context(x, y) {
+  const flow = book.kind === 'flow', sel = view.selection();
+  const go = (name, f, key) => ({ name, do: f, key });
+  menu(x, y, [
+    ...(sel ? [go('Copy', () => { copy(sel.text); view.unselect(); }, 'Ctrl+C'), go('Highlight', () => highlight(sel, localColor)), go('Add a note', () => marked(highlight(sel, localColor), { x, y })), '-'] : []),
+    { name: 'Bookmark', on: !!bookmarkHere(), do: toggleBookmark, key: 'Ctrl+D' },
+    go('Contents', () => showPanel('contents'), 'Ctrl+B'),
+    flow && go('Find', () => showPanel('search'), 'Ctrl+F'),
+    trail.length > 0 && go('Back to where you were', goBack, 'Backspace'),
+    '-',
+    go(flow ? 'Larger text' : 'Zoom in', () => larger(1), 'Ctrl++'),
+    go(flow ? 'Smaller text' : 'Zoom out', () => larger(-1), 'Ctrl+-'),
+    ...(flow ? [{ name: 'Fill the window', on: settings.fill, do: () => set('fill', !settings.fill) }] : FITS.map(([v, name]) => ({ name, on: settings.fit === v, do: () => fit(v) }))),
+    !(flow && view.vertical) && { name: 'Two pages side by side', on: isTwo(), do: two },
+    ...(flow ? [
+      { name: 'Scroll instead of pages', on: settings.mode !== 'pages', do: () => set('mode', settings.mode === 'pages' ? 'scroll' : 'pages') },
+      { name: 'Coloured text', on: settings.colored, do: () => set('colored', !settings.colored) },
+      paperDots(),
+    ] : [
+      { name: 'Right to left', on: view.leftward, do: () => turnsLeft(!view.leftward) },
+      '-',
+      ...lights(),
+    ]),
+    '-',
+    { name: 'Full screen', on: box.classList.contains('full'), do: toggleFull, key: 'F11' },
+    go('All reading settings', () => showSettings(), 'Ctrl+T'),
+    go('All books', close, 'Ctrl+W'),
+  ]);
+}
+
+const turnsLeft = (on) => { marks.rtl = on; view.apply(viewSettings()); saveMarks(); };
+
+/** Back to how the reading settings were at first. */
+function usual() {
+  const b = book, flow = b.kind === 'flow', keys = LOOK[flow ? 'flow' : 'pages'], rtl = marks.rtl;
+  const before = Object.fromEntries(keys.map((k) => [k, settings[k]]));
+  const put = (from, way) => {
+    for (const k of keys) settings[k] = from[k];
+    settings.colors = { ...settings.colors };
+    zoom = 1;
+    if (!flow && marks.rtl !== way) { marks.rtl = way; saveMarks(); }
+    colours();
+    view.apply(viewSettings(), true);
+    keep();
+  };
+  put(DEFAULTS, null);
+  closePopup();
+  showSettings();
+  say('The reading settings are back to their defaults.', { name: 'Undo', do: () => { if (book === b) put(before, rtl); } });
+}
+
 let settingsTimer;
 function set(name, value) {
   if (RANGES[name]) {
@@ -558,9 +678,9 @@ function inkRows() {
   return [choice('Coloured text', 'colored', [[true, 'On'], [false, 'Off']], undefined, (v) => { set('colored', v); rows.hidden = !v; }), rows];
 }
 
-function showSettings(button) {
+function showSettings() {
   if (document.querySelector('.reading')) return closePopup();
-  const r = (button ?? box.querySelector('header .ib:nth-last-child(2)')).getBoundingClientRect();
+  const r = ui.aa.getBoundingClientRect();
   const papers = el('div', { className: 'papers' }, Object.entries(PAPERS).map(([id, p]) =>
     el('button', { 'aria-pressed': String(settings.paper === id), style: `background: ${p.bg}; color: ${p.ink}`, onclick: (e) => {
       for (const b of papers.children) b.setAttribute('aria-pressed', String(b === e.currentTarget));
@@ -572,6 +692,9 @@ function showSettings(button) {
   const columns = choice('Side by side', 'columns', [['auto', 'Auto'], ['1', 'One'], ['2', 'Two']]);
   const inks = el('div', { className: 'kinds' }, book.kind === 'flow' && inkRows());
   const size = slider('Size', 'size', (v) => v);
+  const length = slider('Line length', 'width', (v) => v);
+  const margins = slider('Margins', 'margin', (v) => v);
+  length.hidden = margins.hidden = settings.fill;
   const rows = book.kind === 'flow' ? [
     papers,
     droid && size, // at hand on a small screen
@@ -579,19 +702,21 @@ function showSettings(button) {
     el('label', { className: 'set' }, el('span', {}, 'Font'), font),
     !droid && size,
     slider('Line height', 'line', (v) => v.toFixed(1)),
-    slider('Line length', 'width', (v) => v),
-    slider('Margins', 'margin', (v) => v),
+    choice('Width', 'fill', [[false, 'Comfortable'], [true, 'Fill the window']], undefined, (v) => { set('fill', v); length.hidden = margins.hidden = v; }),
+    length,
+    margins,
     choice('Alignment', 'align', [['book', 'Book'], ['justify', 'Justified'], ['left', 'Left']]),
     choice('Move by', 'mode', [['pages', 'Pages'], ['scroll', 'Scrolling']]),
     columns,
-    choice('Lines', 'direction', [['auto', 'Book'], ['vertical', '縦書き'], ['horizontal', '横書き']]),
+    choice('Lines', 'direction', [['auto', 'Book'], ['horizontal', 'Horizontal'], ['vertical', 'Vertical']]),
     choice('Furigana', 'furigana', [[true, 'Show'], [false, 'Hide']]),
   ] : [
     columns,
-    choice('Fit', 'fit', [['page', 'Whole page'], ['width', 'Width']]),
+    choice('Fit', 'fit', [['page', 'Page'], ['width', 'Width'], ...(droid ? [] : [['height', 'Height'], ['cover', 'Fill']])], undefined, fit),
     choice('Pages', 'light', [['normal', 'Normal'], ['dim', 'Dim'], ['invert', 'Invert']]),
-    choice('Pages turn', '', [[false, 'Left to right'], [true, 'Right to left']], () => view.leftward, (v) => { marks.rtl = v; view.apply(viewSettings()); saveMarks(); }),
+    choice('Pages turn', '', [[false, 'Left to right'], [true, 'Right to left']], () => view.leftward, turnsLeft),
   ];
   if (droid) rows.push(choice('Volume keys', 'volume', [[false, 'Volume'], [true, 'Turn pages']], undefined, (v) => { prefs.set('volume', v); tell('volume', { on: v }); }));
+  rows.push(el('button', { className: 'usual', onclick: usual }, 'Reset to defaults'));
   popup(r.right - 340, r.bottom + 8, el('div', { className: 'reading' }, rows), { kind: 'sheet' });
 }

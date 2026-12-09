@@ -1,6 +1,6 @@
 # Shorui
 
-A fast PDF reader and editor for Windows, with a bookshelf for your ebooks and comics. The bookshelf is an Android app, too. Rust, PDFium (the PDF engine in Chrome) and a GPU-drawn native UI. No account, no telemetry.
+A fast PDF reader and editor for Windows, with a bookshelf for your ebooks and comics and a file converter. The bookshelf is an Android app, too. Rust, PDFium (the PDF engine in Chrome) and a GPU-drawn native UI. No account, no telemetry.
 
 ![Shorui with a document open](docs/screenshots/reader.png)
 
@@ -11,6 +11,10 @@ A fast PDF reader and editor for Windows, with a bookshelf for your ebooks and c
 | Vertical Japanese with furigana | Comics |
 | --- | --- |
 | ![A Japanese novel in vertical lines](docs/screenshots/vertical.png) | ![Two pages of a comic](docs/screenshots/comic.png) |
+
+| Convert files |
+| --- |
+| ![Four documents being turned into PDFs](docs/screenshots/convert.png) |
 
 | Find and select | Annotate |
 | --- | --- |
@@ -86,13 +90,21 @@ The Android app is in `android`, and `android\build.ps1` builds it. What it need
 **Books** (the book button, or Ctrl+Shift+B)
 - EPUB, MOBI and AZW3, FB2, CBZ comics and text files, without copy protection. Books a shop has locked (DRM) only open in its own app.
 - A shelf with covers and how far you got: search, sort, and show what you're reading, haven't started or have finished. Put books in categories of your own, or go through them by folder. Add files, or a folder, which is looked through for new books each time the shelf opens. Books stay where they are.
-- Pages or scrolling, one page or two, four paper colours, and your choice of font, size, line height, line length, margins and alignment.
+- A bar with what you need while reading: text size or zoom, fit, two pages, scrolling and paper colour. A right-click has the same and more, and "Reset to defaults" undoes any experiment.
+- Pages or scrolling, one page or two, text that fills the window or keeps a comfortable width, four paper colours, and your choice of font, size, line height, line length, margins and alignment.
 - Headings, bold, italic, underlined words and links each in a colour of their own, and speech too if you like. Pick from eight, choose any other, or turn them off.
 - Contents, bookmarks, highlights in four colours, notes, and search through the whole book. Notes can be saved as a text file.
 - Japanese as it should be: vertical lines, furigana (which can be hidden, and don't get in the way of search), right-to-left pages, and Aozora Bunko text files with their ruby.
-- Comics and picture books: two pages side by side, double pages alone, left to right or right to left, whole page or full width. Pages can be dimmed or inverted for reading in the dark.
+- Comics and picture books: two pages side by side, double pages alone, left to right or right to left. Whole page, full width, full height or filling the screen, and zoom up to 500%. Pages can be dimmed or inverted for reading in the dark.
 - Copy books to an e-ink Kindle over USB: right-click a book, a category or a folder. MOBI and AZW3 go as they are, everything else is turned into MOBI, which the old ones read too.
 - Your place, bookmarks and notes belong to the book's contents: move or rename the file, add it again, and they are back.
+
+**Convert** (the arrows button, or Ctrl+E)
+- From PDF, EPUB, MOBI, AZW3, FB2, CBZ, Word, Excel, PowerPoint, OpenDocument, RTF, web pages, Markdown, CSV, text and pictures.
+- To PDF, EPUB, MOBI, FB2, CBZ, Word, ODT, RTF, a web page, Markdown, text, CSV, JPG or PNG.
+- Many files at once, several pictures into one PDF, and scans into text you can edit.
+- Headings, lists, tables, footnotes, links, pictures, furigana and vertical lines come along. The exact layout doesn't: a Word file or slides become a clean document, not a copy of the page. Old PowerPoint files (.ppt) have to be saved as .pptx first.
+- Everything happens on your PC, with nothing else to install. The original is never changed.
 
 **Annotate**
 - Highlight (H), underline (U) and strike out (S) the selected text. Highlights come in four colours.
@@ -129,6 +141,7 @@ The Android app is in `android`, and `android\build.ps1` builds it. What it need
 | P | Pen on or off |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+P | Print |
+| Ctrl+E | Convert files |
 | Ctrl+3 | Two-page view |
 | N | Night reading on or off |
 | F5 | Presentation mode. Arrows, Space or a click move on, Esc leaves |
@@ -137,7 +150,7 @@ The Android app is in `android`, and `android\build.ps1` builds it. What it need
 | Ctrl+, | Settings |
 | Page Up/Down, Space, arrows, Home, End | Move through the document |
 
-In a book: arrows, Space, the wheel or a click at the side turn the page, Ctrl+B contents, Ctrl+F find, Ctrl+D bookmark, Ctrl+T reading settings, Ctrl++ and Ctrl+- letter size, Backspace back to where you were before a jump, F11 full screen, Ctrl+W or Esc back to the shelf.
+In a book: arrows, Space, the wheel or a click at the side turn the page, Ctrl+B contents, Ctrl+F find, Ctrl+D bookmark, Ctrl+T reading settings, Ctrl++, Ctrl+- and Ctrl+0 text size or zoom, Backspace back to where you were before a jump, F11 full screen, Ctrl+W or Esc back to the shelf.
 
 ## Updates and privacy
 

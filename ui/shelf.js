@@ -102,6 +102,7 @@ function drawSide() {
     }
     return [row(leaf(dir), inside.length, show.dir !== null && low(show.dir) === low(dir), () => pick(null, dir), (x, y) => menu(x, y, [
       { name: 'Put these books in a category', do: () => categories(inside, x, y) },
+      !droid && { name: 'Convert these books', do: () => convert(inside) },
       !droid && { name: 'Copy these books to a Kindle', do: () => toKindle(inside) },
     ]), depth, dir), ...[...kids.values()].sort((a, b) => order.compare(a[0], b[0])).flatMap(([k, list]) => folder(k, list, depth + 1))];
   };
@@ -111,6 +112,7 @@ function drawSide() {
     el('h2', {}, 'Categories'),
     ...tags.map((t) => row(t, books.filter((b) => b.tags.includes(t)).length, show.tag === t, () => pick(t, null), (x, y) => menu(x, y, [
       { name: 'Rename', do: () => askName(x, y, 'New name', t, (to) => retag(t, to)) },
+      !droid && { name: 'Convert these books', do: () => convert(books.filter((b) => b.tags.includes(t))) },
       !droid && { name: 'Copy these books to a Kindle', do: () => toKindle(books.filter((b) => b.tags.includes(t))) },
       { name: 'Remove this category', danger: true, do: () => retag(t, '') },
     ]))),
@@ -148,6 +150,9 @@ function categories(list, x, y) {
   })), fresh, el('button', { className: 'main' }, 'OK')), { kind: 'high' });
   if (!droid) fresh.focus();
 }
+
+/** Opens the converter with these books in it. */
+const convert = (list) => api('convert', { ids: list.map((b) => b.id) }).catch((e) => say(e.message));
 
 /** Puts books on a Kindle that is plugged in. */
 async function toKindle(list) {
@@ -274,6 +279,7 @@ function options(b, x, y) {
     { name: b.progress > 0 && !b.finished ? 'Continue reading' : 'Read', do: () => read(b.id) },
     b.finished ? { name: 'Mark as not finished', do: () => done(false) } : { name: 'Mark as finished', do: () => done(true) },
     { name: 'Categories', do: () => categories([b], x, y) },
+    !droid && { name: 'Convert', do: () => convert([b]) },
     !droid && { name: 'Copy to a Kindle', do: () => toKindle([b]) },
     !droid && { name: 'Show in folder', do: () => api('show', { id: b.id }).catch((e) => say(e.message)) },
     { name: 'Remove from the shelf', danger: true, do: async () => {

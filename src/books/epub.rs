@@ -15,6 +15,8 @@ struct Epub {
     zip: Zip,
     /// What the book says its files are, for those without a telling name.
     mimes: HashMap<String, &'static str>,
+    /// Fonts with a scrambled start: how many bytes, and what with.
+    scrambled: HashMap<String, (usize, Vec<u8>)>,
 }
 
 impl Source for Epub {
@@ -23,14 +25,19 @@ impl Source for Epub {
             "application/octet-stream" => self.mimes.get(href).copied().unwrap_or("application/octet-stream"),
             m => m,
         };
-        Some(File { bytes: self.zip.read(href)?, mime })
+        let mut bytes = self.zip.read(href)?;
+        if let Some((n, key)) = self.scrambled.get(href) {
+            bytes.iter_mut().take(*n).zip(key.iter().cycle()).for_each(|(b, k)| *b ^= k);
+        }
+        Some(File { bytes, mime })
     }
 }
 
 pub fn open(path: &Path) -> Result<Book, String> {
     let zip = Zip::open(path).ok_or(DAMAGED)?;
     let read = |name: &str| zip.read_xml(name);
-    if protected(&zip, read("META-INF/encryption.xml")) {
+    let encryption = read("META-INF/encryption.xml");
+    if protected(&zip, encryption.as_ref()) {
         return Err(PROTECTED.into());
     }
     let opf_path = read("META-INF/container.xml")
@@ -128,6 +135,11 @@ pub fn open(path: &Path) -> Result<Book, String> {
         .or_else(|| first_picture(&read(main.as_ref()?)?, main.as_ref()?))
         .or_else(|| items.values().filter(is_image).map(|i| &i.href).find(|h| h.to_lowercase().contains("cover")).cloned());
 
+    let ids = package.all("identifier");
+    let main_id = ids.iter().find(|i| i.attr("id").is_some_and(|id| package.attr("unique-identifier") == Some(id))).or(ids.first());
+    let others = ids.iter().map(|i| i.text());
+    let scrambled = encryption.map(|e| scrambled(&e, &main_id.map(|i| i.text()).unwrap_or_default(), others)).unwrap_or_default();
+
     let rtl = spine_el.and_then(|s| s.attr("page-progression-direction")) == Some("rtl");
     Ok(Book {
         meta,
@@ -137,7 +149,7 @@ pub fn open(path: &Path) -> Result<Book, String> {
         rtl,
         vertical: false,
         cover,
-        source: Box::new(Epub { zip, mimes }),
+        source: Box::new(Epub { zip, mimes, scrambled }),
     })
 }
 
@@ -148,7 +160,7 @@ pub fn first_picture(page: &El, href: &str) -> Option<String> {
 }
 
 /// Real protection, not just scrambled fonts, which are common in books without any.
-fn protected(zip: &Zip, encryption: Option<El>) -> bool {
+fn protected(zip: &Zip, encryption: Option<&El>) -> bool {
     if zip.names().any(|n| n.eq_ignore_ascii_case("META-INF/license.lcpl") || n.eq_ignore_ascii_case("META-INF/sinf.xml")) {
         return true;
     }
@@ -158,6 +170,63 @@ fn protected(zip: &Zip, encryption: Option<El>) -> bool {
             !how.contains("idpf.org/2008/embedding") && !how.contains("ns.adobe.com/pdf/enc")
         })
     })
+}
+
+/// Publishers scramble the start of a font with the book's own number, so it's of no use outside the
+/// book. The EPUB standard says how, so that every reader can show it. Adobe has its own way.
+fn scrambled(encryption: &El, id: &str, others: impl Iterator<Item = String>) -> HashMap<String, (usize, Vec<u8>)> {
+    let epub = sha1(id.split_whitespace().collect::<String>().as_bytes()).to_vec();
+    let adobe = std::iter::once(id.to_string()).chain(others).find_map(|i| {
+        let hex: Vec<u8> = i.trim().trim_start_matches("urn:").trim_start_matches("uuid:").bytes().filter(|b| *b != b'-').collect();
+        let hex = std::str::from_utf8(&hex).ok().filter(|h| h.len() == 32 && h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+        (0..16).map(|k| u8::from_str_radix(&hex[k * 2..k * 2 + 2], 16).ok()).collect::<Option<Vec<u8>>>()
+    });
+    let mut out = HashMap::new();
+    for d in encryption.all("EncryptedData") {
+        let how = d.child("EncryptionMethod").and_then(|m| m.attr("Algorithm")).unwrap_or("");
+        let Some(file) = d.find("CipherReference").and_then(|c| c.attr("URI")).map(|u| resolve("", &unquote(u))) else { continue };
+        if how.contains("idpf.org/2008/embedding") {
+            out.insert(file, (1040, epub.clone()));
+        } else if let Some(key) = &adobe {
+            out.insert(file, (1024, key.clone()));
+        }
+    }
+    out
+}
+
+/// Only for fonts: as protection it's long outdated.
+fn sha1(data: &[u8]) -> [u8; 20] {
+    let mut h = [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0];
+    let mut all = data.to_vec();
+    all.push(0x80);
+    all.resize((all.len() + 8).next_multiple_of(64) - 8, 0);
+    all.extend((data.len() as u64 * 8).to_be_bytes());
+    for block in all.chunks_exact(64) {
+        let mut w = [0u32; 80];
+        for i in 0..80 {
+            w[i] = match i {
+                0..16 => u32::from_be_bytes([block[i * 4], block[i * 4 + 1], block[i * 4 + 2], block[i * 4 + 3]]),
+                _ => (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1),
+            };
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = h;
+        for (i, w) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..20 => (b & c | !b & d, 0x5a827999),
+                20..40 => (b ^ c ^ d, 0x6ed9eba1),
+                40..60 => (b & c | b & d | c & d, 0x8f1bbcdc),
+                _ => (b ^ c ^ d, 0xca62c1d6u32),
+            };
+            let t = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(*w);
+            (a, b, c, d, e) = (t, a, b.rotate_left(30), c, d);
+        }
+        for (h, v) in h.iter_mut().zip([a, b, c, d, e]) {
+            *h = h.wrapping_add(v);
+        }
+    }
+    let mut out = [0; 20];
+    out.chunks_exact_mut(4).zip(h).for_each(|(o, v)| o.copy_from_slice(&v.to_be_bytes()));
+    out
 }
 
 fn nav_list(ol: &El, base: &str, depth: u8, out: &mut Vec<Toc>) {
@@ -191,5 +260,25 @@ fn push(out: &mut Vec<Toc>, title: String, href: Option<&str>, base: &str, depth
     });
     if !title.is_empty() && out.len() < 5000 {
         out.push(Toc { title: title.chars().take(300).collect(), href, depth });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fonts() {
+        let hex = |d: &[u8]| sha1(d).iter().map(|b| format!("{b:02x}")).collect::<String>();
+        assert_eq!(hex(b"abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
+        assert_eq!(hex(&[b'a'; 119]), "ee971065aaa017e0632a8ca6c77bb3bf8b1dfc56");
+        let e = super::super::xml::parse(
+            r#"<encryption><enc:EncryptedData><enc:EncryptionMethod Algorithm="http://www.idpf.org/2008/embedding"/><enc:CipherData><enc:CipherReference URI="OEBPS/a%20b.otf"/></enc:CipherData></enc:EncryptedData>
+            <EncryptedData><EncryptionMethod Algorithm="http://ns.adobe.com/pdf/enc#RC"/><CipherData><CipherReference URI="OEBPS/c.ttf"/></CipherData></EncryptedData></encryption>"#,
+        );
+        let s = scrambled(&e, " ab c
+", ["urn:uuid:00112233-4455-6677-8899-AABBCCDDEEFF".to_string()].into_iter());
+        assert_eq!(s["OEBPS/a b.otf"], (1040, sha1(b"abc").to_vec()));
+        assert_eq!(s["OEBPS/c.ttf"], (1024, (0..16).map(|i| i * 17).collect()));
     }
 }
