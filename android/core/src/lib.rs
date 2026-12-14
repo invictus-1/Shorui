@@ -55,7 +55,6 @@ use std::{
         Arc, Mutex, OnceLock,
         mpsc::{Receiver, channel},
     },
-    time::Duration,
 };
 
 use books::{
@@ -93,30 +92,6 @@ fn caught() -> bool {
     std::thread::current().name() == Some(books::THREAD)
 }
 
-/// Copies that nobody can get back to any more: of books taken off the shelf, and old ones that
-/// were replaced by the same book under another name.
-fn tidy(shared: &Shared, own: &Path) {
-    let books = shared.library.shelf().books;
-    if books.is_empty() {
-        return;
-    }
-    for dir in std::fs::read_dir(own).into_iter().flatten().flatten() {
-        let Some(file) = std::fs::read_dir(dir.path()).ok().and_then(|mut d| d.next()?.ok()) else {
-            let _ = std::fs::remove_dir(dir.path());
-            continue;
-        };
-        let old = || file.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > Duration::from_secs(7 * 86_400));
-        let gone = match books.iter().find(|b| b.path == file.path()) {
-            Some(b) => b.hidden,
-            None => old(),
-        };
-        if gone {
-            let _ = std::fs::remove_file(file.path());
-            let _ = std::fs::remove_dir(dir.path());
-        }
-    }
-}
-
 /// `data`: the app's own folder. `own`: where copies of added books are, each in a folder of its own.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_invictus1_shorui_Native_start(mut env: JNIEnv, class: JClass, data: JString, own: JString) {
@@ -134,7 +109,13 @@ pub extern "system" fn Java_io_github_invictus1_shorui_Native_start(mut env: JNI
     let _ = std::thread::Builder::new().spawn(|| render::spawn(egui::Context, Default::default(), ocr::Kind::None).1.iter().for_each(drop));
     let s = shared.clone();
     if APP.set(App { shared, wishes: Mutex::new(wishes) }).is_ok() {
-        apart(move || tidy(&s, Path::new(&own)));
+        let t = s.clone();
+        if apart(move || t.library.tidy(own.into())) == Some(true) {
+            // Reading them takes a while, and the shelf can be used meanwhile.
+            let _ = std::thread::Builder::new().spawn(move || {
+                apart(move || s.library.put_back(settings::now(), || s.wish(Wish::Event(json!({"type": "shelf"})))))
+            });
+        }
     }
 }
 

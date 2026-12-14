@@ -66,6 +66,11 @@ pub struct Library {
     dir: PathBuf,
     /// One change at a time in this window. [`Library::lock`] is for the other ones.
     busy: Mutex<()>,
+    /// Where copies of added books are, and whether the list was looked at ([`Library::missing`]).
+    #[cfg(any(test, not(windows)))]
+    own: std::sync::OnceLock<PathBuf>,
+    #[cfg(any(test, not(windows)))]
+    sure: std::sync::atomic::AtomicBool,
 }
 
 /// Opens a file so that others can't, or not for writing (`share`), as Windows does it. On Android
@@ -87,7 +92,14 @@ impl Library {
     pub fn new(dir: PathBuf) -> Self {
         let _ = std::fs::create_dir_all(dir.join("covers"));
         let _ = std::fs::create_dir_all(dir.join("marks"));
-        let me = Self { dir, busy: Mutex::new(()) };
+        let me = Self {
+            dir,
+            busy: Mutex::new(()),
+            #[cfg(any(test, not(windows)))]
+            own: Default::default(),
+            #[cfg(any(test, not(windows)))]
+            sure: Default::default(),
+        };
         me.after_crash();
         me
     }
@@ -149,6 +161,11 @@ impl Library {
     pub fn change<T>(&self, f: impl FnOnce(&mut Shelf) -> T) -> Result<T, String> {
         let _busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
         let _lock = self.lock()?;
+        // A list that broke may not be replaced before it is written down which books it lost.
+        #[cfg(any(test, not(windows)))]
+        if self.own.get().is_some() && !self.sure.load(std::sync::atomic::Ordering::Relaxed) {
+            self.missing()?;
+        }
         // Writing over a list that can't be read would throw it away.
         let mut s = self.read().ok_or(BUSY)?;
         let out = f(&mut s);
@@ -161,6 +178,124 @@ impl Library {
         }
         write_safely(&self.list(), &b, None).inspect_err(|e| note(Problem::ShelfSave, e)).map_err(|e| format!("The bookshelf couldn't be saved: {e}"))?;
         Ok(out)
+    }
+
+    // ---- copies nobody else has
+    //
+    // On Android, an added book is copied into a folder of its own, and often that is the only copy.
+    // Those the list doesn't know are cleared away after a while. But a list that broke is followed
+    // by its copy from some other day, which doesn't know the newest books. So their folders are
+    // written down first ("missing.json"): they stay until the book is back on the shelf.
+
+    /// `own`: where the folders with the copies are. Clears away those that nobody can get back to
+    /// any more: of books taken off the shelf, and old ones that were replaced by the same book
+    /// under another name. True if books have to come back ([`Library::put_back`]).
+    #[cfg(any(test, not(windows)))]
+    pub fn tidy(&self, own: PathBuf) -> bool {
+        let own = self.own.get_or_init(|| own);
+        // The list can't say what it lost, or that can't be written down: everything stays.
+        let Ok(missing) = self.missing() else { return false };
+        let books = self.shelf().books;
+        for dir in folders(own).unwrap_or_default().into_iter().filter(|d| !books.is_empty() && !missing.contains(d)) {
+            let Some(file) = std::fs::read_dir(&dir).ok().and_then(|mut d| d.next()?.ok()) else {
+                let _ = std::fs::remove_dir(&dir);
+                continue;
+            };
+            let old = || file.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > Duration::from_secs(7 * 86_400));
+            let gone = match books.iter().find(|b| b.path == file.path()) {
+                Some(b) => b.hidden,
+                None => old(),
+            };
+            if gone {
+                let _ = std::fs::remove_file(file.path());
+                let _ = std::fs::remove_dir(&dir);
+            }
+        }
+        !missing.is_empty()
+    }
+
+    /// The folders with copies of books the list lost. Finds out whether it broke, and writes down
+    /// what is missing before anything can be saved over it. An error if either isn't possible.
+    #[cfg(any(test, not(windows)))]
+    fn missing(&self) -> Result<Vec<PathBuf>, String> {
+        use std::io::ErrorKind::NotFound;
+        let (mut missing, mut broke) = match std::fs::read(self.dir.join("missing.json")) {
+            Ok(b) => serde_json::from_slice::<Vec<PathBuf>>(&b).map_or((Vec::new(), true), |m| (m, false)),
+            Err(e) if e.kind() == NotFound => (Vec::new(), false),
+            Err(e) => return Err(e.to_string()),
+        };
+        broke |= match std::fs::read(self.list()) {
+            Ok(b) => serde_json::from_slice::<Shelf>(&b).map_or(true, |s| s.books.is_empty()),
+            Err(e) if e.kind() == NotFound => true,
+            Err(e) => return Err(e.to_string()),
+        };
+        if broke {
+            let all = self.own.get().map_or(Ok(Vec::new()), |own| folders(own)).map_err(|e| e.to_string())?;
+            let books = self.read().ok_or(BUSY)?.books;
+            // One taken off has no copy after the next start. If it's still there, it may have been
+            // put back on the shelf after the list's copy was made.
+            let on: Vec<_> = books.iter().filter(|b| !b.hidden).filter_map(|b| b.path.parent()).collect();
+            let lost: Vec<_> = all.into_iter().filter(|d| !on.contains(&d.as_path()) && !missing.contains(d)).collect();
+            missing.extend(lost);
+            self.set_missing(&missing)?;
+        }
+        self.sure.store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(missing)
+    }
+
+    #[cfg(any(test, not(windows)))]
+    fn set_missing(&self, missing: &[PathBuf]) -> Result<(), String> {
+        let file = self.dir.join("missing.json");
+        if missing.is_empty() {
+            return match std::fs::remove_file(file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                _ => Ok(()),
+            };
+        }
+        let b = serde_json::to_vec(missing).map_err(|e| e.to_string())?;
+        write_safely(&file, &b, None).map_err(|e| e.to_string())
+    }
+
+    /// Puts the books the list lost back on the shelf, one after the other. One that can't be read
+    /// keeps its copy and is tried again at the next start. `news`: the shelf has changed.
+    #[cfg(any(test, not(windows)))]
+    pub fn put_back(&self, now: u64, mut news: impl FnMut()) {
+        let Ok(mut missing) = self.missing() else { return };
+        let trouble = self.trouble();
+        for (i, dir) in missing.clone().into_iter().enumerate() {
+            let back = match std::fs::read_dir(&dir).map(|mut d| d.next()) {
+                Ok(Some(Ok(f))) if trouble.get(&f.path()).is_none_or(|n| *n < 2) => {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.back(f.path(), now))).unwrap_or(false)
+                }
+                Ok(None) => true,
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+                _ => false,
+            };
+            if back {
+                missing.retain(|d| *d != dir);
+                // At once: it may be taken off the shelf again, and then it has to stay off.
+                let _ = self.set_missing(&missing);
+            }
+            if i % 24 == 23 {
+                news();
+            }
+        }
+        news();
+    }
+
+    /// True if this book is on the shelf now.
+    #[cfg(any(test, not(windows)))]
+    fn back(&self, file: PathBuf, now: u64) -> bool {
+        let id = match self.shelf().books.into_iter().find(|b| b.path == file) {
+            Some(b) if !b.hidden => return true,
+            Some(b) => b.id,
+            None => match self.add_all(&[file.clone()], false, now).pop() {
+                Some(Ok(b)) if b.hidden => b.id,
+                Some(Ok(_)) => return true,
+                _ => return false,
+            },
+        };
+        self.change(|s| s.books.iter_mut().filter(|b| b.id == id).for_each(|b| (b.path, b.hidden) = (file.clone(), false))).is_ok()
     }
 
     // ---- books that bring Shorui down
@@ -455,6 +590,23 @@ impl Drop for Trying {
     }
 }
 
+/// The folders in this one.
+#[cfg(any(test, not(windows)))]
+fn folders(own: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let all = match std::fs::read_dir(own) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        all => all?,
+    };
+    let mut out = Vec::new();
+    for e in all {
+        let e = e?;
+        if e.file_type()?.is_dir() {
+            out.push(e.path());
+        }
+    }
+    Ok(out)
+}
+
 fn tag_name(s: &str) -> Option<String> {
     let s: String = s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
     (!s.is_empty()).then_some(s)
@@ -508,6 +660,112 @@ pub(super) fn shrink(bytes: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A shelf on Android whose list broke: no copy is given up, and the books come back.
+    #[test]
+    fn copies_come_back() {
+        let dir = std::env::temp_dir().join(format!("shorui-copies-{}", std::process::id()));
+        let (data, own) = (dir.join("data"), dir.join("own"));
+        let list = data.join("shelf.json");
+        // A copy as the app makes it, but from a month ago.
+        let copy = |folder: &str, name: &str| {
+            let file = own.join(folder).join(name);
+            std::fs::create_dir_all(own.join(folder)).unwrap();
+            std::fs::write(&file, if name.ends_with("txt") { format!("Chapter 1\n\n{name}") } else { "x".into() }).unwrap();
+            let month = std::time::SystemTime::now() - Duration::from_secs(30 * 86_400);
+            std::fs::File::options().write(true).open(&file).unwrap().set_modified(month).unwrap();
+            file
+        };
+        let shown = |l: &Library| {
+            let mut t: Vec<_> = l.shelf().books.into_iter().filter(|b| !b.hidden).map(|b| b.title).collect();
+            t.sort();
+            t.concat()
+        };
+        let kept = || {
+            let mut n: Vec<_> = folders(&own).unwrap().iter().map(|d| d.file_name().unwrap().to_string_lossy().into_owned()).collect();
+            n.sort();
+            n.concat()
+        };
+        let hide = |l: &Library, title: &str, off: bool| l.change(|s| s.books.iter_mut().filter(|b| b.title == title).for_each(|b| b.hidden = off)).unwrap();
+        // A start of the app, with everything that follows.
+        let start = || {
+            let lib = Library::new(data.clone());
+            if lib.tidy(own.clone()) {
+                lib.put_back(1, || ());
+            }
+            lib
+        };
+
+        // The very first start. A first file that can't be read doesn't make the shelf a broken one.
+        let lib = start();
+        let bad = copy("x", "x.epub");
+        assert!(lib.add_all(&[bad], true, 1)[0].is_err());
+        let lib = start();
+        lib.add_all(&[copy("a", "a.txt")], true, 1);
+        hide(&lib, "a", true);
+        // The list's copy knows only that one, as taken off.
+        std::fs::copy(&list, data.join("shelf.bak")).unwrap();
+        hide(&lib, "a", false);
+        lib.add_all(&[copy("b", "b.txt"), copy("c", "c.txt")], true, 2);
+        assert_eq!((shown(&start()).as_str(), kept().as_str()), ("abc", "abcx"));
+
+        for broken in [Some("{"), Some(""), Some("{}"), None] {
+            match broken {
+                Some(text) => std::fs::write(&list, text).unwrap(),
+                None => std::fs::remove_file(&list).unwrap(),
+            }
+            // Ended before anything came back, after the list was saved again.
+            let lib = Library::new(data.clone());
+            assert!(lib.tidy(own.clone()));
+            lib.change(|s| s.folders.clear()).unwrap();
+            assert_eq!(kept(), "abcx");
+            assert_eq!((shown(&start()).as_str(), kept().as_str()), ("abc", "abcx"), "{broken:?}");
+        }
+        // Without the list's copy, too.
+        std::fs::remove_file(&list).unwrap();
+        std::fs::remove_file(data.join("shelf.bak")).unwrap();
+        assert_eq!((shown(&start()).as_str(), kept().as_str()), ("abc", "abcx"));
+        // One copy stays missing, and all is as ever for the others: a replaced one is cleared away,
+        // and so is one taken off, which doesn't come back.
+        assert!(data.join("missing.json").exists());
+        copy("d", "b.txt");
+        hide(&start(), "c", true);
+        assert_eq!((shown(&start()).as_str(), kept().as_str()), ("ab", "abx"));
+        assert_eq!((shown(&start()).as_str(), kept().as_str()), ("ab", "abx"));
+
+        // The list's copy knows a book only as taken off, under the name of a copy long gone.
+        hide(&start(), "a", true);
+        std::fs::copy(&list, data.join("shelf.bak")).unwrap();
+        std::fs::remove_dir_all(own.join("a")).unwrap();
+        let again = copy("e", "a.txt");
+        std::fs::write(&list, "{").unwrap();
+        let lib = start();
+        assert_eq!((shown(&lib).as_str(), kept().as_str()), ("ab", "bex"));
+        assert!(lib.shelf().books.iter().any(|b| b.path == again));
+
+        // While it can't be written down what is missing, nothing is cleared away or saved.
+        std::fs::remove_file(data.join("shelf.bak")).unwrap();
+        std::fs::write(&list, "{").unwrap();
+        std::fs::remove_file(data.join("missing.json")).unwrap();
+        std::fs::create_dir(data.join("missing.json")).unwrap();
+        let lib = start();
+        assert!(lib.change(|s| s.folders.clear()).is_err());
+        assert_eq!(kept(), "bex");
+        std::fs::remove_dir(data.join("missing.json")).unwrap();
+        // It works again, and the same Shorui saves something.
+        lib.change(|s| s.folders.clear()).unwrap();
+        assert_eq!((shown(&start()).as_str(), kept().as_str()), ("ab", "bex"));
+        // A list that can't be read says nothing about what is missing.
+        #[cfg(windows)]
+        {
+            let held = alone(std::fs::File::options().read(true), 0).open(&list).unwrap();
+            copy("f", "f.txt");
+            start();
+            assert_eq!(kept(), "befx");
+            drop(held);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn keeps_books() {
