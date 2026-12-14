@@ -1,7 +1,10 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicIsize, AtomicU8, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -964,6 +967,8 @@ pub struct App {
     first_frame: Option<Duration>,
     selftest: Option<SelfTest>,
     clipboard: Option<String>,
+    copied: Arc<Copied>,
+    say_copied: bool,
     last_copied: Option<String>,
     settings: Settings,
     settings_open: bool,
@@ -1008,6 +1013,41 @@ pub struct App {
     converter: Converter,
 }
 
+/// Where `ForWindows` copies from, and what became of it.
+#[derive(Default)]
+struct Copied {
+    window: AtomicIsize,
+    result: AtomicU8,
+}
+
+const NOTHING: u8 = 0;
+const WORKED: u8 = 1;
+const FAILED: u8 = 2;
+
+/// Hands all that is copied to Windows. egui is built without its clipboard part, so without this it
+/// would stay inside Shorui. After the pass, as text chosen in a label is copied only at its end.
+struct ForWindows(Arc<Copied>);
+
+impl egui::Plugin for ForWindows {
+    fn debug_name(&self) -> &'static str {
+        "for Windows"
+    }
+
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        let text = output.platform_output.commands.iter().rev().find_map(|c| match c {
+            egui::OutputCommand::CopyText(text) => Some(text),
+            _ => None,
+        });
+        let Some(text) = text else { return };
+        let window = Some(self.0.window.load(Ordering::Relaxed)).filter(|w| *w != 0);
+        let worked = crate::problem_page::copy(text, window);
+        self.0.result.store(if worked { WORKED } else { FAILED }, Ordering::Relaxed);
+        if !worked {
+            ctx.request_repaint();
+        }
+    }
+}
+
 impl App {
     /// `launch.files` were already sent to the worker as `Req::Open` with ids 1..=n, so PDFium loads
     /// and parses them while the window is still being created.
@@ -1021,6 +1061,8 @@ impl App {
     ) -> Self {
         let created = t0.elapsed();
         theme::apply(&cc.egui_ctx);
+        let copied = Arc::new(Copied::default());
+        cc.egui_ctx.add_plugin(ForWindows(copied.clone()));
         let themed = t0.elapsed();
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let mut settings = Settings::load();
@@ -1068,6 +1110,8 @@ impl App {
             first_frame: None,
             selftest,
             clipboard: None,
+            copied,
+            say_copied: false,
             last_copied: None,
             settings,
             settings_open: launch.show_settings,
@@ -1476,11 +1520,22 @@ impl App {
         }
     }
 
-    /// For other programs, and through egui for Shorui's own fields, which read only that.
-    fn copy(&mut self, ctx: &egui::Context, text: String, now: f64) {
-        let copied = crate::problem_page::copy(&text, self.hwnd);
+    /// Says so once it worked, in the next frame (`ForWindows`).
+    fn copy(&mut self, ctx: &egui::Context, text: String) {
         ctx.copy_text(text);
-        self.say(if copied { "Copied." } else { crate::problem_page::NOT_COPIED }, !copied, now);
+        self.say_copied = true;
+        ctx.request_repaint();
+    }
+
+    /// What became of the last copy. Text from a field or a label says something only if it didn't work.
+    fn copied(&mut self, now: f64) {
+        match self.copied.result.swap(NOTHING, Ordering::Relaxed) {
+            NOTHING => return,
+            FAILED => self.say(crate::problem_page::NOT_COPIED, true, now),
+            _ if self.say_copied => self.say("Copied.", false, now),
+            _ => {}
+        }
+        self.say_copied = false;
     }
 
     fn say(&mut self, text: impl Into<String>, error: bool, now: f64) {
@@ -1999,7 +2054,7 @@ impl App {
                     }
                 }
                 Action::CopyText(text) => {
-                    self.copy(ctx, text, now);
+                    self.copy(ctx, text);
                 }
                 Action::OpenLink(link) => {
                     if menu::opens(&link) {
@@ -4496,6 +4551,7 @@ impl eframe::App for App {
                 // First frame, before the window is shown: put it back where it was.
                 None => {
                     self.hwnd = crate::window::hwnd(frame);
+                    self.copied.window.store(self.hwnd.unwrap_or(0), Ordering::Relaxed);
                     if let (Some(h), Some(p)) = (self.hwnd, self.settings.window) {
                         crate::window::restore(h, p);
                     }
@@ -4526,8 +4582,9 @@ impl eframe::App for App {
             }
         }
         self.drain(now);
+        self.copied(now);
         if let Some(text) = self.clipboard.take() {
-            self.copy(&ctx, text, now);
+            self.copy(&ctx, text);
         }
 
         let mut actions = Vec::new();
