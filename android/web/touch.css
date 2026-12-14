@@ -23,6 +23,9 @@
 /* ---- shelf ---- */
 .touch #shelf { padding: var(--top) var(--right) 0 var(--left); background: var(--bg-200); }
 .touch .tools { padding: 8px 12px; }
+/* Without books only the settings are left: updates and problems are there. */
+.touch .tools.bare { display: flex; justify-content: flex-end; }
+.touch .tools.bare > :not(:last-child) { display: none; }
 .touch .body { background: #000; padding: 16px 12px calc(24px + var(--bottom)); }
 .touch .across { position: relative; background: #000; }
 .touch .side { width: 260px; max-width: 80%; padding-bottom: calc(16px + var(--bottom)); }
@@ -37,7 +40,19 @@
 .about output { color: var(--muted); min-height: 24px; margin: 4px 0 8px; }
 .about label { display: flex; align-items: center; min-height: 44px; margin-bottom: 8px; }
 .about input { width: 20px; height: 20px; margin: 0 12px 0 0; accent-color: var(--accent); }
-.about .row { justify-content: flex-end; }
+.about .row { justify-content: flex-end; flex-wrap: wrap; }
+.touch .popup.sheet.tall { max-height: calc(100vh - 48px - var(--top)); }
+.problems { line-height: 1.4; }
+.problems > *, .problems .entry-box p { margin: 0; }
+.problems > * + * { margin-top: 4px; }
+.problems small { display: block; color: var(--muted); }
+.problems .entry-box { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-100); }
+.problems .fix { color: var(--muted); }
+.problems pre { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-100); font: 12px/1.4 monospace; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+.problems label { display: flex; align-items: center; min-height: 44px; }
+.problems input { flex: none; width: 20px; height: 20px; margin: 0 12px 0 0; accent-color: var(--accent); }
+.problems .did { min-height: 1.4em; }
+.problems .failed { color: var(--danger); }
 
 /* ---- reader ---- */
 .touch #reader header { height: calc(56px + var(--top)); padding: var(--top) calc(4px + var(--right)) 0 calc(4px + var(--left)); }

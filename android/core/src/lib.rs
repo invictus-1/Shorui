@@ -68,6 +68,7 @@ use jni::{
     sys::{jboolean, jbyteArray, jint, jstring},
 };
 use serde_json::{Value, json};
+use shorui_problems::{self as problems, Detail, Problem};
 
 struct App {
     shared: Arc<Shared>,
@@ -81,10 +82,15 @@ fn text(env: &mut JNIEnv, s: &JString) -> Option<String> {
 }
 
 /// Books are read on a thread of their own, with room for deeply nested ones. One that makes it
-/// panic is refused.
+/// panic is refused. The problem log hears of that as of any file that can't be read.
 fn apart<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-    let run = move || std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok();
-    std::thread::Builder::new().name("books".into()).stack_size(8 << 20).spawn(run).ok()?.join().ok()?
+    let run = move || std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|_| problems::unreadable()).ok();
+    std::thread::Builder::new().name(books::THREAD.into()).stack_size(8 << 20).spawn(run).ok()?.join().ok()?
+}
+
+/// A panic on this thread is caught by `apart`, and so no crash.
+fn caught() -> bool {
+    std::thread::current().name() == Some(books::THREAD)
 }
 
 /// Copies that nobody can get back to any more: of books taken off the shelf, and old ones that
@@ -118,6 +124,8 @@ pub extern "system" fn Java_io_github_invictus1_shorui_Native_start(mut env: JNI
     if APP.get().is_some() || !books::files::init(&mut env, class) {
         return;
     }
+    // Android ends apps without telling them, so there is no notice of that here, and no `finish`.
+    problems::start(Path::new(&data), caught);
     let (send, wishes) = channel();
     let shared = Shared::new(PathBuf::from(data).join("books"), move |w| {
         let _ = send.send(w);
@@ -140,12 +148,49 @@ pub extern "system" fn Java_io_github_invictus1_shorui_Native_serve(mut env: JNI
     let query = if query.is_null() { None } else { text(&mut env, &query) };
     let body = if api.is_null() { None } else { env.convert_byte_array(&api).ok() };
     let s = app.shared.clone();
-    let a: Answer = apart(move || serve(&s, &Ask { path: &path, query: query.as_deref(), api: body.as_deref() })).unwrap_or_else(|| fail(book::DAMAGED));
+    let a: Answer = if let ("/api/problems", Some(wish)) = (path.as_str(), &body) { problem_page(wish) } else { apart(move || serve(&s, &Ask { path: &path, query: query.as_deref(), api: body.as_deref() })).unwrap_or_else(|| fail(book::DAMAGED)) };
     let headers: serde_json::Map<String, Value> = a.headers().into_iter().map(|(k, v)| (k.to_string(), v.into())).collect();
     let mut out = json!({"code": a.code, "mime": a.mime, "headers": headers}).to_string().into_bytes();
     out.push(b'\n');
     out.extend_from_slice(&a.bytes);
     env.byte_array_from_slice(&out).map_or(none, |b| b.into_raw())
+}
+
+/// The page Settings, Problems (ui/shelf.js): does what it wants, and tells how the list is now.
+/// Only our own page gets here, as with everything that comes with a body.
+fn problem_page(wish: &[u8]) -> Answer {
+    let wish: Value = serde_json::from_slice(wish).unwrap_or_default();
+    let done = match wish["do"].as_str() {
+        Some("clear") => problems::clear(),
+        Some("on") => problems::set_on(true),
+        Some("off") => problems::set_on(false),
+        _ => true,
+    };
+    // The list first: it reads the file again if that failed before, and so decides what is on.
+    let list: Vec<Value> = problems::list()
+        .into_iter()
+        .map(|e| json!({"when": e.when, "version": e.version, "place": e.place, "what": e.what, "fix": e.fix, "code": e.code, "detail": e.detail, "spot": e.spot, "times": e.times}))
+        .collect();
+    let mut a = fail("");
+    a.code = 200;
+    a.bytes = json!({"done": done, "on": problems::is_on(), "list": list, "report": problems::report()}).to_string().into_bytes().into();
+    a
+}
+
+/// What only Kotlin can know of. It gives a number of `Problem`'s, and GitHub's answer or 0: never a text.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_invictus1_shorui_Native_problem(_: JNIEnv, _: JClass, code: jint, answer: jint) {
+    use Problem::*;
+    let known = [Crash, PageStart, PageStopped, Open, Save, Reach, Answer, UpdateDownload, UpdateSave, UpdateRefused, UpdateStart, Clipboard];
+    let Some(problem) = known.into_iter().find(|p| *p as jint == code) else { return };
+    let answer = u16::try_from(answer).ok().filter(|a| (100..=599).contains(a));
+    match (problem, answer) {
+        (Open, _) => problems::unreadable(),
+        (Save, _) => problems::not_made(),
+        // Limited, or down for now. Anything else says what it was asked for.
+        (_, Some(a @ (403 | 429 | 500..))) => problems::answered(a),
+        (_, a) => problems::note(problem, a.map_or(Detail::None, Detail::Http)),
+    }
 }
 
 /// Waits for the next thing the page or the engine wants, as JSON.

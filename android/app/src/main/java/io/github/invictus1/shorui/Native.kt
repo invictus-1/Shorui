@@ -12,7 +12,36 @@ import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.util.UUID
+
+/** Numbers of the problem log (problems/src/problem_list.rs) for what only this side knows of. They are all
+ * it gets, with GitHub's answer: never a text, which could name a book. */
+object Problem {
+    const val CRASH = 1
+    const val PAGE_START = 6
+    const val PAGE_STOPPED = 7
+    const val OPEN = 10
+    const val SAVE = 20
+    const val REACH = 40
+    const val ANSWER = 43
+    const val UPDATE_DOWNLOAD = 44
+    const val UPDATE_SAVE = 45
+    const val UPDATE_REFUSED = 46
+    const val UPDATE_START = 47
+    const val CLIPBOARD = 51
+
+    /** `other` is what it is when the exception doesn't say. */
+    fun note(e: Exception, other: Int) = when {
+        e !is Stop -> Native.problem(other, 0)
+        e.problem != 0 -> Native.problem(e.problem, e.answer)
+        else -> {}
+    }
+}
+
+/** Why something wasn't done: words for the screen, and a number for the problem log, or 0 for what is
+ * no problem, such as a file Shorui isn't for. */
+class Stop(text: String, val problem: Int = 0, val answer: Int = 0) : Exception(text)
 
 /** The book engine (android/core). */
 object Native {
@@ -26,11 +55,18 @@ object Native {
     @JvmStatic external fun add(files: String, read: Boolean)
     @JvmStatic external fun addFolder(folder: String)
     @JvmStatic external fun insert(file: String, at: Int)
+    @JvmStatic external fun problem(code: Int, answer: Int)
 
     /** Passes on what the page and the engine want, for as long as the app lives. */
     fun listen(tell: (JSONObject) -> Unit) {
         if (started) return
         started = true
+        // A crash on this side: the log gets to know that there was one.
+        val then = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            try { problem(Problem.CRASH, 0) } catch (_: Throwable) {}
+            then?.uncaughtException(t, e)
+        }
         Thread({ while (true) tell(JSONObject(next() ?: break)) }, "wishes").apply { isDaemon = true }.start()
     }
 
@@ -106,18 +142,20 @@ object Files {
     private fun ending(type: String?): String? =
         type?.let { kinds[it.lowercase()] ?: MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }?.takeIf { known.containsMatchIn(".$it") }
 
+    private fun full() = Stop("There is no room for the book.", Problem.SAVE)
+
     /** `said` is the kind the other app gave, for files Android itself knows nothing about. */
     fun copy(c: Context, u: Uri, said: String? = null): File {
         // Never one of our own files, which another app could name to have a look at it.
-        if (u.scheme != "content" || u.authority?.startsWith(c.packageName) == true) throw Exception("Open this book from a file manager, or with \"Add books\".")
+        if (u.scheme != "content" || u.authority?.startsWith(c.packageName) == true) throw Stop("Open this book from a file manager, or with \"Add books\".")
         var name = clean(name(u) ?: u.lastPathSegment?.substringAfterLast('/') ?: "Book").takeLast(120)
         if (!known.containsMatchIn(name)) {
-            val end = ending(c.contentResolver.getType(u)) ?: ending(said) ?: throw Exception("$name: Shorui doesn't know this kind of file.")
+            val end = ending(c.contentResolver.getType(u)) ?: ending(said) ?: throw Stop("$name: Shorui doesn't know this kind of file.")
             name += ".$end"
         }
         name = name.trimStart('.').ifEmpty { "Book" }
         val dir = File(own(c), UUID.randomUUID().toString())
-        if (!dir.mkdirs()) throw Exception("There is no room for the book.")
+        if (!dir.mkdirs()) throw full()
         val to = File(dir, name)
         try {
             val input = c.contentResolver.openInputStream(u) ?: throw Exception("$name can't be read.")
@@ -129,8 +167,8 @@ object Files {
                         val n = i.read(b)
                         if (n < 0) break
                         all += n
-                        if (all > MOST) throw Exception("$name is too large.")
-                        o.write(b, 0, n)
+                        if (all > MOST) throw Stop("$name is too large.")
+                        try { o.write(b, 0, n) } catch (_: IOException) { throw full() }
                     }
                 }
             }

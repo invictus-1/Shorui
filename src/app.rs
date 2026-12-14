@@ -16,6 +16,7 @@ use crate::{
     convert::{self, window::Window as Converter},
     menu, neural,
     ocr::Kind,
+    problem_page::{self, ProblemPage},
     render::{DocId, Edit, Gens, Link, Markup, OutlineItem, PageText, Req, Resp, TILE, line_rects},
     settings::{self, OpenZoom, Settings},
     single,
@@ -872,6 +873,8 @@ pub struct Launch {
     pub show_settings: bool,
     /// Files later Shoruis were started with.
     pub inbox: std::sync::mpsc::Receiver<PathBuf>,
+    /// The last run ended without closing.
+    pub ended_badly: bool,
 }
 
 /// Which recent files still exist. Asked on other threads, because a network drive that is gone
@@ -964,6 +967,9 @@ pub struct App {
     last_copied: Option<String>,
     settings: Settings,
     settings_open: bool,
+    problems: ProblemPage,
+    /// Shorui ended without closing, and nobody was told yet: what to say.
+    ended_badly: Option<&'static str>,
     update: Update,
     update_tx: std::sync::mpsc::Sender<Update>,
     update_rx: std::sync::mpsc::Receiver<Update>,
@@ -1065,6 +1071,8 @@ impl App {
             last_copied: None,
             settings,
             settings_open: launch.show_settings,
+            problems: ProblemPage::default(),
+            ended_badly: launch.ended_badly.then_some("Shorui ended without closing last time. Settings, Problems has a list of what went wrong."),
             update: Update::Idle,
             update_tx,
             update_rx,
@@ -1150,7 +1158,7 @@ impl App {
                 app.update = Update::Checking;
             }
             app.quiet_check = true;
-            updates::check(app.update_tx.clone(), cc.egui_ctx.clone());
+            updates::check(false, app.update_tx.clone(), cc.egui_ctx.clone());
         }
         app
     }
@@ -1254,7 +1262,10 @@ impl App {
                     if let Some(p) = dialog.set_file_name(format!("{}.md", name.trim())).save_file() {
                         books.say(&match settings::write_safely(&p, text.as_bytes(), None) {
                             Ok(()) => "Notes saved.".to_string(),
-                            Err(e) => format!("The notes couldn't be saved: {e}"),
+                            Err(e) => {
+                                shorui_problems::not_saved(&e);
+                                format!("The notes couldn't be saved: {e}")
+                            }
                         });
                     }
                 }
@@ -1287,10 +1298,13 @@ impl App {
                     let name: String = name.chars().map(|c| if c.is_control() || "\\/:*?\"<>|".contains(c) { ' ' } else { c }).collect();
                     let ending = name.rsplit('.').next().unwrap_or("pdf").to_string();
                     if let Some(p) = rfd::FileDialog::new().add_filter(ending.to_uppercase(), &[&ending]).set_file_name(name.trim()).save_file() {
-                        let saved = std::fs::read(&file).map_err(|e| e.to_string()).and_then(|b| settings::write_safely(&p, &b, None).map_err(|e| e.to_string()));
+                        let saved = std::fs::read(&file).and_then(|b| settings::write_safely(&p, &b, None));
                         books.say(&match saved {
                             Ok(()) => "Saved.".to_string(),
-                            Err(e) => format!("The copy couldn't be saved: {e}"),
+                            Err(e) => {
+                                shorui_problems::not_saved(&e);
+                                format!("The copy couldn't be saved: {e}")
+                            }
                         });
                     }
                 }
@@ -3489,6 +3503,33 @@ impl App {
         }
     }
 
+    /// Shorui, or another window that kept the list of problems, ended without closing. Says so once, after
+    /// anything more pressing.
+    fn ended_badly_notice(&mut self, ctx: &egui::Context, now: f64) {
+        const SETTLED: f64 = 1.5;
+        if self.ended_badly.is_none() && shorui_problems::another_crashed() {
+            self.ended_badly = Some("Another Shorui window ended without closing. Settings, Problems has a list of what went wrong.");
+        }
+        let Some(text) = self.ended_badly else { return };
+        let opened = self.first_frame.map_or(0.0, |f| (self.t0.elapsed() - f).as_secs_f64());
+        if opened < SETTLED {
+            return ctx.request_repaint_after(Duration::from_secs_f64(SETTLED - opened));
+        }
+        let asking = self.confirm.is_some() || self.password_prompt.is_some() || self.note_prompt.is_some() || !self.locked.is_empty();
+        let covered = self.settings_open || self.converter.open || self.update_popup || self.present.is_some() || self.full;
+        if asking || covered || self.toast.is_some() || self.fatal.is_some() {
+            return;
+        }
+        self.ended_badly = None;
+        match self.books.as_ref().filter(|b| self.books_open && !b.failed) {
+            Some(b) => b.say(text),
+            None => {
+                self.toast = Some(Toast { text: text.into(), until: now + 10.0, error: false });
+                ctx.request_repaint();
+            }
+        }
+    }
+
     fn settings_window(&mut self, ctx: &egui::Context) {
         if !self.settings_open {
             return;
@@ -3514,6 +3555,10 @@ impl App {
         let modal = egui::Modal::new(Id::unique("settings")).frame(theme::modal_frame()).show(ctx, |ui| {
             ui.set_width(460.0);
             ui.spacing_mut().item_spacing.y = SPACE_2;
+            if self.problems.open {
+                close = self.problems.ui(ui, max_h);
+                return;
+            }
             ui.label(RichText::new("Settings").font(theme::title()));
             egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
             ui.set_width(452.0);
@@ -3677,7 +3722,7 @@ impl App {
                         self.update = Update::Checking;
                         self.quiet_check = false;
                         self.settings.last_check = settings::now();
-                        updates::check(self.update_tx.clone(), ctx.clone());
+                        updates::check(true, self.update_tx.clone(), ctx.clone());
                     }
                     let (text, color) = match state {
                         Update::UpToDate => ("You have the latest version.".to_string(), INK_MUTED),
@@ -3692,6 +3737,12 @@ impl App {
                     .font(theme::caption())
                     .color(INK_MUTED),
             );
+
+            section(ui, "Problems");
+            if ui.add(plain("Show problems")).clicked() {
+                self.problems.open = true;
+            }
+            ui.label(RichText::new(problem_page::SHORT).font(theme::caption()).color(INK_MUTED));
 
             section(ui, "About");
             ui.horizontal(|ui| {
@@ -3731,6 +3782,7 @@ impl App {
         }
         if close || modal.should_close() {
             self.settings_open = false;
+            self.problems = ProblemPage::default();
         }
         if self.settings != before {
             self.settings.save();
@@ -4355,8 +4407,8 @@ impl App {
 update check as 0.0.1: {}
 ",
                         settings::VERSION,
-                        describe(updates::latest_release(settings::VERSION)),
-                        describe(updates::latest_release("0.0.1"))
+                        describe(updates::latest_release(settings::VERSION, false)),
+                        describe(updates::latest_release("0.0.1", false))
                     );
                 }
                 let _ = std::fs::write(t.dir.join("log.txt"), &t.log);
@@ -4421,9 +4473,14 @@ impl eframe::App for App {
         };
         self.settings.books = self.books_open;
         self.settings.save();
-        if let Some(setup) = self.setup.take() {
-            let _ = std::process::Command::new(setup).spawn();
+        if let Some(setup) = self.setup.take()
+            && let Err(e) = shorui_problems::quietly(|| std::process::Command::new(setup).spawn())
+        {
+            shorui_problems::note(shorui_problems::Problem::UpdateStart, &e);
         }
+        // Last, or what fails above would be missing in the list. It takes a moment at most, and the setup
+        // waits for a click before it needs Shorui's files.
+        shorui_problems::finish();
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
@@ -4439,6 +4496,9 @@ impl eframe::App for App {
                     }
                     if let (Some(h), true) = (self.hwnd, self.settings.first) {
                         single::set_window(h);
+                    }
+                    if let Some(h) = self.hwnd {
+                        shorui_problems::at_sign_out(h);
                     }
                 }
                 // Keep track of where it is, so it can be saved when Shorui closes. Presentation
@@ -4530,6 +4590,7 @@ impl eframe::App for App {
         self.settings_window(&ctx);
         self.modals(&ctx);
         self.update_popup(&ctx);
+        self.ended_badly_notice(&ctx, now);
         self.toast(&ctx);
         self.apply(&ctx, actions);
         if let Some((id, ..)) = self.present {

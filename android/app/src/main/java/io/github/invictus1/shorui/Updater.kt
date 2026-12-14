@@ -17,6 +17,7 @@ import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.KeyStore
@@ -55,6 +56,7 @@ class Updater(private val activity: Activity, private val page: (JSONObject) -> 
 
     private fun ask(i: Intent) = try { activity.startActivity(i) } catch (e: Exception) {
         busy = false
+        Native.problem(Problem.UPDATE_START, 0)
         notify("error", e.message ?: "not installed")
     }
 
@@ -121,12 +123,13 @@ class Updater(private val activity: Activity, private val page: (JSONObject) -> 
             }
             val save = JSONObject().put("checked", System.currentTimeMillis() / 1000).put("latest", version).put("apk", apk)
             data.mkdirs()
-            state.writeText(save.toString())
+            try { state.writeText(save.toString()) } catch (e: IOException) { throw Stop(e.message ?: "can't save", Problem.SAVE) }
             when {
                 newer(version, current) && apk.isNotEmpty() -> notify("available", version)
                 !quiet -> notify("current", current)
             }
         } catch (e: Exception) {
+            Problem.note(e, if (e is IOException) Problem.REACH else Problem.ANSWER)
             if (!quiet) notify("error", e.message ?: e.javaClass.simpleName)
         }
     }
@@ -141,12 +144,16 @@ class Updater(private val activity: Activity, private val page: (JSONObject) -> 
         busy = true
         thread {
             val apk = File(activity.cacheDir, "Shorui.apk")
+            var step = Problem.UPDATE_DOWNLOAD
             try {
                 download(url, apk) { pct -> notify("downloading", version, pct.toString()) }
                 notify("verifying", version)
+                step = Problem.UPDATE_REFUSED
                 verify(apk, version)
+                step = Problem.UPDATE_START
                 commit(apk)
             } catch (e: Exception) {
+                Problem.note(e, step)
                 busy = false
                 notify("error", e.message ?: e.javaClass.simpleName)
             } finally {
@@ -209,6 +216,11 @@ class Updater(private val activity: Activity, private val page: (JSONObject) -> 
                 PackageInstaller.STATUS_SUCCESS -> busy = false
                 else -> {
                     busy = false
+                    when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, 0)) {
+                        PackageInstaller.STATUS_FAILURE_ABORTED -> {} // "Cancel" in Android's question
+                        PackageInstaller.STATUS_FAILURE_STORAGE -> Native.problem(Problem.UPDATE_SAVE, 0)
+                        else -> Native.problem(Problem.UPDATE_START, 0)
+                    }
                     val why = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
                     notify("error", if (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, 0) == PackageInstaller.STATUS_FAILURE_ABORTED) "cancelled" else (why ?: "not installed"))
                 }
@@ -264,7 +276,7 @@ class Updater(private val activity: Activity, private val page: (JSONObject) -> 
     private fun get(url: String): ByteArray {
         val c = connect(url)
         try {
-            if (c.responseCode != 200) throw Exception("GitHub answered ${c.responseCode}")
+            if (c.responseCode != 200) throw Stop("GitHub answered ${c.responseCode}", Problem.ANSWER, c.responseCode)
             return c.inputStream.use { it.readBytes() }
         } finally { c.disconnect() }
     }
@@ -272,7 +284,7 @@ class Updater(private val activity: Activity, private val page: (JSONObject) -> 
     private fun download(url: String, to: File, progress: (Int) -> Unit) {
         val c = connect(url)
         try {
-            if (c.responseCode != 200) throw Exception("download failed (${c.responseCode})")
+            if (c.responseCode != 200) throw Stop("download failed (${c.responseCode})", Problem.UPDATE_DOWNLOAD, c.responseCode)
             val total = c.contentLengthLong
             var got = 0L
             var shown = -1
@@ -283,7 +295,7 @@ class Updater(private val activity: Activity, private val page: (JSONObject) -> 
                     while (true) {
                         val n = input.read(buf)
                         if (n < 0) break
-                        out.write(buf, 0, n)
+                        try { out.write(buf, 0, n) } catch (e: IOException) { throw Stop(e.message ?: "can't save the download", Problem.UPDATE_SAVE) }
                         got += n
                         val pct = if (total > 0) (got * 100 / total).toInt() else 0
                         if (pct != shown) { shown = pct; progress(pct) }
@@ -291,7 +303,7 @@ class Updater(private val activity: Activity, private val page: (JSONObject) -> 
                 }
             }
             if (total > 0 && got != total) throw Exception("download cut off")
-            if (!part.renameTo(to)) throw Exception("can't save the download")
+            if (!part.renameTo(to)) throw Stop("can't save the download", Problem.UPDATE_SAVE)
         } finally { c.disconnect() }
     }
 

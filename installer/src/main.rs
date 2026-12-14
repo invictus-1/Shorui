@@ -11,6 +11,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod forget;
 #[allow(dead_code)]
 #[path = "../../src/theme.rs"]
 mod theme;
@@ -39,6 +40,8 @@ use windows::{
     },
     core::{GUID, HSTRING, Interface},
 };
+
+use shorui_problems::quietly;
 
 use egui::{Color32, CornerRadius, Id, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use theme::*;
@@ -281,11 +284,28 @@ fn register(o: &Opts, exe: &Path, uninstaller: &Path, size: u64) -> std::io::Res
     Ok(())
 }
 
-fn uninstall(o: &Opts, progress: &dyn Fn(&str, f32)) -> Result<(), String> {
+/// Says what had to stay, or nothing.
+fn uninstall(o: &Opts, progress: &dyn Fn(&str, f32)) -> Result<String, String> {
+    uninstall_as(o, shorui_problems::raised(), progress)
+}
+
+fn uninstall_as(o: &Opts, admin: bool, progress: &dyn Fn(&str, f32)) -> Result<String, String> {
     progress("Removing Shorui", 0.15);
+    // Anyone could have put the link there, to lead an administrator's rights to a folder that isn't theirs.
+    let dir = std::path::absolute(&o.dir).unwrap_or_else(|_| o.dir.clone());
+    if admin && std::fs::symlink_metadata(&dir).is_ok() && !forget::no_links(&dir.join("shorui.exe")) {
+        return Err(format!("{} leads to another folder through a link, so with administrator rights nothing was removed. Uninstall Shorui from Windows' settings instead.", o.dir.display()));
+    }
+    // The same for what Shorui kept, and before anything goes: afterwards there would be no uninstaller left.
+    let data = std::env::var_os("LOCALAPPDATA").filter(|_| o.register).map(|d| PathBuf::from(d).join("Shorui"));
+    if let Some(d) = data.as_ref().filter(|d| admin && std::fs::symlink_metadata(d).is_ok() && !forget::no_links(&d.join("x"))) {
+        return Err(format!("{} leads to another folder through a link, so with administrator rights nothing was removed. Uninstall Shorui from Windows' settings instead.", d.display()));
+    }
+    let mut left = String::new();
     for name in ["shorui.exe", "pdfium.dll"].into_iter().chain(RUNTIME.map(|(name, _)| name)) {
         let path = o.dir.join(name);
-        if path.exists() {
+        // Asked every time: a link could have been put there in between.
+        if path.exists() && (!admin || forget::no_links(&dir.join(name))) {
             std::fs::remove_file(&path).map_err(|e| {
                 if matches!(e.raw_os_error(), Some(32) | Some(5)) {
                     "Shorui is open. Close it and try again.".to_string()
@@ -295,18 +315,17 @@ fn uninstall(o: &Opts, progress: &dyn Fn(&str, f32)) -> Result<(), String> {
             })?;
         }
     }
-    for (name, _) in LICENSES {
-        let _ = std::fs::remove_file(o.dir.join("licenses").join(name));
+    let licenses = o.dir.join("licenses");
+    // If it's a link, only that goes.
+    for (name, _) in LICENSES.iter().filter(|_| !forget::is_link(&licenses)) {
+        let _ = std::fs::remove_file(licenses.join(name));
     }
-    let _ = std::fs::remove_dir(o.dir.join("licenses"));
+    let _ = std::fs::remove_dir(licenses);
     if o.register {
-        // Text read from scans, the neural engine, and what WebView2 kept. Settings and the
-        // bookshelf stay, for a later install.
-        if let Some(data) = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Shorui")) {
-            for folder in ["ocr-cache", "ocr", "webview"] {
-                let _ = std::fs::remove_dir_all(data.join(folder));
-            }
-            let _ = std::fs::remove_dir(data);
+        // The list of problems, text read from scans, the neural engine, and what WebView2 kept.
+        // Settings and the bookshelf stay, for a later install.
+        if let Some(data) = data {
+            left = forget::forget(&data, admin);
         }
         progress("Removing shortcuts", 0.6);
         for link in [start_menu_link(), desktop_link()].into_iter().flatten() {
@@ -334,7 +353,7 @@ fn uninstall(o: &Opts, progress: &dyn Fn(&str, f32)) -> Result<(), String> {
         }
     }
     progress("Done", 1.0);
-    Ok(())
+    Ok(left)
 }
 
 /// A running exe can't be deleted, but it can be moved. The uninstaller steps aside into Windows'
@@ -342,6 +361,10 @@ fn uninstall(o: &Opts, progress: &dyn Fn(&str, f32)) -> Result<(), String> {
 /// (and only if) nothing else is left in it.
 fn step_aside(dir: &Path) {
     let uninstaller = dir.join("uninstall.exe");
+    // The window may have been open for a while since the last look.
+    if shorui_problems::raised() && !std::path::absolute(&uninstaller).is_ok_and(|u| forget::no_links(&u)) {
+        return;
+    }
     if std::fs::remove_file(&uninstaller).is_err() {
         let _ = std::fs::rename(&uninstaller, std::env::temp_dir().join(format!("shorui-uninstalled-{}.tmp", std::process::id())));
     }
@@ -365,7 +388,8 @@ enum Screen {
 
 enum Msg {
     Step(&'static str, f32),
-    Finished(Result<(), String>),
+    /// What had to stay when uninstalling, or why it failed.
+    Finished(Result<String, String>),
 }
 
 struct Setup {
@@ -380,7 +404,7 @@ struct Setup {
     step: &'static str,
     target: f32,
     shown: f32,
-    result: Option<Result<(), String>>,
+    result: Option<Result<String, String>>,
     rx: Option<Receiver<Msg>>,
     removed: bool,
     shots: Option<(PathBuf, u32)>,
@@ -425,7 +449,7 @@ impl Setup {
                 progress(s, p);
             };
             let result = match mode {
-                Mode::Install => install(&opts, &cb),
+                Mode::Install => install(&opts, &cb).map(|()| String::new()),
                 Mode::Uninstall => uninstall(&opts, &cb),
             };
             let _ = tx.send(Msg::Finished(result));
@@ -570,7 +594,7 @@ impl eframe::App for Setup {
                     self.screen = Screen::Failed(e.clone());
                     self.entered = now;
                 }
-                Some(Ok(())) if self.shown > 0.995 => {
+                Some(Ok(_)) if self.shown > 0.995 => {
                     self.screen = Screen::Done;
                     self.entered = now;
                     self.removed = self.mode == Mode::Uninstall;
@@ -661,14 +685,15 @@ impl eframe::App for Setup {
                         ui.label(RichText::new("Shorui is in your Start menu, and in \"Open with\" for PDFs and books.").font(theme::body()).color(muted));
                     } else {
                         heading(ui, "Removed.", 40.0);
-                        ui.label(RichText::new("Shorui is gone from this PC.").font(theme::body()).color(muted));
+                        let left = self.result.as_ref().and_then(|r| r.as_ref().ok()).filter(|l| !l.is_empty());
+                        ui.label(RichText::new(left.map_or("Shorui is gone from this PC.", |l| l.as_str())).font(theme::body()).color(muted));
                     }
                     ui.add_space(SPACE_4);
                     if self.mode == Mode::Install && self.opts.register {
                         if ui.link(RichText::new("Make Shorui the default PDF app").font(theme::body())).clicked() {
-                            let _ = std::process::Command::new(system("explorer.exe"))
-                                .arg("ms-settings:defaultapps?registeredAppUser=Shorui")
-                                .spawn();
+                            let mut page = std::process::Command::new(system("explorer.exe"));
+                            page.arg("ms-settings:defaultapps?registeredAppUser=Shorui");
+                            let _ = quietly(|| page.spawn());
                         }
                         ui.add_space(SPACE_2);
                     }
@@ -757,7 +782,7 @@ impl eframe::App for Setup {
         if self.removed {
             step_aside(&self.opts.dir);
         } else if self.launch && matches!(self.screen, Screen::Done) && self.mode == Mode::Install {
-            let _ = std::process::Command::new(self.opts.dir.join("shorui.exe")).current_dir(&self.opts.dir).spawn();
+            let _ = quietly(|| std::process::Command::new(self.opts.dir.join("shorui.exe")).current_dir(&self.opts.dir).spawn());
         }
     }
 }
@@ -820,10 +845,10 @@ fn without_window(mode: Mode, opts: &Opts, e: &eframe::Error) {
         return;
     }
     let result = match mode {
-        Mode::Install => install(opts, &|_, _| {}).map(|_| ()),
-        Mode::Uninstall => uninstall(opts, &|_, _| {}).map(|_| step_aside(&opts.dir)),
+        Mode::Install => install(opts, &|_, _| {}).map(|()| String::new()),
+        Mode::Uninstall => uninstall(opts, &|_, _| {}).inspect(|_| step_aside(&opts.dir)),
     };
-    say(result.map_or_else(|e| e.to_string(), |()| format!("Shorui is {done}.")), MB_OK);
+    say(result.map_or_else(|e| e, |left| format!("Shorui is {done}. {left}").trim_end().into()), MB_OK);
 }
 
 fn main() -> eframe::Result {
@@ -899,4 +924,49 @@ fn main() -> eframe::Result {
         without_window(mode, opts, e);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Without registering, so nothing outside the test's own folder is touched.
+    #[test]
+    fn a_linked_program_folder_stops_an_administrator() {
+        let root = std::env::temp_dir().join(format!("shorui-uninstall-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (real, at) = (root.join("real"), root.join("at"));
+        let link = |at: &Path, to: &Path| {
+            let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(to).output();
+            assert!(made.unwrap().status.success());
+        };
+        let fill = || {
+            for f in ["shorui.exe", "pdfium.dll", "uninstall.exe", "licenses/LICENSE.txt"] {
+                std::fs::create_dir_all(real.join(f).parent().unwrap()).unwrap();
+                std::fs::write(real.join(f), "x").unwrap();
+            }
+        };
+        let run = |dir: &Path, admin| uninstall_as(&Opts { dir: dir.into(), register: false, desktop: false }, admin, &|_, _| {});
+        fill();
+        link(&at, &real);
+        assert!(run(&at, true).unwrap_err().contains("nothing was removed"));
+        assert!(real.join("shorui.exe").exists() && real.join("licenses/LICENSE.txt").exists());
+        // It is the person's own link without those rights.
+        assert_eq!(run(&at, false).unwrap(), "");
+        assert!(!real.join("shorui.exe").exists() && !real.join("licenses").exists() && real.join("uninstall.exe").exists());
+        // A real folder is no trouble, and neither is one that isn't there.
+        fill();
+        assert_eq!(run(&real, true).unwrap(), "");
+        assert!(!real.join("shorui.exe").exists());
+        assert_eq!(run(&root.join("none"), true).unwrap(), "");
+
+        // The licences lead somewhere else: what is there stays.
+        fill();
+        let theirs = root.join("theirs");
+        std::fs::rename(real.join("licenses"), &theirs).unwrap();
+        link(&real.join("licenses"), &theirs);
+        assert_eq!(run(&real, false).unwrap(), "");
+        assert!(theirs.join("LICENSE.txt").exists() && std::fs::symlink_metadata(real.join("licenses")).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

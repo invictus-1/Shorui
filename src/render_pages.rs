@@ -64,7 +64,11 @@ impl Worker {
 
 /// `Err("password")` if it needs one, or another one.
 pub fn open(path: &Path, password: Option<String>) -> Result<(DocId, Sheets), String> {
-    let source = read_source(path).map_err(|e| explain_io(&e))?;
+    let source = read_source(path).map_err(|e| {
+        let error = explain_io(&e);
+        note_unopened(&PdfiumError::IoError(e));
+        error
+    })?;
     let (id, path) = (NEXT.fetch_add(1, Ordering::Relaxed), path.to_path_buf());
     let said = call(move |w| {
         w.apart(|w| {

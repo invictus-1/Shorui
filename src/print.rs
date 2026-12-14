@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use windows::{
     Win32::{
-        Foundation::{ERROR_CANCELLED, GetLastError},
+        Foundation::{ERROR_CANCELLED, ERROR_PRINT_CANCELLED, GetLastError, WIN32_ERROR},
         Graphics::Gdi::{CreateDCW, DeleteDC, GetDeviceCaps, HDC, HORZRES, VERTRES},
         Storage::Xps::{DOCINFOW, EndDoc, EndPage, StartDocW, StartPage},
         UI::Controls::Dialogs::{PD_NOSELECTION, PD_PAGENUMS, PD_RETURNDC, PD_USEDEVMODECOPIESANDCOLLATE, PRINTDLGW, PrintDlgW},
@@ -47,6 +47,14 @@ pub fn dialog(pages: u32) -> Option<Job> {
     Some(Job::Dialog { dc: pd.hDC.0 as isize, from, to: to.max(from) })
 }
 
+/// For the problem log, which doesn't tell it from a save: only a PDF can be printed. Not if someone
+/// cancelled it.
+fn failed(why: WIN32_ERROR) {
+    if !matches!(why, ERROR_CANCELLED | ERROR_PRINT_CANCELLED) {
+        shorui_problems::not_made();
+    }
+}
+
 /// Runs a print job. `render` draws one page onto the device context, given the printable
 /// width and height in device pixels. Returns how many pages were sent.
 pub fn run(job: Job, pages: u32, mut render: impl FnMut(u32, HDC, i32, i32) -> bool) -> Result<u32, String> {
@@ -65,6 +73,7 @@ pub fn run(job: Job, pages: u32, mut render: impl FnMut(u32, HDC, i32, i32) -> b
             }
         };
         if dc.is_invalid() {
+            failed(WIN32_ERROR(0));
             return Err("The printer isn't available.".into());
         }
         let info = DOCINFOW {
@@ -74,14 +83,16 @@ pub fn run(job: Job, pages: u32, mut render: impl FnMut(u32, HDC, i32, i32) -> b
             ..Default::default()
         };
         if StartDocW(dc, &info) <= 0 {
-            let cancelled = GetLastError() == ERROR_CANCELLED;
+            let why = GetLastError();
+            failed(why);
             let _ = DeleteDC(dc);
-            return Err(if cancelled { "It was cancelled." } else { "The printer refused the job." }.into());
+            return Err(if why == ERROR_CANCELLED { "It was cancelled." } else { "The printer refused the job." }.into());
         }
         let (w, h) = (GetDeviceCaps(Some(dc), HORZRES), GetDeviceCaps(Some(dc), VERTRES));
         let mut count = 0;
         for page in from..=to {
             if StartPage(dc) <= 0 {
+                failed(GetLastError());
                 break;
             }
             if render(page, dc, w, h) {

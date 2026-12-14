@@ -186,7 +186,9 @@ impl Window {
                 });
             }
             Err(e) => {
-                let _ = self.news.0.send((id, News::Failed(format!("The conversion didn't start: {e}"))));
+                // Without its number: one of them only comes when hundreds of pictures go into one file.
+                shorui_problems::note(shorui_problems::Problem::ConvertStart, shorui_problems::Detail::None);
+                let _ = self.news.0.send((id, News::Failed(format!("{UNSTARTED}: {e}"))));
                 ctx.request_repaint();
             }
         }
@@ -216,6 +218,9 @@ impl Window {
                 News::Made(p) => State::Made(p),
                 News::Failed(why) if why == "password" => State::Locked(String::new(), job.tried),
                 News::Failed(why) => {
+                    if is_problem(&why) {
+                        shorui_problems::note(shorui_problems::Problem::Convert, shorui_problems::Detail::None);
+                    }
                     clear(&job.to);
                     State::Failed(why)
                 }
@@ -472,6 +477,37 @@ fn side(ui: &mut Ui, text: &str) {
     ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, text, theme::label(), INK_MUTED);
 }
 
+const UNSTARTED: &str = "The conversion didn't start";
+
+/// Whether the problem log hears of it: not when the file just isn't one for this, or someone has to
+/// choose something else. These are parts of what work.rs and the others say.
+fn is_problem(why: &str) -> bool {
+    const NORMAL: [&str; 20] = [
+        "password",
+        "already a file",
+        "too large",
+        "no table",
+        "no pages",
+        "no pictures",
+        "nothing in this",
+        "nothing to read",
+        "into that",
+        "kind of file",
+        "kind of protection",
+        "Only pictures",
+        "more than pictures",
+        "AVIF",
+        "copy-protected",
+        "very old version",
+        "isn't there any more",
+        "(os error 2)", // the file, or its folder, is gone
+        "(os error 3)",
+        "allow saving",
+    ];
+    // The start has an entry of its own.
+    !why.starts_with(UNSTARTED) && !NORMAL.iter().any(|n| why.contains(n))
+}
+
 /// Takes away half of a result. The name was free before, so it is ours.
 fn clear(to: &Path) {
     let half = part(to);
@@ -498,9 +534,26 @@ fn begin(from: &[PathBuf], to: &Path, paper: &str, password: &str, temp: &Path) 
     std::fs::create_dir_all(temp)?;
     let mut c = Command::new(std::env::current_exe()?);
     c.env("TEMP", temp).env("TMP", temp).arg("--convert").args(Some(paper).filter(|p| !p.is_empty())).args(from).arg(to);
-    let mut c = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(BELOW_NORMAL).spawn()?;
+    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(BELOW_NORMAL);
+    let mut c = shorui_problems::quietly(|| c.spawn())?;
     if let Some(mut i) = c.stdin.take() {
         let _ = writeln!(i, "{password}");
     }
     Ok(c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_problems_are_noted() {
+        use crate::books::book::{DAMAGED, GONE, PROTECTED};
+        for why in [PROTECTED, GONE, "There is already a file with that name.", "Shorui can't turn this file into that.", "This book is too large to convert.", "This PDF has no pages.", "The file can't be read: not found (os error 2)"] {
+            assert!(!is_problem(why), "{why}");
+        }
+        for why in [DAMAGED, "This file is damaged, or too much for Shorui.", "There is no room for temporary files.", "The PDF couldn't be saved."] {
+            assert!(is_problem(why), "{why}");
+        }
+    }
 }

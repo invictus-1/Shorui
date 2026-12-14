@@ -1,6 +1,6 @@
 // The open book: its bars, contents, search, marks and reading settings.
 
-import { menu, api, askName, closePopup, droid, el, hush, icon, iconButton, bookUrl, percent, popup, say, tell } from './lib.js';
+import { menu, api, askName, closePopup, droid, el, hush, icon, iconButton, bookUrl, percent, popup, refusal, say, tell, trouble } from './lib.js';
 import { Sheets, inside } from './pdf.js';
 import { canSpeak, chapterDoc, COLORS, Flow, FONTS, INKS, inkOf, KINDS, Pages, PAPERS, plain, textOf, written } from './view.js';
 import { BLOCKS, colours as around, editor, paragraph } from './write.js';
@@ -43,7 +43,7 @@ async function unlock(id) {
     try { return await api('open', { id, password }); } catch (e) {
       if (e.message !== 'password') throw e;
       password = await askPassword(password != null);
-      if (password == null) throw new Error('This PDF stays closed without its password.');
+      if (password == null) throw refusal('This PDF stays closed without its password.');
     }
   }
 }
@@ -660,7 +660,7 @@ function original(x, y) {
     el('div', { className: 'row' }, el('button', { onclick: closePopup }, 'Cancel'), el('button', { className: 'main', onclick: async () => {
       const { id } = book.entry, back = leave;
       closePopup();
-      try { await ask(pdf ? 'forget' : 'book-forget'); await open(id, back); } catch (e) { say(e.message); }
+      try { await ask(pdf ? 'forget' : 'book-forget'); await open(id, back); } catch (e) { say(e.message); trouble(e); }
     } }, 'Throw away'))));
 }
 
@@ -1065,7 +1065,7 @@ async function saveBook() {
     }
     await ask('book-copy');
     hush();
-  } catch (e) { say(e.message); }
+  } catch (e) { say(e.message); trouble(e); }
 }
 
 // ---- reading settings -------------------------------------------------------------------------------

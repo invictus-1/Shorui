@@ -13,6 +13,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use shorui_problems::{notes_damaged, notes_unread};
 
 use super::{
     book::{self, Book, File, Kind, Source},
@@ -113,10 +114,14 @@ impl Edits {
         let work: Work = match std::fs::read(&file) {
             Ok(t) => serde_json::from_slice(&t).unwrap_or_else(|_| {
                 let _ = std::fs::rename(&file, file.with_extension("damaged.json"));
+                notes_damaged();
                 Work::default()
             }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Work::default(),
-            Err(e) => return Err(format!("Your changes to this book can't be read: {e}")),
+            Err(e) => {
+                notes_unread();
+                return Err(format!("Your changes to this book can't be read: {e}"));
+            }
         };
         let me = Arc::new(Self { file, state: Mutex::new(State { work, ..Default::default() }) });
         struct Nothing;
@@ -151,7 +156,7 @@ impl Edits {
             let _ = std::fs::create_dir_all(d);
         }
         let t = serde_json::to_vec(&s.work).map_err(|e| e.to_string())?;
-        write_safely(&self.file, &t, None).map_err(|e| format!("Your change couldn't be saved: {e}"))
+        write_safely(&self.file, &t, None).inspect_err(shorui_problems::not_saved).map_err(|e| format!("Your change couldn't be saved: {e}"))
     }
 
     fn act(&self, step: Step) -> Result<(), String> {
@@ -187,7 +192,10 @@ impl Edits {
     pub fn forget(&self) -> Result<(), String> {
         let s = &mut *self.lock();
         match std::fs::remove_file(&self.file) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                shorui_problems::not_saved(&e);
+                return Err(e.to_string());
+            }
             _ => *s = State::default(),
         }
         Ok(())

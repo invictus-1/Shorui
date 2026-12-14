@@ -364,6 +364,17 @@ fn explain_io(e: &std::io::Error) -> String {
     }
 }
 
+/// For the problem log. Not a file that is gone, or that has a password.
+fn note_unopened(e: &PdfiumError) {
+    let normal = match e {
+        PdfiumError::IoError(io) => io.kind() == std::io::ErrorKind::NotFound,
+        e => matches!(e, PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError)),
+    };
+    if !normal {
+        shorui_problems::unreadable();
+    }
+}
+
 fn explain(e: &PdfiumError) -> String {
     use PdfiumInternalError::*;
     match e {
@@ -805,6 +816,7 @@ fn run(
     let bindings = match Pdfium::bind_to_library(&lib) {
         Ok(b) => b,
         Err(e) => {
+            shorui_problems::no_engine();
             let _ = out.send(Resp::Fatal(format!("Can't load {}. {e}", lib.file_name().unwrap_or_default().to_string_lossy())));
             ctx.request_repaint();
             return;
@@ -1148,6 +1160,9 @@ impl Worker {
                     Ok(s) => s,
                     Err(e) => {
                         let missing = e.kind() == std::io::ErrorKind::NotFound;
+                        if !missing {
+                            shorui_problems::unreadable();
+                        }
                         self.send(Resp::OpenFailed { id, error: explain_io(&e), needs_password: false, missing });
                         return;
                     }
@@ -1189,6 +1204,7 @@ impl Worker {
                             e,
                             PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError)
                         );
+                        note_unopened(&e);
                         self.send(Resp::OpenFailed { id, error: explain(&e), needs_password, missing: false });
                     }
                 }
@@ -1216,10 +1232,11 @@ impl Worker {
                 pages.dedup();
                 let result = (|| -> Result<(), PdfiumError> {
                     let Some(d) = self.docs.get(&id) else { return Ok(()) };
-                    let mut new = self.pdfium.create_new_pdf()?;
+                    let failed = |_: &PdfiumError| shorui_problems::not_made();
+                    let mut new = self.pdfium.create_new_pdf().inspect_err(failed)?;
                     let list = pages.iter().map(|p| (p + 1).to_string()).collect::<Vec<_>>().join(",");
-                    new.pages_mut().copy_pages_from_document(&d.doc, &list, 0)?;
-                    write_safely(&path, &new.save_to_bytes()?, Some(&d.path)).map_err(PdfiumError::IoError)
+                    new.pages_mut().copy_pages_from_document(&d.doc, &list, 0).inspect_err(failed)?;
+                    write_safely(&path, &new.save_to_bytes().inspect_err(failed)?, Some(&d.path)).inspect_err(shorui_problems::not_saved).map_err(PdfiumError::IoError)
                 })();
                 let count = pages.len();
                 self.send(match result {
@@ -1298,23 +1315,25 @@ impl Worker {
                 && f.seek(SeekFrom::End(-1)).is_ok()
                 && f.read_exact(&mut [0]).is_ok();
             if !same {
+                shorui_problems::not_made();
                 return Err("The file you opened has changed or can't be reached, so a copy would have holes.".into());
             }
         }
-        let bytes = d.doc.save_to_bytes().map_err(|e| explain(&e))?;
+        let failed = |_: &PdfiumError| shorui_problems::not_made();
+        let bytes = d.doc.save_to_bytes().inspect_err(failed).map_err(|e| explain(&e))?;
         let from = d.path.clone();
         let mut result = write_safely(path, &bytes, Some(&from));
         if result.is_err() && own && d.file.is_some() {
             // Some drives can't replace a file that is open. Work from memory and let go of it.
             self.drop_pages(id);
-            let doc = self.load(bytes.clone(), id).map_err(|e| explain(&e))?;
+            let doc = self.load(bytes.clone(), id).inspect_err(failed).map_err(|e| explain(&e))?;
             if let Some(d) = self.docs.get_mut(&id) {
                 d.doc = doc;
                 d.file = None;
             }
             result = write_safely(path, &bytes, Some(&from));
         }
-        result.map_err(|e| explain_io(&e))?;
+        result.inspect_err(shorui_problems::not_saved).map_err(|e| explain_io(&e))?;
         if let Some(d) = self.docs.get_mut(&id) {
             d.path = path.to_path_buf();
             d.stamp = std::fs::metadata(path).map(|m| stamp_of(&m)).unwrap_or_default();
@@ -1447,6 +1466,7 @@ impl Worker {
                     Ok(src) => src,
                     Err(e) => {
                         // Nothing has changed yet.
+                        note_unopened(&e);
                         self.send(Resp::Notice { text: format!("Can't insert that file. {}", explain(&e)), error: true });
                         return;
                     }
@@ -1497,6 +1517,7 @@ impl Worker {
                 self.changed(id, changed, note);
             }
             Err(e) => {
+                shorui_problems::not_made();
                 self.send(Resp::EditFailed { error: explain(&e) });
                 // Some pages may already have changed, so lay everything out again.
                 self.changed(id, Changed::All, "");
@@ -1516,6 +1537,7 @@ impl Worker {
                 self.changed(id, changed, if undo { "Undone." } else { "Redone." });
             }
             Err(e) => {
+                shorui_problems::not_made();
                 self.send(Resp::EditFailed { error: explain(&e) });
                 self.changed(id, Changed::All, "");
             }

@@ -680,7 +680,12 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "shorui-problems",
 ]
+
+[[package]]
+name = "shorui-problems"
+version = "1.4.0"
 
 [[package]]
 name = "simd-adler32"

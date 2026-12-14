@@ -51,7 +51,9 @@ pub const THREAD: &str = "books";
 
 fn spawn(f: impl FnOnce() + Send + 'static) {
     let run = move || {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err() {
+            shorui_problems::unreadable();
+        }
     };
     let _ = std::thread::Builder::new().name(THREAD.into()).stack_size(8 << 20).spawn(run);
 }
@@ -98,8 +100,9 @@ impl Books {
         if self.view.is_none() && visible && !self.failed {
             match wry::webview_version().and_then(|_| self.start(window, rect)) {
                 Ok(()) => self.focus(),
-                Err(_) => {
+                Err(e) => {
                     self.failed = true;
+                    shorui_problems::note(shorui_problems::Problem::PageStart, number(&e));
                     // It leaves an empty window behind, over the message that says what's wrong.
                     crate::window::remove_child(window, windows::core::w!("WRY_WEBVIEW"));
                 }
@@ -200,6 +203,7 @@ impl Books {
                     }
                 }
                 Wish::Broken => {
+                    shorui_problems::note(shorui_problems::Problem::PageStopped, shorui_problems::Detail::None);
                     // Starts again with the next picture of the window, unless it never holds.
                     (self.view, self.ready, self.shown) = (None, false, None);
                     self.broken += 1;
@@ -244,12 +248,23 @@ impl Books {
     }
 }
 
+/// Windows' number for why WebView2 didn't start, if it is one of Windows' own.
+fn number(e: &wry::Error) -> shorui_problems::Detail {
+    match e {
+        wry::Error::WebView2Error(webview2_com::Error::WindowsError(e)) if e.code().0 as u32 >> 16 == 0x8007 => shorui_problems::Detail::System(e.code().0 & 0xffff),
+        _ => shorui_problems::Detail::None,
+    }
+}
+
 fn respond(s: &Shared, req: &Request<Vec<u8>>) -> Response<std::borrow::Cow<'static, [u8]>> {
     // Only our own page may ask for more than files: a book can make the browser load things (GET)
     // at most, and a web page elsewhere has another origin.
     let ours = req.method() == "POST" && req.headers().get("origin").is_some_and(|o| o == "http://shorui.localhost");
     let ask = Ask { path: req.uri().path(), query: req.uri().query(), api: ours.then_some(req.body()) };
-    let a = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| serve::serve(s, &ask))).unwrap_or_else(|_| serve::fail(book::DAMAGED));
+    let a = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| serve::serve(s, &ask))).unwrap_or_else(|_| {
+        shorui_problems::unreadable();
+        serve::fail(book::DAMAGED)
+    });
     let r = a.headers().into_iter().fold(Response::builder().status(a.code).header("content-type", a.mime), |r, (k, v)| r.header(k, v));
     r.body(a.bytes).expect("all of it is valid")
 }

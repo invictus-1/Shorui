@@ -1,6 +1,7 @@
 //! Saved preferences, in `%APPDATA%\Shorui\settings.txt` as `key=value` lines.
 
 use crate::ocr::Kind;
+use shorui_problems::{Problem, note, quietly};
 use std::{
     io::Write,
     os::windows::process::CommandExt,
@@ -120,8 +121,10 @@ pub fn now() -> u64 {
 impl Settings {
     pub fn load() -> Self {
         let mut s = Self::default();
-        if let Some(bytes) = path().and_then(|p| std::fs::read(p).ok()) {
-            s.read(&String::from_utf8_lossy(&bytes));
+        match path().map(std::fs::read) {
+            Some(Ok(bytes)) => s.read(&String::from_utf8_lossy(&bytes)),
+            Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => note(Problem::SettingsRead, &e),
+            _ => {}
         }
         s
     }
@@ -251,7 +254,9 @@ impl Settings {
         for (path, page, zoom) in &self.session {
             text += &format!("session={}|{page}|{zoom}\n", path.display());
         }
-        let _ = write_safely(&p, text.as_bytes(), None);
+        if let Err(e) = write_safely(&p, text.as_bytes(), None) {
+            note(Problem::SettingsSave, &e);
+        }
     }
 
     /// Puts a file at the top of the recent list, keeping where the reader was in it.
@@ -295,7 +300,18 @@ pub fn open_default_apps() {
 /// Opens File Explorer with the file selected.
 pub fn show_in_folder(path: &Path) {
     let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| "C:\\Windows".into());
-    let _ = Command::new(root.join("explorer.exe")).raw_arg(format!("/select,\"{}\"", path.display())).spawn();
+    let started = quietly(|| Command::new(root.join("explorer.exe")).raw_arg(format!("/select,\"{}\"", path.display())).spawn());
+    if let Err(e) = started {
+        not_opened(&e);
+    }
+}
+
+/// For the problem log, from one line: it doesn't say what was to be opened.
+fn not_opened(e: &std::io::Error) {
+    const CANCELLED: i32 = 1223;
+    if e.raw_os_error() != Some(CANCELLED) {
+        note(Problem::Shell, e);
+    }
 }
 
 /// Opens an address with whatever Windows uses for it. Callers check what kind it is.
@@ -322,7 +338,10 @@ pub fn open_url(url: &str) {
             nShow: SW_SHOWNORMAL.0,
             ..Default::default()
         };
-        let _ = ShellExecuteExW(&mut info);
+        // Windows says itself if it has no program for it.
+        if ShellExecuteExW(&mut info).is_err() {
+            not_opened(&std::io::Error::last_os_error());
+        }
     });
 }
 

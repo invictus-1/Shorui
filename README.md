@@ -122,7 +122,7 @@ The Android app is in `android`, and `android\build.ps1` builds it. What it need
 - Undo and redo for every page edit and annotation.
 - Save, save as, and print. Saving writes a complete copy first and then swaps it in, so a crash or power cut never leaves half a PDF. If another program changed the file meanwhile, Shorui tells you instead of overwriting it. Quitting with unsaved changes offers to save them all.
 
-**Settings** (the gear button, or Ctrl+,): zoom on open, session restore, thumbnails, the OCR engine, highlight colour, updates and an about page. `shorui.exe --settings` opens it directly.
+**Settings** (the gear button, or Ctrl+,): zoom on open, session restore, thumbnails, the OCR engine, highlight colour, updates, problems and an about page. `shorui.exe --settings` opens it directly.
 
 ## Shortcuts
 
@@ -164,6 +164,8 @@ Shorui has no account and no telemetry. It makes two kinds of network request, b
 - The neural OCR engine, only if you choose it in Settings: a one-time download of its files from this repository's releases.
 
 Your documents and the text read from them never leave your PC.
+
+When something goes wrong, Shorui writes down what, when, and in which part of the app: fixed sentences and numbers only. Never the name of a file or folder, what kind of file it was, its contents, or anything you type. The list stays on your PC, nothing is ever sent, and entries older than 30 days are removed. **Settings, Problems** shows all of it, copies it for when you ask for help, empties it, or turns it off.
 
 Windows does not let an app make itself the default for a file type. "Choose what Shorui opens" in Settings opens Windows' own default-apps page for Shorui, where you confirm it.
 
@@ -211,7 +213,7 @@ The result is `dist\Shorui-Setup-<version>.exe`, with `shorui.exe`, `pdfium.dll`
 
 - Installs to `%LOCALAPPDATA%\Programs\Shorui` with a Start menu shortcut, an entry in Windows' installed apps list, and Shorui in "Open with" for PDFs and books. It does not change your default apps.
 - Running it again updates in place, all or nothing, and offers Uninstall. Uninstall is also in Windows' installed apps list.
-- Uninstall removes only what the installer created: its own files, its shortcuts, its own registry keys, the neural OCR engine, the text kept from scans and what WebView2 kept. Your settings and bookshelf stay.
+- Uninstall removes only what the installer created: its own files, its shortcuts, its own registry keys, the neural OCR engine, the text kept from scans, the list of problems and what WebView2 kept. Your settings and bookshelf stay. Whether the list of problems is on isn't among them, as it's kept with the list.
 - `--silent` installs with no window. `--uninstall --silent` removes with no window. `--dir <folder>` installs elsewhere, and `--no-register` skips shortcuts and the registry.
 
 ## How it stays fast
@@ -226,7 +228,7 @@ The result is `dist\Shorui-Setup-<version>.exe`, with `shorui.exe`, `pdfium.dll`
 - Undo keeps cheap inverse steps where it can (rotate, move, add annotation) and falls back to a snapshot of the document only for edits with no inverse (delete, insert, remove annotation).
 - Printing draws each page straight onto the printer's device context, so output is vector, not a scaled bitmap.
 
-`src/app.rs` is the UI and view state. `src/settings.rs` holds preferences, `src/updates.rs` the update check, `src/single.rs` the hand-over of files to the open window, `src/print.rs` the printing, `src/ocr.rs` the OCR thread, the Windows engine and the cache, `src/neural.rs` the neural engine and its download. `src/books/` reads books and serves them to the page in `ui/`, which is the shelf and the reader. `src/theme.rs` holds the design tokens from the Shorui design system.
+`src/app.rs` is the UI and view state. `src/settings.rs` holds preferences, `src/updates.rs` the update check, `src/single.rs` the hand-over of files to the open window, `src/print.rs` the printing, `src/ocr.rs` the OCR thread, the Windows engine and the cache, `src/neural.rs` the neural engine and its download. `problems/` keeps the list of what went wrong. `src/books/` reads books and serves them to the page in `ui/`, which is the shelf and the reader. `src/theme.rs` holds the design tokens from the Shorui design system.
 
 ## Measuring
 

@@ -107,9 +107,9 @@ impl Shared {
     fn hand_out(&self, name: &str, print: bool, make: impl FnOnce(&std::path::Path) -> Result<&'static str, String>) -> Result<(), String> {
         let dir = self.library.out();
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&dir).inspect_err(shorui_problems::not_saved).map_err(|e| e.to_string())?;
         let file = dir.join("out");
-        let ending = make(&file)?;
+        let ending = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make(&file))).unwrap_or(Err(book::DAMAGED.into())).inspect_err(no_copy)?;
         self.wish(Wish::SaveFile { file, name: format!("{name}.{ending}"), print });
         Ok(())
     }
@@ -122,7 +122,7 @@ impl Shared {
             }
         }
         let e = self.library.find(id).ok_or("This book isn't on the shelf any more.")?;
-        let mut b = book::open(&e.path)?;
+        let mut b = std::panic::catch_unwind(|| book::open(&e.path)).unwrap_or(Err(book::DAMAGED.into())).inspect_err(|why| library::unopened(&e.path, why))?;
         let edits = Edits::lay(self.library.edited(id, "json").ok_or("?")?, &mut b)?;
         let b = Arc::new(b);
         *open = Some((id.to_string(), b.clone(), edits.clone()));
@@ -164,7 +164,10 @@ impl Shared {
 
     /// Adds these books, and opens the last of them when `read`.
     pub fn add(&self, files: &[PathBuf], read: bool) {
-        let (added, bad) = self.add_some(files, true);
+        let (added, bad) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.add_some(files, true))).unwrap_or_else(|_| {
+            shorui_problems::unreadable();
+            (Vec::new(), vec![book::DAMAGED.into()])
+        });
         self.wish(Wish::Event(json!({"type": "shelf", "bad": bad})));
         if let Some(b) = added.last().filter(|_| read) {
             self.wish(Wish::Event(json!({"type": "read", "id": b.id})));
@@ -189,6 +192,14 @@ impl Shared {
     }
 }
 
+/// A copy couldn't be made: for the problem log, in the same words whatever is copied and why. Only
+/// some kinds of files could give a number.
+fn no_copy(why: &String) {
+    if why != book::GONE {
+        shorui_problems::not_saved(&std::io::Error::other("no number"));
+    }
+}
+
 /// What the page asks of the window.
 pub fn wish(text: &str) -> Option<Wish> {
     wanted(&serde_json::from_str(text).ok()?)
@@ -205,6 +216,12 @@ fn wanted(v: &Value) -> Option<Wish> {
         "full" => Wish::FullScreen(v["on"].as_bool()?),
         "insert" => Wish::Insert(v["at"].as_u64()? as u32),
         "notes" => Wish::SaveNotes(s("name"), s("text")),
+        // Something broke in the page (`trouble` in ui/lib.js). Only where, for the problem log.
+        "trouble" => {
+            let n = |k: &str, most: u64| v[k].as_u64().filter(|n| *n <= most).unwrap_or(0) as u32;
+            shorui_problems::page_problem(n("line", 99_999), n("column", 9_999_999));
+            return None;
+        }
         #[cfg(target_os = "android")]
         _ => Wish::Other(v.clone()),
         #[cfg(windows)]
@@ -390,7 +407,8 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
                 }
                 // The same one again: what was just done to it goes into its copy first.
                 s.set_pdf(None);
-                let (p, now) = Pdf::open(id, &e.path, edited, v["password"].as_str())?;
+                let file = if edited.is_file() { edited.clone() } else { e.path.clone() };
+                let (p, now) = Pdf::open(id, &e.path, edited, v["password"].as_str()).inspect_err(|why| library::unopened(&file, why))?;
                 s.set_pdf(Some(p));
                 change(&|e| e.opened = settings::now())?;
                 return Ok(json!({"entry": e, "kind": book::Kind::Pdf, "spine": now["spine"], "toc": now["toc"], "rtl": false, "vertical": false, "pdf": now, "marks": marks}));
@@ -411,12 +429,12 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
             let dir = lib.drawn();
             if v["fresh"] == true {
                 let _ = std::fs::remove_dir_all(&dir);
-                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                std::fs::create_dir_all(&dir).inspect_err(shorui_problems::not_saved).map_err(|e| e.to_string())?;
             }
             let part = super::text::base64(v["data"].as_str().unwrap_or("")).ok_or("?")?;
             let file = dir.join(v["n"].as_u64().ok_or("?")?.to_string());
-            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(file).map_err(|e| e.to_string())?;
-            std::io::Write::write_all(&mut f, &part).map_err(|e| format!("There is no room for the copy: {e}"))?;
+            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(file).inspect_err(shorui_problems::not_saved).map_err(|e| e.to_string())?;
+            std::io::Write::write_all(&mut f, &part).inspect_err(shorui_problems::not_saved).map_err(|e| format!("There is no room for the copy: {e}"))?;
             Ok(Value::Null)
         }
         "book-copy" => {
@@ -436,7 +454,7 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
         "pdf-copy" => {
             let name = lib.find(id).map(|e| e.title).unwrap_or_default();
             let part = if v["pages"].is_array() { " (pages)" } else { "" };
-            let bytes = s.pdf(id)?.copy(v)?;
+            let bytes = s.pdf(id)?.copy(v).inspect_err(no_copy)?;
             let make = |to: &std::path::Path| std::fs::write(to, &bytes).map(|_| "pdf").map_err(|e| format!("There is no room for the copy: {e}"));
             s.hand_out(&format!("{name}{part}"), v["print"] == true, make).map(|_| Value::Null)
         }
@@ -498,7 +516,7 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
         "kindle" => {
             let e = lib.find(id).ok_or("This book isn't on the shelf any more.")?;
             let to = super::kindle::find().into_iter().next().ok_or("No Kindle found. Plug it in with its USB cable and unlock it. The newest ones (from 2024) don't let PCs copy books like this.")?;
-            super::kindle::send(&e.path, &to).map(|_| Value::Null)
+            super::kindle::send(&e.path, &to).inspect_err(no_copy).map(|_| Value::Null)
         }
         "marks" if id != "reader" => lib.set_notes(id, &v["base"], &v["marks"]),
         "settings" => lib.notes("reader"),
@@ -526,5 +544,18 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
             Ok(Value::Null)
         }
         _ => Err("?".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trouble_is_no_wish() {
+        for t in [r#"{"do":"trouble"}"#, r#"{"do":"trouble","line":20105,"column":3}"#, r#"{"do":"trouble","line":"a.epub","column":-1}"#] {
+            assert!(wish(t).is_none());
+        }
+        assert!(wish(r#"{"do":"ready"}"#).is_some());
     }
 }

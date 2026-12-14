@@ -1,6 +1,6 @@
 // Starts the page, and switches between the shelf and the open book.
 
-import { LOCK, api, closePopup, droid, insets, say, tell } from './lib.js';
+import { LOCK, api, closePopup, droid, insets, say, tell, trouble } from './lib.js';
 import * as reader from './reader.js';
 import * as shelf from './shelf.js';
 
@@ -19,6 +19,7 @@ async function read(id) {
   } catch (e) {
     if (!reader.isOpen()) show('shelf');
     say(e.message);
+    trouble(e);
   }
 }
 
@@ -60,7 +61,9 @@ function key(e) {
 
 addEventListener('keydown', key);
 // Whatever couldn't be done says so.
-addEventListener('unhandledrejection', (e) => say(e.reason?.message ?? 'Something went wrong.'));
+addEventListener('unhandledrejection', (e) => { say(e.reason?.message ?? 'Something went wrong.'); trouble(e.reason); });
+// Without an error in it, it's only the browser that was late with a layout.
+addEventListener('error', (e) => { if (e.error) trouble(e.error); });
 if (!droid) addEventListener('pointermove', (e) => reader.nearEdge(e.clientY));
 addEventListener('contextmenu', (e) => { if (!e.target.matches('input, textarea')) e.preventDefault(); });
 

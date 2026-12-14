@@ -95,14 +95,14 @@ impl Pdf {
         if now == self.kept.load(SeqCst) {
             return Ok(());
         }
-        let (bytes, open) = pages::bytes(self.doc)?;
+        let (bytes, open) = pages::bytes(self.doc).inspect_err(|_| shorui_problems::not_made())?;
         if open && pages::has_password(self.doc) {
             return Err("This PDF has a password, and Shorui doesn't keep changed copies of it without one. Use \"Save a copy\" before you leave.".into());
         }
         if let Some(d) = self.edited.parent() {
             let _ = std::fs::create_dir_all(d);
         }
-        write_safely(&self.edited, &bytes, None).map_err(|e| format!("Your changes couldn't be saved: {e}"))?;
+        write_safely(&self.edited, &bytes, None).inspect_err(shorui_problems::not_saved).map_err(|e| format!("Your changes couldn't be saved: {e}"))?;
         self.kept.store(now, SeqCst);
         Ok(())
     }
@@ -139,7 +139,10 @@ impl Pdf {
         let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         self.kept.store(self.changes.load(SeqCst), SeqCst);
         match std::fs::remove_file(&self.edited) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                shorui_problems::not_saved(&e);
+                Err(e.to_string())
+            }
             _ => Ok(()),
         }
     }

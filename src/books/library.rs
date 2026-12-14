@@ -20,6 +20,7 @@ use super::{
     files,
 };
 use crate::settings::write_safely;
+use shorui_problems::{Detail, Problem, note};
 
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
 #[serde(default)]
@@ -101,8 +102,10 @@ impl Library {
                 Ok(f) => return Ok(f),
                 // 5 and 32: someone has it, or is looking at it.
                 Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) && start.elapsed() < Duration::from_secs(10) => std::thread::sleep(Duration::from_millis(3)),
-                Err(e) if e.raw_os_error() == Some(32) => return Err(BUSY.into()),
-                Err(e) => return Err(format!("The bookshelf couldn't be saved: {e}")),
+                Err(e) => {
+                    note(Problem::ShelfSave, &e);
+                    return Err(if e.raw_os_error() == Some(32) { BUSY.into() } else { format!("The bookshelf couldn't be saved: {e}") });
+                }
             }
         }
     }
@@ -118,20 +121,27 @@ impl Library {
     /// `None` when there is a list but it can't be read right now.
     fn read(&self) -> Option<Shelf> {
         let copy = || std::fs::read(self.dir.join("shelf.bak")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut why = Detail::None;
         for _ in 0..20 {
             match std::fs::read(self.list()) {
                 Ok(b) => {
                     return Some(serde_json::from_slice(&b).unwrap_or_else(|_| {
                         // Damaged: keep it for a look, and go on from the copy made before.
                         let _ = std::fs::rename(self.list(), self.dir.join("shelf-damaged.json"));
+                        // Only now: it takes a moment, and another window may save a good list meanwhile.
+                        note(Problem::ShelfDamaged, Detail::None);
                         copy()
                     }));
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(copy()),
                 // A backup program may be busy with it.
-                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+                Err(e) => {
+                    why = (&e).into();
+                    std::thread::sleep(Duration::from_millis(50));
+                }
             }
         }
+        note(Problem::ShelfRead, why);
         None
     }
 
@@ -149,7 +159,7 @@ impl Library {
         if age.is_none_or(|a| a > Duration::from_secs(86_400)) {
             let _ = std::fs::copy(self.list(), &bak).and_then(|_| std::fs::File::options().write(true).open(&bak)?.set_modified(std::time::SystemTime::now()));
         }
-        write_safely(&self.list(), &b, None).map_err(|e| format!("The bookshelf couldn't be saved: {e}"))?;
+        write_safely(&self.list(), &b, None).inspect_err(|e| note(Problem::ShelfSave, e)).map_err(|e| format!("The bookshelf couldn't be saved: {e}"))?;
         Ok(out)
     }
 
@@ -266,6 +276,12 @@ impl Library {
             Ok((e, true))
         };
         let found: Vec<_> = paths.iter().map(read).collect();
+        // Nobody asked for those in a folder.
+        for (p, f) in paths.iter().zip(&found).filter(|_| by_hand) {
+            if let Err(why) = f {
+                unopened(p, why);
+            }
+        }
         if !found.iter().flatten().any(|f| f.1) {
             return found.into_iter().map(|f| f.map(|f| f.0)).collect();
         }
@@ -364,6 +380,7 @@ impl Library {
                 Ok(b) => {
                     return Ok(serde_json::from_slice(&b).unwrap_or_else(|_| {
                         let _ = std::fs::rename(&file, file.with_extension("damaged.json"));
+                        shorui_problems::notes_damaged();
                         Notes::Null
                     }));
                 }
@@ -371,6 +388,7 @@ impl Library {
                 Err(_) => std::thread::sleep(Duration::from_millis(50)),
             }
         }
+        shorui_problems::notes_unread();
         Err(BUSY.into())
     }
 
@@ -385,7 +403,7 @@ impl Library {
         if b.len() > MOST_NOTES {
             return Err("Too many notes.".into());
         }
-        write_safely(&file, &b, None).map_err(|e| e.to_string())?;
+        write_safely(&file, &b, None).inspect_err(shorui_problems::not_saved).map_err(|e| e.to_string())?;
         Ok(v)
     }
 }
@@ -415,6 +433,15 @@ fn merge(base: &Notes, mine: &Notes, theirs: &Notes) -> Notes {
         }
         _ if mine == base => theirs.clone(),
         _ => mine.clone(),
+    }
+}
+
+/// A file someone wanted to open couldn't be: for the problem log. Not if it is gone, or locked by
+/// whoever made it: nothing went wrong there.
+pub fn unopened(path: &Path, why: &str) {
+    let gone = || why == book::GONE || files::open(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    if !why.contains("password") && !why.contains("protect") && !gone() {
+        shorui_problems::unreadable();
     }
 }
 

@@ -83,11 +83,14 @@ export const LOCK = (() => {
   return heard ? strict : strict + ' allow-scripts';
 })();
 
+/** An error that is an answer: nothing broke in the page. */
+export const refusal = (why) => Object.assign(new Error(why), { refused: true });
+
 export async function api(name, data = {}) {
   // Android's WebView doesn't hand over what is posted. A header can only come from a script, too.
   const r = await fetch('/api/' + name, droid ? { headers: { 'x-shorui': encodeURIComponent(JSON.stringify(data)) } } : { method: 'POST', body: JSON.stringify(data) });
   const v = await r.json().catch(() => null);
-  if (!r.ok) throw new Error(v?.error ?? 'Something went wrong.');
+  if (!r.ok) throw refusal(v?.error ?? 'Something went wrong.');
   return v;
 }
 
@@ -96,6 +99,19 @@ export const tell = (what, more = {}) => {
   if (droid) api('tell', { do: what, ...more }).catch(() => {});
   else window.ipc.postMessage(JSON.stringify({ do: what, ...more }));
 };
+
+/** For the problem log, when something broke in the page: where, and never what. Each file named here
+ * counts for 10,000 lines, so 20105 is line 105 of this one. The others would tell what is being read,
+ * and Android has one script for all of them (app.js), so from there it is only "somewhere". */
+const PLACES = ['main', 'lib', 'shelf'];
+let troubles = 0;
+export function trouble(e) {
+  if (e?.refused || ++troubles > 3) return;
+  // The line where it happened comes first, after the message.
+  const [, file, line, column] = /^ *at .*\/app\/(\w+)\.js:(\d+):(\d+)\)?$/m.exec(e?.stack) ?? [];
+  const n = PLACES.indexOf(file) + 1;
+  tell('trouble', n ? { line: n * 10000 + +line, column: +column } : {});
+}
 
 let sayTimer;
 export function say(text, action) {

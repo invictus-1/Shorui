@@ -1,12 +1,13 @@
 [package]
 name = "shorui"
-version = "1.3.0"
+version = "1.4.0"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "A fast PDF reader and editor, and a bookshelf"
 
 [dependencies]
 crossbeam-channel = "0.5.17"
+shorui-problems = { path = "problems" }
 # ONNX Runtime for the optional neural OCR. Loaded at run time from the downloaded pack, so
 # nothing is linked or shipped unless the user turns it on.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "directml", "api-24"] }
@@ -27,7 +28,7 @@ serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 encoding_rs = "0.8.44"
 miniz_oxide = "0.9.1"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
-windows = { version = "0.62.2", features = ["Foundation", "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls_Dialogs"] }
+windows = { version = "0.62.2", features = ["Foundation", "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Registry", "Win32_System_Threading", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls_Dialogs"] }
 
 [profile.dev]
 opt-level = 1
@@ -42,7 +43,7 @@ codegen-units = 1
 strip = true
 
 [workspace]
-members = ["installer"]
+members = ["installer", "problems"]
 
 [build-dependencies]
 embed-resource = "3.0.12"

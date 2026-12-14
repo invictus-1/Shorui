@@ -236,7 +236,10 @@ fn load(kind: Kind, status: &SharedStatus) -> Option<Box<dyn Engine>> {
                 set(status, n.describe(), false);
                 return Some(Box::new(n));
             }
-            Err(e) => set(status, format!("Neural OCR didn't start, so Windows OCR is reading instead. {e}"), true),
+            Err(e) => {
+                // Not for the problem log: it's only started when someone reads a scan.
+                set(status, format!("Neural OCR didn't start, so Windows OCR is reading instead. {e}"), true);
+            }
         }
     } else {
         set(status, "Windows OCR, in the languages installed in Windows.", false);

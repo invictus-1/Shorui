@@ -10,6 +10,7 @@ use std::{
 };
 
 use sha2::{Digest, Sha256};
+use shorui_problems::{Detail, Problem, answered, note, quietly};
 
 use crate::settings::{REPO, REPO_URL, VERSION};
 
@@ -86,34 +87,44 @@ fn parse(json: &str) -> Option<Release> {
     sound.then_some(release)
 }
 
-/// The newest release, or None when nothing is published.
-fn latest() -> Result<Option<Release>, String> {
-    let out = curl("=https")
-        .args(["--max-time", "20", "--max-filesize", "4000000", "-w", "\n%{http_code}"])
-        .arg(format!("https://api.github.com/repos/{REPO}/releases/latest"))
-        .output();
-    let out = out.ok().filter(|o| o.status.success()).ok_or("Can't reach GitHub.")?;
+/// The newest release, or None when nothing is published. Only if someone `asked` is it noted that
+/// GitHub can't be reached: the check at the start would note when this PC was offline.
+fn latest(asked: bool) -> Result<Option<Release>, String> {
+    let mut command = curl("=https");
+    command.args(["--max-time", "20", "--max-filesize", "4000000", "-w", "\n%{http_code}"]);
+    command.arg(format!("https://api.github.com/repos/{REPO}/releases/latest"));
+    let Some(out) = quietly(|| command.output()).ok().filter(|o| o.status.success()) else {
+        if asked {
+            note(Problem::Reach, Detail::None);
+        }
+        return Err("Can't reach GitHub.".into());
+    };
     let text = String::from_utf8_lossy(&out.stdout);
-    match text.rsplit_once('\n') {
-        Some((body, "200")) => parse(body).map(Some).ok_or_else(|| "The newest release has no installer yet.".into()),
+    let answer = text.rsplit_once('\n');
+    let release = answer.filter(|a| a.1 == "200").and_then(|a| parse(a.0));
+    if release.is_none() && answer.is_none_or(|a| a.1 != "404") {
+        answered(answer.and_then(|a| a.1.parse().ok()).unwrap_or(0));
+    }
+    match answer {
+        Some((_, "200")) => release.map(Some).ok_or_else(|| "The newest release has no installer yet.".into()),
         Some((_, "404")) => Ok(None),
         Some((_, "403" | "429")) => Err("GitHub is busy. Try again in an hour.".into()),
         _ => Err("GitHub gave no answer.".into()),
     }
 }
 
-/// Asks GitHub for the newest release and compares it with `current`.
-pub fn latest_release(current: &str) -> Update {
-    match latest() {
+/// Asks GitHub for the newest release and compares it with `current`. `asked`: see `latest`.
+pub fn latest_release(current: &str, asked: bool) -> Update {
+    match latest(asked) {
         Ok(Some(r)) if number(&r.version) > number(current) => Update::Available(r.version),
         Ok(_) => Update::UpToDate,
         Err(e) => Update::Failed(e),
     }
 }
 
-pub fn check(tx: Sender<Update>, ctx: egui::Context) {
+pub fn check(asked: bool, tx: Sender<Update>, ctx: egui::Context) {
     std::thread::spawn(move || {
-        let _ = tx.send(latest_release(VERSION));
+        let _ = tx.send(latest_release(VERSION, asked));
         ctx.request_repaint();
     });
 }
@@ -147,23 +158,31 @@ pub fn tidy() {
 }
 
 fn fetch(folder: &Path) -> Result<(String, PathBuf), String> {
-    let release = latest()?.filter(|r| is_newer(&r.version)).ok_or("There is nothing newer to install.")?;
-    std::fs::create_dir(folder).map_err(|e| format!("Can't save the update. {e}"))?;
+    let release = latest(true)?.filter(|r| is_newer(&r.version)).ok_or("There is nothing newer to install.")?;
+    let unsaved = |e: &std::io::Error| note(Problem::UpdateSave, e);
+    std::fs::create_dir(folder).inspect_err(unsaved).map_err(|e| format!("Can't save the update. {e}"))?;
     let file = folder.join(format!("Shorui-Setup-{}.exe", release.version));
     let mut command = curl("=https");
     command.args(["--fail", "--max-time", "1800", "--max-filesize", &release.size.to_string(), "-o"]).arg(&file);
-    if !command.arg(release.url()).status().is_ok_and(|s| s.success()) {
+    command.arg(release.url());
+    if !quietly(|| command.status()).is_ok_and(|s| s.success()) {
+        note(Problem::UpdateDownload, Detail::None);
         return Err("The download failed. Try again.".into());
     }
-    let setup = std::fs::read(&file).map_err(|e| format!("Can't read the update. {e}"))?;
+    let setup = std::fs::read(&file).inspect_err(unsaved).map_err(|e| format!("Can't read the update. {e}"))?;
     let sum: String = Sha256::digest(&setup).iter().map(|b| format!("{b:02x}")).collect();
     if sum != release.sha256 {
+        note(Problem::UpdateRefused, Detail::None);
         return Err("The download was damaged, so it was thrown away.".into());
     }
     let mut command = curl("=https");
-    let sig = command.args(["--fail", "--max-time", "30", "--max-filesize", "4000"]).arg(format!("{}.sig", release.url())).output();
-    let sig = sig.ok().filter(|o| o.status.success()).ok_or("Can't get the update's signature. Try again.")?;
+    command.args(["--fail", "--max-time", "30", "--max-filesize", "4000"]).arg(format!("{}.sig", release.url()));
+    let Some(sig) = quietly(|| command.output()).ok().filter(|o| o.status.success()) else {
+        note(Problem::UpdateDownload, Detail::None);
+        return Err("Can't get the update's signature. Try again.".into());
+    };
     if !genuine(&setup, &sig.stdout, &release.version) {
+        note(Problem::UpdateRefused, Detail::None);
         return Err("The update isn't signed by Shorui's maker, so it was thrown away.".into());
     }
     Ok((release.version, file))

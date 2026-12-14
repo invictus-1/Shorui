@@ -30,6 +30,7 @@ use ort::{
     value::Tensor,
 };
 use sha2::{Digest, Sha256};
+use shorui_problems::{Detail, Problem, note, quietly};
 
 use crate::ocr::{Engine, Kind, Lines};
 
@@ -138,7 +139,8 @@ pub fn install(kind: Kind, tx: std::sync::mpsc::Sender<Progress>, ctx: egui::Con
 
 fn install_now(kind: Kind, tx: &std::sync::mpsc::Sender<Progress>, ctx: &egui::Context) -> Result<(), String> {
     let dir = dir();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Can't create {}. {e}", dir.display()))?;
+    let unsaved = |e: &std::io::Error| note(Problem::ReaderSave, e);
+    std::fs::create_dir_all(&dir).inspect_err(unsaved).map_err(|e| format!("Can't create {}. {e}", dir.display()))?;
     let _ = std::fs::remove_file(dir.join("remove"));
     let base = std::env::var("SHORUI_OCR_URL")
         .unwrap_or_else(|_| format!("{}/releases/download/{RELEASE}/", crate::settings::REPO_URL));
@@ -148,12 +150,12 @@ fn install_now(kind: Kind, tx: &std::sync::mpsc::Sender<Progress>, ctx: &egui::C
     for p in missing {
         let part = dir.join(format!("{}.part", p.file));
         let _ = std::fs::remove_file(&part);
-        let mut child = crate::updates::curl("=https,file")
-            .args(["--fail", "--max-time", "900", "--max-filesize", &p.bytes.to_string(), "-o"])
-            .arg(&part)
-            .arg(format!("{base}{}", p.file))
-            .spawn()
-            .map_err(|_| "Can't run curl.exe.".to_string())?;
+        let mut command = crate::updates::curl("=https,file");
+        command.args(["--fail", "--max-time", "900", "--max-filesize", &p.bytes.to_string(), "-o"]).arg(&part).arg(format!("{base}{}", p.file));
+        let mut child = quietly(|| command.spawn()).map_err(|e| {
+            note(Problem::ReaderDownload, &e);
+            "Can't run curl.exe.".to_string()
+        })?;
         let status = loop {
             if let Ok(Some(s)) = child.try_wait() {
                 break s;
@@ -164,21 +166,24 @@ fn install_now(kind: Kind, tx: &std::sync::mpsc::Sender<Progress>, ctx: &egui::C
             std::thread::sleep(Duration::from_millis(120));
         };
         if !status.success() {
+            note(Problem::ReaderDownload, Detail::None);
             let _ = std::fs::remove_file(&part);
             return Err("The download failed. Check the connection and try again.".into());
         }
         if sha256_file(&part).as_deref() != Some(p.sha256) {
+            note(Problem::ReaderDamaged, Detail::None);
             let _ = std::fs::remove_file(&part);
             return Err("The download didn't match its checksum, so it was thrown away.".into());
         }
-        let unpack = |flags: &str| system32("tar.exe").arg(flags).arg(&part).arg("-C").arg(&dir).status().is_ok_and(|s| s.success());
+        let unpack = |flags: &str| quietly(|| system32("tar.exe").arg(flags).arg(&part).arg("-C").arg(&dir).status()).is_ok_and(|s| s.success());
         // A runtime already loaded by this process can't be overwritten: keep the copy in use.
         let unpacked = unpack("-xf") || unpack("-xkf");
         let _ = std::fs::remove_file(&part);
         if !unpacked {
+            note(Problem::ReaderSave, Detail::None);
             return Err("Can't unpack the download.".into());
         }
-        std::fs::write(marker(p), p.sha256).map_err(|e| e.to_string())?;
+        std::fs::write(marker(p), p.sha256).inspect_err(unsaved).map_err(|e| e.to_string())?;
         before += p.bytes;
     }
     Ok(())

@@ -133,11 +133,13 @@ class MainActivity : Activity() {
         val w = try { Page(this) } catch (e: Exception) {
             // It is being updated this very moment, or turned off.
             Log.w("Shorui", "WebView", e)
+            Native.problem(Problem.PAGE_START, 0)
             return tooOld("Shorui needs \"Android System WebView\", which isn't working right now. It may be updating. Try again in a minute, or turn it on in Android's settings under Apps.")
         }
         val chrome = Regex("Chrome/(\\d+)").find(w.settings.userAgentString)?.groupValues?.get(1)?.toIntOrNull() ?: 0
         if (chrome < 51) {
             w.destroy()
+            Native.problem(Problem.PAGE_START, 0)
             return tooOld("\"Android System WebView\" on this device is too old for Shorui (version $chrome, and it takes 51). Update it in the Play Store, then open Shorui again.")
         }
         w.setBackgroundColor(Color.BLACK)
@@ -161,6 +163,8 @@ class MainActivity : Activity() {
         w.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(r: PermissionRequest) = r.deny()
             override fun onCreateWindow(v: WebView, dialog: Boolean, gesture: Boolean, m: android.os.Message) = false
+            // Otherwise Android's log gets what went wrong in the page, and that can name a book.
+            override fun onConsoleMessage(m: android.webkit.ConsoleMessage) = !test
         }
         w.setDownloadListener { _, _, _, _, _ -> }
         w.setOnApplyWindowInsetsListener { _, i -> insets(i); i }
@@ -214,6 +218,7 @@ class MainActivity : Activity() {
             v.destroy()
             web = null
             ready = false
+            Native.problem(Problem.PAGE_STOPPED, 0)
             reading(false)
             if (++crashes > 5) tooOld("The page keeps stopping. Close Shorui and open it again.") else {
                 waiting.add(JSONObject().put("type", "say").put("text", "The page stopped working, so it was started again."))
@@ -262,9 +267,12 @@ class MainActivity : Activity() {
             "title" -> reading(w.optString("title").isNotEmpty())
             "full" -> { full = w.optBoolean("on"); bars() }
             "volume" -> volumeTurns = w.optBoolean("on")
-            "copy" -> {
+            "copy" -> try {
                 (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Shorui", w.optString("text")))
                 if (Build.VERSION.SDK_INT < 33) say("Copied.") // newer ones show it themselves
+            } catch (e: Exception) {
+                Native.problem(Problem.CLIPBOARD, 0)
+                say("That couldn't be copied.")
             }
             "notes" -> {
                 notes = w.optString("text")
@@ -366,7 +374,10 @@ class MainActivity : Activity() {
                     try {
                         contentResolver.openOutputStream(to, "w")!!.use { o -> from.inputStream().use { it.copyTo(o) } }
                         say("Saved.")
-                    } catch (e: Exception) { say("The copy couldn't be saved.") }
+                    } catch (e: Exception) {
+                        Native.problem(Problem.SAVE, 0)
+                        say("The copy couldn't be saved.")
+                    }
                 }
             }
             INSERT -> data.data?.let { u ->
@@ -377,7 +388,10 @@ class MainActivity : Activity() {
                         Native.insert(f.path, at)
                         f.delete()
                         f.parentFile?.delete()
-                    } catch (e: Exception) { say(e.message ?: "The file can't be read.") }
+                    } catch (e: Exception) {
+                        Problem.note(e, Problem.OPEN)
+                        say(e.message ?: "The file can't be read.")
+                    }
                 }
             }
             NOTES -> data.data?.let { to ->
@@ -386,7 +400,10 @@ class MainActivity : Activity() {
                     try {
                         contentResolver.openOutputStream(to, "w")!!.use { it.write(text.toByteArray()) }
                         say("Saved.")
-                    } catch (e: Exception) { say("The notes couldn't be saved.") }
+                    } catch (e: Exception) {
+                        Native.problem(Problem.SAVE, 0)
+                        say("The notes couldn't be saved.")
+                    }
                 }
             }
         }
@@ -414,7 +431,8 @@ class MainActivity : Activity() {
             all.forEachIndexed { n, u ->
                 if (all.size > 1) event(JSONObject().put("type", "shelf").put("done", n).put("of", all.size))
                 try { got.add(Files.copy(this, u, said).path) } catch (e: Exception) {
-                    Log.w("Shorui", "copy", e)
+                    Log.w("Shorui", "copy: ${e.javaClass.simpleName}") // its text can name the file
+                    Problem.note(e, Problem.OPEN)
                     bad = e.message ?: "The file can't be read."
                 }
             }

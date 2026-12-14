@@ -333,5 +333,58 @@ function about() {
     el('label', {}, daily, 'Look for updates once a day'),
     el('div', { className: 'row' },
       el('button', { onclick: () => tell('licences') }, 'Licences'),
+      el('button', { onclick: problems }, 'Problems'),
       el('button', { className: 'main', onclick: () => tell(version.found ? 'install' : 'check') }, version.found ? 'Update' : 'Look now')));
+}
+
+// ---- Shorui for Android: what went wrong lately ------------------------------------------------------
+// On Windows this is in Settings (src/problem_page.rs). The list is the problem log's (problems/).
+
+const STUCK = "That didn't work, so nothing has changed. Wait a moment and try again.";
+
+/** "2026-12-12 16:40" in UTC, as the clock here says it. */
+function local(when) {
+  const t = when.match(/^(\d+)-(\d+)-(\d+) (\d+):(\d+)$/);
+  if (!t) return when;
+  const d = new Date(Date.UTC(t[1], t[2] - 1, t[3], t[4], t[5]));
+  const two = (n) => ('0' + n).slice(-2);
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+async function problems() {
+  const page = el('div', { className: 'reading problems' });
+  let now = await api('problems').catch(() => null);
+  const draw = (said = '') => page.replaceChildren(...[
+    el('button', { className: 'go', onclick: () => allSettings(about()) }, icon('back'), el('span', {}, 'Problems')),
+    el('p', { className: 'hint' }, "When something goes wrong, Shorui writes down what, when, and in which part of the app, so it's easier to fix. It never writes down names of files or folders, what is in them, or anything you typed. Most problems are written down only once in a few days, however often they happen. The list stays on this device, and entries older than 30 days are removed."),
+    ...(now ? all(now) : [el('p', {}, "The list can't be shown right now. Close Shorui and open it again.")]),
+    el('p', { className: said === STUCK ? 'did failed' : 'did', role: 'status' }, said),
+  ]);
+  const ask = async (wish, done) => {
+    const r = await api('problems', { do: wish }).catch(() => null);
+    if (r) now = r;
+    draw(r && r.done ? done : STUCK);
+    page.querySelector('.did').scrollIntoView(false);
+  };
+  const all = ({ on, list, report }) => {
+    const keep = el('input', { type: 'checkbox', checked: on, onchange: () => ask(keep.checked ? 'on' : 'off', !keep.checked && list.length ? 'Deleted.' : '') });
+    return [
+      !list.length && el('p', {}, on ? 'Nothing has gone wrong lately.' : 'Recording is off.'),
+      ...list.map((e) => el('div', { className: 'entry-box' }, el('strong', {}, e.place),
+        el('small', {}, local(e.when) + (e.times > 1 ? ` · ${e.times} times` : '')),
+        el('p', {}, e.what), el('p', { className: 'fix' }, e.fix),
+        el('small', {}, [`code ${e.code}`, e.detail, e.spot, `Shorui ${e.version}`].filter(Boolean).join(' · ')))),
+      ...(list.length ? [
+        el('strong', {}, 'Report'),
+        el('p', { className: 'hint' }, 'This is all that gets copied. Shorui never sends it: paste it wherever you ask for help.'),
+        el('pre', {}, report.trim()),
+        el('div', { className: 'row' },
+          el('button', { className: 'main', onclick: () => tell('copy', { text: report }) }, 'Copy report'),
+          el('button', { onclick: () => ask('clear', 'Deleted.') }, 'Delete all')),
+      ] : []),
+      el('label', {}, keep, el('span', {}, 'Keep a list of problems', el('small', {}, 'Turning it off also deletes the list.'))),
+    ].filter(Boolean);
+  };
+  draw();
+  popup(0, 0, page, { kind: 'sheet tall' });
 }

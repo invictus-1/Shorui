@@ -7,6 +7,7 @@ mod menu;
 mod neural;
 mod ocr;
 mod print;
+mod problem_page;
 mod render;
 mod settings;
 mod single;
@@ -49,6 +50,10 @@ fn main() -> eframe::Result {
             start => first = start == single::Start::First,
         }
     }
+    // From here on this is a window of its own. Not in the converter's helper above, which is ended and
+    // brought down on purpose: the window it works for sees how it went. The hook above still has the last word.
+    let ended_badly = !testing
+        && problem_folder().is_some_and(|dir| shorui_problems::start(&dir, || std::thread::current().name() == Some(books::THREAD)));
     let saved = settings::Settings::load();
     let books: Vec<PathBuf> = files.extract_if(.., |f| books::is_book(f)).collect();
     let restored = files.is_empty() && books.is_empty() && first && saved.restore_session;
@@ -85,10 +90,24 @@ fn main() -> eframe::Result {
         let _ = req.send(render::Req::Open { id: i as u64 + 1, path: path.clone(), password: None });
     }
 
-    eframe::run_native_ext(
+    let ended = eframe::run_native_ext(
         "Shorui",
         native,
         Some(ctx),
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, app::Launch { files, books, restored, first, show_settings, inbox }, t0, gens, req, resp)))),
-    )
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, app::Launch { files, books, restored, first, show_settings, inbox, ended_badly }, t0, gens, req, resp)))),
+    );
+    if ended.is_err() {
+        shorui_problems::note(shorui_problems::Problem::Window, shorui_problems::Detail::None);
+    }
+    shorui_problems::finish();
+    ended
+}
+
+/// Where the list of problems is, beside what else stays on this PC. The uninstaller knows it too.
+fn problem_folder() -> Option<PathBuf> {
+    // As for the settings: a portable copy, or a test run.
+    match std::env::var_os("SHORUI_CONFIG_DIR") {
+        Some(dir) => Some(PathBuf::from(dir)),
+        None => Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Shorui")),
+    }
 }
