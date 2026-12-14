@@ -1476,6 +1476,13 @@ impl App {
         }
     }
 
+    /// For other programs, and through egui for Shorui's own fields, which read only that.
+    fn copy(&mut self, ctx: &egui::Context, text: String, now: f64) {
+        let copied = crate::problem_page::copy(&text, self.hwnd);
+        ctx.copy_text(text);
+        self.say(if copied { "Copied." } else { crate::problem_page::NOT_COPIED }, !copied, now);
+    }
+
     fn say(&mut self, text: impl Into<String>, error: bool, now: f64) {
         if let Some(b) = self.books.as_ref().filter(|_| self.books_open) {
             // The page would lie over it.
@@ -1584,7 +1591,6 @@ impl App {
                     self.last_copied = Some(text.clone());
                     if !text.is_empty() {
                         self.clipboard = Some(text);
-                        self.say("Copied.", false, now);
                     }
                 }
                 Resp::Edited { id, epoch, sizes, outline, pages, note, can_undo, can_redo } => {
@@ -1993,8 +1999,7 @@ impl App {
                     }
                 }
                 Action::CopyText(text) => {
-                    ctx.copy_text(text);
-                    self.say("Copied.", false, now);
+                    self.copy(ctx, text, now);
                 }
                 Action::OpenLink(link) => {
                     if menu::opens(&link) {
@@ -4522,7 +4527,7 @@ impl eframe::App for App {
         }
         self.drain(now);
         if let Some(text) = self.clipboard.take() {
-            ctx.copy_text(text);
+            self.copy(&ctx, text, now);
         }
 
         let mut actions = Vec::new();

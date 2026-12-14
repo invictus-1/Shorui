@@ -32,7 +32,7 @@ const ABOUT: &str = "When something goes wrong, Shorui writes down what, when, a
 const REPORT: &str = "This is all that gets copied. Shorui never sends it: paste it wherever you ask for help.";
 const ANOTHER: &str = "Another Shorui window keeps the list, as only one can. Look there, under Settings, Problems. What goes wrong in this window is in that list too.";
 const NOBODY: &str = "This Shorui writes nothing down. It runs as administrator, or it can't write to its own folder.";
-const NOT_COPIED: &str = "That didn't work, as another program is using the clipboard. Wait a moment and try again.";
+pub const NOT_COPIED: &str = "That didn't work, as another program is using the clipboard. Wait a moment and try again.";
 const STUCK: &str = "That didn't work, so nothing has changed. Another program may be using the file with the list. Wait a moment and try again.";
 
 impl Seen {
@@ -116,7 +116,7 @@ impl ProblemPage {
             card(ui, |ui| drop(ui.label(RichText::new(seen.report.trim_end()).font(theme::caption()))));
             ui.horizontal(|ui| {
                 if ui.add(primary("Copy report")).clicked() {
-                    self.said = if copy(&seen.report) { "Copied." } else { NOT_COPIED };
+                    self.said = if copy(&seen.report, None) { "Copied." } else { NOT_COPIED };
                 }
                 if ui.add(plain("Delete all")).clicked() {
                     self.said = if log::clear() { "Deleted." } else { STUCK };
@@ -194,9 +194,10 @@ fn small_print(e: &Shown) -> String {
 
 /// Puts text on Windows' clipboard; false if that didn't work, most likely because another program holds it.
 /// egui's own copying stays inside Shorui, as it's built without its clipboard part.
-fn copy(text: &str) -> bool {
+/// `window` is the one copying, or none for the one in front: a scan may be read while another program is.
+pub fn copy(text: &str, window: Option<isize>) -> bool {
     use windows::Win32::{
-        Foundation::{GlobalFree, HANDLE},
+        Foundation::{GlobalFree, HANDLE, HWND},
         System::{
             DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
@@ -211,13 +212,14 @@ fn copy(text: &str) -> bool {
         let Ok(memory) = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2) else { return false };
         let place = GlobalLock(memory).cast::<u16>();
         let mut taken = Ok(false);
+        let owner = window.map_or_else(|| GetActiveWindow(), |w| HWND(w as _));
         if !place.is_null() {
             std::ptr::copy_nonoverlapping(wide.as_ptr(), place, wide.len());
             let _ = GlobalUnlock(memory);
             // Another program may be reading it just now.
             for wait in [0, 10, 30, 60, 100] {
                 std::thread::sleep(Duration::from_millis(wait));
-                taken = OpenClipboard(Some(GetActiveWindow())).and_then(|()| {
+                taken = OpenClipboard(Some(owner)).and_then(|()| {
                     let put = EmptyClipboard().and_then(|()| SetClipboardData(UNICODE_TEXT, Some(HANDLE(memory.0))));
                     let _ = CloseClipboard();
                     put.map(|_| true)
@@ -238,9 +240,10 @@ fn copy(text: &str) -> bool {
     matches!(taken, Ok(true))
 }
 
-/// With Windows' line ends, which Notepad and others want, and a zero at the end.
+/// With Windows' line ends, which Notepad and others want, and a zero at the end. One before it would cut the
+/// text off, and a PDF may hold some.
 fn for_windows(text: &str) -> Vec<u16> {
-    text.replace("\r\n", "\n").replace('\n', "\r\n").encode_utf16().chain([0]).collect()
+    text.replace('\0', "").replace("\r\n", "\n").replace('\n', "\r\n").encode_utf16().chain([0]).collect()
 }
 
 #[cfg(test)]
@@ -249,7 +252,7 @@ mod tests {
 
     #[test]
     fn the_report_gets_windows_line_ends() {
-        let text = String::from_utf16(&for_windows("Shorui\n\na\r\nb\n")).unwrap();
+        let text = String::from_utf16(&for_windows("Shorui\n\na\r\nb\0\n")).unwrap();
         assert_eq!(text, "Shorui\r\n\r\na\r\nb\r\n\0");
     }
 
