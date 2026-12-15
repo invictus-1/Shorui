@@ -71,6 +71,9 @@ pub struct Library {
     own: std::sync::OnceLock<PathBuf>,
     #[cfg(any(test, not(windows)))]
     sure: std::sync::atomic::AtomicBool,
+    /// There were copies at the start: a list gone together with its copy lost them.
+    #[cfg(any(test, not(windows)))]
+    had: std::sync::atomic::AtomicBool,
 }
 
 /// Opens a file so that others can't, or not for writing (`share`), as Windows does it. On Android
@@ -99,6 +102,8 @@ impl Library {
             own: Default::default(),
             #[cfg(any(test, not(windows)))]
             sure: Default::default(),
+            #[cfg(any(test, not(windows)))]
+            had: Default::default(),
         };
         me.after_crash();
         me
@@ -151,7 +156,7 @@ impl Library {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     // A brand new shelf has neither file. Its first book isn't a lost one.
                     #[cfg(any(test, not(windows)))]
-                    if self.dir.join("shelf.bak").exists() {
+                    if self.dir.join("shelf.bak").exists() || self.had.load(std::sync::atomic::Ordering::Relaxed) {
                         self.sure.store(false, std::sync::atomic::Ordering::Relaxed);
                     }
                     return Some(copy());
@@ -204,6 +209,7 @@ impl Library {
     #[cfg(any(test, not(windows)))]
     pub fn tidy(&self, own: PathBuf) -> bool {
         let own = self.own.get_or_init(|| own);
+        self.had.store(folders(own).is_ok_and(|f| !f.is_empty()), std::sync::atomic::Ordering::Relaxed);
         // The list can't say what it lost, or that can't be written down: everything stays.
         let Ok(missing) = self.missing() else { return false };
         let books = self.shelf().books;
@@ -701,6 +707,38 @@ mod tests {
         assert!(next.missing().unwrap().contains(&newer));
         next.put_back(2, || ());
         assert_eq!(next.shelf().books.len(), 2);
+    }
+
+    #[test]
+    fn list_and_copy_gone_after_start_still_protect_copies() {
+        let dir = std::env::temp_dir().join(format!("shorui-gone-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let (data, own) = (dir.join("data"), dir.join("own"));
+        let add = |lib: &Library, name: &str| {
+            let folder = own.join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            let file = folder.join(format!("{name}.txt"));
+            std::fs::write(&file, format!("Chapter 1\n\n{name}")).unwrap();
+            assert!(lib.add_all(&[file], true, 1)[0].is_ok());
+            folder
+        };
+        let lib = Library::new(data.clone());
+        assert!(!lib.tidy(own.clone()));
+        let first = add(&lib, "first");
+        // The next start, with a copy at hand.
+        let lib = Library::new(data.clone());
+        assert!(!lib.tidy(own.clone()));
+        assert!(!lib.missing().unwrap().contains(&first));
+        // Both the list and its copy go while this Shorui is open, then a book is added.
+        std::fs::rename(lib.list(), data.join("original.json")).unwrap();
+        let _ = std::fs::rename(data.join("shelf.bak"), data.join("original.bak"));
+        add(&lib, "second");
+        let next = Library::new(data);
+        assert!(next.tidy(own));
+        assert!(next.missing().unwrap().contains(&first));
+        next.put_back(2, || ());
+        assert_eq!(next.shelf().books.iter().filter(|b| !b.hidden).count(), 2);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A shelf on Android whose list broke: no copy is given up, and the books come back.
