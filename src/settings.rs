@@ -76,6 +76,9 @@ pub struct Settings {
     pub first: bool,
     /// When this window last had the whole recent list. Not saved.
     loaded: u64,
+    /// The file was there but couldn't be read at the start, so these are mostly the defaults.
+    /// They may not be saved over the real ones. Not saved.
+    unread: bool,
 }
 
 impl Default for Settings {
@@ -97,6 +100,7 @@ impl Default for Settings {
             session: Vec::new(),
             first: false,
             loaded: now(),
+            unread: false,
         }
     }
 }
@@ -120,13 +124,38 @@ pub fn now() -> u64 {
 
 impl Settings {
     pub fn load() -> Self {
+        path().map_or_else(Self::default, |p| Self::load_from(&p))
+    }
+
+    fn load_from(p: &Path) -> Self {
         let mut s = Self::default();
-        match path().map(std::fs::read) {
+        match Some(std::fs::read(p)) {
             Some(Ok(bytes)) => s.read(&String::from_utf8_lossy(&bytes)),
-            Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => note(Problem::SettingsRead, &e),
+            Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => {
+                note(Problem::SettingsRead, &e);
+                s.unread = true;
+            }
             _ => {}
         }
         s
+    }
+
+    /// The real settings, read late: they count, except where this window changed something.
+    fn fill_in(&mut self, real: Settings) {
+        let d = Settings::default();
+        macro_rules! keep {
+            ($($f:ident),*) => { $(if self.$f == d.$f { self.$f = real.$f.clone(); })* };
+        }
+        keep!(open_zoom, sidebar, auto_update, highlight, last_check, update_found, update_later, restore_session);
+        keep!(two_page, editing, ocr, ocr_engine, night, books, window, session);
+        // This window's files are the newest: the real list goes after them.
+        for r in real.recent {
+            if !self.recent.iter().any(|o| o.path == r.path) {
+                let at = self.recent.iter().position(|o| o.opened < r.opened).unwrap_or(self.recent.len());
+                self.recent.insert(at, r);
+            }
+        }
+        self.unread = false;
     }
 
     fn read(&mut self, text: &str) {
@@ -212,9 +241,26 @@ impl Settings {
     }
 
     pub fn save(&mut self) {
-        let Some(p) = path() else { return };
+        if let Some(p) = path() {
+            self.save_to(&p);
+        }
+    }
+
+    fn save_to(&mut self, p: &Path) {
+        if self.unread {
+            match std::fs::read(p) {
+                Ok(bytes) => {
+                    let mut real = Settings::default();
+                    real.read(&String::from_utf8_lossy(&bytes));
+                    self.fill_in(real);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.unread = false,
+                // Still held: writing now would throw the real ones away.
+                Err(_) => return,
+            }
+        }
         if p.exists() {
-            self.take_in(Self::load());
+            self.take_in(Self::load_from(p));
         }
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -254,7 +300,7 @@ impl Settings {
         for (path, page, zoom) in &self.session {
             text += &format!("session={}|{page}|{zoom}\n", path.display());
         }
-        if let Err(e) = write_safely(&p, text.as_bytes(), None) {
+        if let Err(e) = write_safely(p, text.as_bytes(), None) {
             note(Problem::SettingsSave, &e);
         }
     }
@@ -393,6 +439,32 @@ pub fn write_safely(path: &Path, bytes: &[u8], of: Option<&Path>) -> std::io::Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Held by another program at the start: what this window never read isn't written over.
+    #[test]
+    fn settings_never_read_are_not_written_over() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("shorui-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("settings.txt");
+        let real = "night=true\nhighlight=2\nrecent=C:\\made-up\\atlas.pdf|4|1|9|100|1\n";
+        std::fs::write(&p, real).unwrap();
+        let held = std::fs::File::options().read(true).share_mode(0).open(&p).unwrap();
+        let mut s = Settings::load_from(&p);
+        assert!(!s.night);
+        // Changed in this window, and saved while the file is still held.
+        s.two_page = true;
+        s.save_to(&p);
+        drop(held);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), real);
+        // Once it can be read, the real ones stay and this window's change is added.
+        s.save_to(&p);
+        let after = Settings::load_from(&p);
+        assert!(after.night && after.two_page && after.highlight == 2);
+        assert_eq!(after.recent.len(), 1);
+        assert!(after.recent[0].pinned);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn damaged_settings_still_load() {
