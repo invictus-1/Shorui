@@ -146,8 +146,11 @@ impl Library {
                         // Even a shelf checked at startup can break while it is open.
                         #[cfg(any(test, not(windows)))]
                         self.sure.store(false, std::sync::atomic::Ordering::Relaxed);
-                        // Damaged: keep it for a look, and go on from the copy made before.
-                        let _ = std::fs::rename(self.list(), self.dir.join("shelf-damaged.json"));
+                        // Damaged: keep it for a look, and go on from the copy made before. One that broke
+                        // before is kept too, under its own name. After ten, the last name is used again.
+                        let name = |n: usize| self.dir.join(if n == 1 { "shelf-damaged.json".into() } else { format!("shelf-damaged-{n}.json") });
+                        let free = (1..10).map(name).find(|p| !p.exists()).unwrap_or_else(|| name(10));
+                        let _ = std::fs::rename(self.list(), free);
                         // Only now: it takes a moment, and another window may save a good list meanwhile.
                         note(Problem::ShelfDamaged, Detail::None);
                         copy()
@@ -677,6 +680,21 @@ pub(super) fn shrink(bytes: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_damaged_list_is_kept() {
+        let dir = std::env::temp_dir().join(format!("shorui-damaged-{}", std::process::id()));
+        let lib = Library::new(dir.clone());
+        for text in ["{", "[", "{\"books\":"] {
+            std::fs::write(lib.list(), text).unwrap();
+            assert!(lib.shelf().books.is_empty());
+        }
+        let kept = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+        assert_eq!(kept("shelf-damaged.json"), "{");
+        assert_eq!(kept("shelf-damaged-2.json"), "[");
+        assert_eq!(kept("shelf-damaged-3.json"), "{\"books\":");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn damage_after_start_still_protects_copies() {
