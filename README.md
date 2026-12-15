@@ -1,4 +1,8 @@
+![Shorui](docs/banner.svg)
+
 # Shorui
+
+[Download](#download) · [Build from source](#build-from-source)
 
 A fast PDF reader and editor for Windows, with a bookshelf for your ebooks and comics and a file converter. The bookshelf is an Android app too, and opens PDFs and documents there. Rust, PDFium (the PDF engine in Chrome) and a GPU-drawn native UI. No account, no telemetry.
 
@@ -232,6 +236,8 @@ The result is `dist\Shorui-Setup-<version>.exe`, with `shorui.exe`, `pdfium.dll`
 
 ## Measuring
 
+The PDF test copies text, so whatever is on your clipboard is replaced, and it prints two pages to `printed.pdf` in the output folder with Microsoft Print to PDF.
+
 Set `SHORUI_SELFTEST` to an output folder and pass a PDF. The app runs a scripted open, zoom, search, copy and edit, night reading and presentation mode, writes `log.txt` with timings and screenshots as `.bmp`, then exits. The edit step saves a copy as `edited.pdf` in that folder; the original is not changed. Set `SHORUI_CONFIG_DIR` to a scratch folder as well, so the run leaves your settings, recent files and OCR cache alone.
 
 - `SHORUI_SELFTEST_OCR=<word>` with a scanned PDF instead: reads every page, searches for the word, and writes each page's text to `ocr-text.txt`. `SHORUI_OCR_ENGINE=windows|latin|cjk` picks the engine. `SHORUI_SELFTEST_INSTALL=latin|cjk` first installs a neural engine through the real download path, and `SHORUI_OCR_URL` points that download somewhere else (a `file:///` folder works). `SHORUI_OCR_CPU=1` keeps the neural engine off the graphics card.
@@ -243,7 +249,7 @@ Set `SHORUI_SELFTEST` to an output folder and pass a PDF. The app runs a scripte
 
 ## PDFium
 
-`vendor\pdfium\pdfium.dll` is build 8193 from <https://github.com/bblanchon/pdfium-binaries>. Its licence is in `vendor\pdfium\LICENSE`. The ones for Android are in `vendor\pdfiumndroid`, from the same place. `tools\pdfium-android.py` set one flag in them, so they don't mix with the PDFium some Android versions bring along.
+`vendor\pdfium\pdfium.dll` is build 8193 from <https://github.com/bblanchon/pdfium-binaries>. Its licence is in `vendor\pdfium\LICENSE`. The ones for Android are in `vendor\pdfium\android`, from the same place. `tools\pdfium-android.py` set one flag in them, so they don't mix with the PDFium some Android versions bring along.
 
 ## Part of the 生活 Suite
 

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="292" viewBox="0 0 1280 292">
+ <title>Shorui · Documents and books</title>
+ <defs>
+  <linearGradient id="ink"><stop stop-color="#161323"/><stop offset="1" stop-color="#39235d"/></linearGradient>
+  <path id="leaf" d="M0 0 Q-58 -42 -150 -22 V132 Q-64 114 0 153Z"/>
+  <g id="half"><use href="#leaf" y="18" fill="#976cd2"/><use href="#leaf" y="9" fill="#d4c4ed"/><use href="#leaf" fill="#f8f4fb"/><path d="M-121 12Q-69 3 -26 23M-121 34Q-69 25 -26 45M-121 56Q-69 47 -26 67M-121 78Q-69 69 -26 89" fill="none" stroke="#aa92cf" stroke-width="5" stroke-linecap="round"/></g>
+ </defs>
+ <path fill="url(#ink)" d="M0 0h1280v292H0z"/>
+ <circle cx="984" cy="148" r="235" fill="#ae84ff" opacity=".09"/>
+ <circle cx="984" cy="148" r="203" fill="none" stroke="#dab974" opacity=".6"/>
+ <g transform="translate(984 75)"><use href="#half"/><use href="#half" transform="scale(-1 1)"/><path d="M72 -27L100 -28V71L86 58L72 73Z" fill="#eabf64"/></g>
+ <text x="88" y="148" font-family="Georgia,serif" font-size="100" fill="#fffaf6">Shorui</text>
+ <text x="94" y="209" font-family="Segoe UI,sans-serif" font-size="32" fill="#eadcff">PDFs, books and comics</text>
+</svg>
