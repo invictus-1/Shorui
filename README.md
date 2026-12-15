@@ -245,7 +245,7 @@ Set `SHORUI_SELFTEST` to an output folder and pass a PDF. The app runs a scripte
 
 ## Icon
 
-`assets/make_icon.py` draws the icon from the design system colours and writes `icon.ico` (16 to 256px), `icon-256.png` and `icon-64.rgba`. The build embeds the `.ico` in both the app and the installer. It needs Python with Pillow.
+The icon is "Ribbon volume": a violet book with a gold ribbon. `assets/make_icon.py` draws it and writes `icon.ico` (16 to 256px), `icon-256.png`, `icon-64.rgba` and the Android app's `ic_launcher.png`. The build embeds the `.ico` in both the app and the installer, but doesn't run the script. It needs Python with Pillow.
 
 ## PDFium
 

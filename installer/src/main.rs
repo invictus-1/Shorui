@@ -423,6 +423,47 @@ fn fade(c: Color32, a: f32) -> Color32 {
     Color32::from_rgb((c.r() as f32 * a) as u8, (c.g() as f32 * a) as u8, (c.b() as f32 * a) as u8)
 }
 
+// The icon, "Ribbon volume" (assets/make_icon.py), on its 64-unit grid.
+const COVER_TOP: Color32 = Color32::from_rgb(0xc4, 0x9a, 0xff);
+const COVER_BOTTOM: Color32 = Color32::from_rgb(0x79, 0x42, 0xdc);
+const PAGES: Color32 = Color32::from_rgb(0xff, 0xf3, 0xd9);
+const SPINE: Color32 = Color32::from_rgb(0x63, 0x34, 0xb7);
+const RIBBON: Color32 = Color32::from_rgb(0xff, 0xdb, 0x78);
+
+/// The book from the icon, with its cover filling `cover`. `filled` (0 to 1) lightens it from the bottom.
+fn book(p: &egui::Painter, cover: Rect, alpha: f32, filled: f32, lines: f32) {
+    let u = cover.width() / 42.0;
+    let at = |x: f32, y: f32| cover.min + vec2((x - 11.0) * u, (y - 6.0) * u);
+    let rr = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(at(x0, y0), at(x1, y1));
+    let round = |r: f32| CornerRadius::same((r * u).round() as u8);
+    // The cover, light at the top and deeper below, in bands.
+    let bands = 26;
+    for b in 0..bands {
+        let (t0, t1) = (b as f32 / bands as f32, (b + 1) as f32 / bands as f32);
+        let band = Rect::from_x_y_ranges(cover.x_range().expand(2.0), cover.min.y + cover.height() * t0..=cover.min.y + cover.height() * t1 + 0.5);
+        let c = COVER_TOP.lerp_to_gamma(COVER_BOTTOM, (t0 + t1) / 2.0);
+        p.with_clip_rect(band.intersect(p.clip_rect())).rect_filled(cover, round(7.0), fade(c, alpha));
+    }
+    if filled > 0.0 {
+        let fill = Rect::from_min_max(pos2(cover.min.x, cover.max.y - cover.height() * filled), cover.max);
+        p.with_clip_rect(fill.intersect(p.clip_rect())).rect_filled(cover, round(7.0), fade(COVER_TOP, alpha));
+    }
+    p.rect_filled(rr(14.0, 45.0, 53.0, 55.0), round(4.0), fade(PAGES, alpha));
+    p.rect_filled(rr(19.0, 7.0, 22.0, 43.0), round(1.0), fade(SPINE, alpha));
+    // The gold ribbon. Its notch makes it concave: two convex halves and a patch over the seam.
+    let gold = fade(RIBBON, alpha);
+    let poly = |pts: &[(f32, f32)]| egui::Shape::convex_polygon(pts.iter().map(|&(x, y)| at(x, y)).collect(), gold, Stroke::NONE);
+    p.add(poly(&[(33.0, 46.0), (38.0, 46.0), (38.0, 56.0), (33.0, 60.0)]));
+    p.add(poly(&[(38.0, 46.0), (44.0, 46.0), (44.0, 60.0), (38.0, 56.0)]));
+    p.rect_filled(rr(36.0, 46.0, 40.0, 56.0), 0, gold);
+    // Two lines of the title, with round ends.
+    if lines > 0.01 {
+        for (x0, x1, y) in [(29.0, 46.0, 20.0), (29.0, 40.0, 28.0)] {
+            p.rect_filled(rr(x0 - 2.0, y - 2.0, x1 + 2.0, y + 2.0), round(2.0), fade(PAGES, alpha * lines));
+        }
+    }
+}
+
 impl Setup {
     fn begin(&mut self, ctx: &egui::Context, now: f64) {
         let (tx, rx) = channel();
@@ -475,7 +516,7 @@ impl Setup {
 
         // x, y, w, h, colour, entrance delay, bob phase
         let sheets = [
-            (28.0, 60.0, 132.0, 184.0, ACCENT, 0.00, 0.0),
+            (28.0, 60.0, 132.0, 163.0, ACCENT, 0.00, 0.0), // the book from the icon
             (180.0, 108.0, 112.0, 208.0, ACCENT_DEEP, 0.07, 1.7),
             (170.0, -24.0, 84.0, 108.0, ACCENT_BRIGHT, 0.14, 3.1),
             (52.0, 268.0, 84.0, 84.0, BG_300, 0.21, 4.4),
@@ -489,7 +530,7 @@ impl Setup {
             let alpha = enter * (1.0 - leave);
             let rect = Rect::from_min_size(origin + vec2(x, y + (1.0 - enter) * 40.0 + bob - leave * 24.0), vec2(w, h));
             rects[i] = rect;
-            if alpha > 0.01 {
+            if alpha > 0.01 && i > 0 {
                 p.rect_filled(rect, CornerRadius::same(RADIUS_LG), fade(color, alpha));
             }
             if removing && leave > 0.0 {
@@ -512,11 +553,14 @@ impl Setup {
             }
         }
 
-        // Installing: the main sheet fills from the bottom like a page being printed.
+        // The icon's book. Installing: its cover fills from the bottom with the light violet.
         let main = rects[0];
-        if working && !removing && progress > 0.0 {
-            let fill = Rect::from_min_max(pos2(main.min.x, main.max.y - main.height() * progress), main.max);
-            p.with_clip_rect(fill).rect_filled(main, CornerRadius::same(RADIUS_LG), ACCENT_BRIGHT);
+        let book_alpha = ease(since_born / 0.5) * if removing { 1.0 - ease(progress / 0.4) } else { 1.0 };
+        let filled = if (working || done) && !removing { progress } else { 0.0 };
+        // Done: the title lines give way to the check.
+        let lines = if done && self.mode == Mode::Install { 1.0 - ease(since_screen / 0.25) } else { 1.0 };
+        if book_alpha > 0.01 {
+            book(p, main, book_alpha, filled, lines);
         }
 
         // Done: a check draws itself and a ring opens out.
