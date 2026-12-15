@@ -138,6 +138,9 @@ impl Library {
             match std::fs::read(self.list()) {
                 Ok(b) => {
                     return Some(serde_json::from_slice(&b).unwrap_or_else(|_| {
+                        // Even a shelf checked at startup can break while it is open.
+                        #[cfg(any(test, not(windows)))]
+                        self.sure.store(false, std::sync::atomic::Ordering::Relaxed);
                         // Damaged: keep it for a look, and go on from the copy made before.
                         let _ = std::fs::rename(self.list(), self.dir.join("shelf-damaged.json"));
                         // Only now: it takes a moment, and another window may save a good list meanwhile.
@@ -145,7 +148,14 @@ impl Library {
                         copy()
                     }));
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(copy()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    // A brand new shelf has neither file. Its first book isn't a lost one.
+                    #[cfg(any(test, not(windows)))]
+                    if self.dir.join("shelf.bak").exists() {
+                        self.sure.store(false, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    return Some(copy());
+                }
                 // A backup program may be busy with it.
                 Err(e) => {
                     why = (&e).into();
@@ -161,13 +171,14 @@ impl Library {
     pub fn change<T>(&self, f: impl FnOnce(&mut Shelf) -> T) -> Result<T, String> {
         let _busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
         let _lock = self.lock()?;
+        // Read first: falling back to yesterday's copy invalidates the earlier check.
+        let mut s = self.read().ok_or(BUSY)?;
         // A list that broke may not be replaced before it is written down which books it lost.
         #[cfg(any(test, not(windows)))]
-        if self.own.get().is_some() && !self.sure.load(std::sync::atomic::Ordering::Relaxed) {
+        if self.own.get().is_some() && (!self.sure.load(std::sync::atomic::Ordering::Relaxed)
+            || (s.books.is_empty() && self.dir.join("shelf.bak").exists())) {
             self.missing()?;
         }
-        // Writing over a list that can't be read would throw it away.
-        let mut s = self.read().ok_or(BUSY)?;
         let out = f(&mut s);
         let b = serde_json::to_vec_pretty(&s).map_err(|e| e.to_string())?;
         // A copy from some other day.
@@ -660,6 +671,37 @@ pub(super) fn shrink(bytes: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn damage_after_start_still_protects_copies() {
+        let dir = std::env::temp_dir().join(format!("shorui-late-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let (data, own) = (dir.join("data"), dir.join("own"));
+        let lib = Library::new(data.clone());
+        assert!(!lib.tidy(own.clone()));
+        let add = |name: &str| {
+            let folder = own.join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            let file = folder.join(format!("{name}.txt"));
+            std::fs::write(&file, format!("Chapter 1\n\n{name}")).unwrap();
+            assert!(lib.add_all(&[file], true, 1)[0].is_ok());
+            folder
+        };
+        let first = add("first");
+        assert!(!lib.missing().unwrap().contains(&first));
+        std::fs::copy(lib.list(), data.join("shelf.bak")).unwrap();
+        let newer = add("second");
+        // The list breaks while this same instance is still in use. Saving a change from
+        // the backup must leave the newer folder on the recovery list for next time.
+        std::fs::rename(lib.list(), data.join("original.json")).unwrap();
+        std::fs::write(lib.list(), "{").unwrap();
+        lib.change(|s| s.folders.clear()).unwrap();
+        let next = Library::new(data);
+        next.own.set(own).unwrap();
+        assert!(next.missing().unwrap().contains(&newer));
+        next.put_back(2, || ());
+        assert_eq!(next.shelf().books.len(), 2);
+    }
 
     /// A shelf on Android whose list broke: no copy is given up, and the books come back.
     #[test]
