@@ -86,6 +86,49 @@ fn alone(o: &mut std::fs::OpenOptions, share: u32) -> &mut std::fs::OpenOptions 
     o
 }
 
+/// Keep a damaged version without replacing any earlier one. The original remains
+/// until a successful save. Never move a different window's newly saved file.
+fn keep_damaged(first: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::io::ErrorKind::AlreadyExists;
+    for n in 1..=1000 {
+        let path = if n == 1 { first.to_owned() } else {
+            let stem = first.file_stem().and_then(|s| s.to_str()).ok_or(std::io::ErrorKind::InvalidInput)?;
+            first.with_file_name(format!("{stem}-{n}.json"))
+        };
+        match std::fs::File::create_new(&path) {
+            Ok(mut out) => {
+                out.write_all(bytes)?;
+                return out.sync_all();
+            }
+            Err(e) if e.kind() == AlreadyExists => {
+                if path.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64)
+                    && std::fs::read(path).is_ok_and(|previous| previous == bytes) {
+                    return Ok(())
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(AlreadyExists.into())
+}
+
+#[test]
+fn an_eleventh_damaged_copy_is_kept() {
+    let stamp = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("reader-backup-{stamp}"));
+    std::fs::create_dir(&dir).unwrap();
+    let first = dir.join("shelf-damaged.json");
+    for n in 1..=11 {
+        let bytes = format!("partial {n}");
+        keep_damaged(&first, bytes.as_bytes()).unwrap();
+        keep_damaged(&first, bytes.as_bytes()).unwrap();
+    }
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 11);
+    assert_eq!(std::fs::read(dir.join("shelf-damaged-10.json")).unwrap(), b"partial 10");
+    assert_eq!(std::fs::read(dir.join("shelf-damaged-11.json")).unwrap(), b"partial 11");
+}
+
 /// Books found in one folder.
 const MOST_FOUND: usize = 20_000;
 const MOST_NOTES: usize = 16 << 20;
@@ -142,19 +185,14 @@ impl Library {
         for _ in 0..20 {
             match std::fs::read(self.list()) {
                 Ok(b) => {
-                    return Some(serde_json::from_slice(&b).unwrap_or_else(|_| {
+                    return serde_json::from_slice(&b).ok().or_else(|| {
                         // Even a shelf checked at startup can break while it is open.
                         #[cfg(any(test, not(windows)))]
                         self.sure.store(false, std::sync::atomic::Ordering::Relaxed);
-                        // Damaged: keep it for a look, and go on from the copy made before. One that broke
-                        // before is kept too, under its own name. After ten, the last name is used again.
-                        let name = |n: usize| self.dir.join(if n == 1 { "shelf-damaged.json".into() } else { format!("shelf-damaged-{n}.json") });
-                        let free = (1..10).map(name).find(|p| !p.exists()).unwrap_or_else(|| name(10));
-                        let _ = std::fs::rename(self.list(), free);
-                        // Only now: it takes a moment, and another window may save a good list meanwhile.
                         note(Problem::ShelfDamaged, Detail::None);
-                        copy()
-                    }));
+                        keep_damaged(&self.dir.join("shelf-damaged.json"), &b).ok()?;
+                        Some(copy())
+                    });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     // A brand new shelf has neither file. Its first book isn't a lost one.
@@ -193,7 +231,10 @@ impl Library {
         let bak = self.dir.join("shelf.bak");
         let age = std::fs::metadata(&bak).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
         if age.is_none_or(|a| a > Duration::from_secs(86_400)) {
-            let _ = std::fs::copy(self.list(), &bak).and_then(|_| std::fs::File::options().write(true).open(&bak)?.set_modified(std::time::SystemTime::now()));
+            if let Ok(previous) = std::fs::read(self.list())
+                && serde_json::from_slice::<Shelf>(&previous).is_ok_and(|old| !old.books.is_empty()) {
+                write_safely(&bak, &previous, None).map_err(|e| e.to_string())?;
+            }
         }
         write_safely(&self.list(), &b, None).inspect_err(|e| note(Problem::ShelfSave, e)).map_err(|e| format!("The bookshelf couldn't be saved: {e}"))?;
         Ok(out)
@@ -538,11 +579,10 @@ impl Library {
         for _ in 0..20 {
             match std::fs::read(&file) {
                 Ok(b) => {
-                    return Ok(serde_json::from_slice(&b).unwrap_or_else(|_| {
-                        let _ = std::fs::rename(&file, file.with_extension("damaged.json"));
-                        shorui_problems::notes_damaged();
-                        Notes::Null
-                    }));
+                    if let Ok(saved) = serde_json::from_slice(&b) { return Ok(saved) }
+                    shorui_problems::notes_damaged();
+                    keep_damaged(&file.with_extension("damaged.json"), &b).map_err(|_| BUSY.to_owned())?;
+                    return Ok(Notes::Null);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Notes::Null),
                 Err(_) => std::thread::sleep(Duration::from_millis(50)),
