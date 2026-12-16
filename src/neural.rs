@@ -79,12 +79,35 @@ pub fn dir() -> PathBuf {
     crate::ocr::data_dir().join("ocr")
 }
 
-fn marker(p: &Pack) -> PathBuf {
-    dir().join(format!("{}.ok", p.file))
+fn pack_ok(p: &Pack) -> bool {
+    pack_whole(&dir(), p)
 }
 
-fn pack_ok(p: &Pack) -> bool {
-    std::fs::read_to_string(marker(p)).is_ok_and(|s| s.trim() == p.sha256)
+/// Its mark, and every one of its files there at its size: a file an antivirus took, or one cut short, makes it
+/// download again instead of an engine that can never start. (Sizes only: this is asked while Settings is drawn.)
+fn pack_whole(dir: &Path, p: &Pack) -> bool {
+    std::fs::read_to_string(dir.join(format!("{}.ok", p.file))).is_ok_and(|s| s.trim() == p.sha256)
+        && crate::cache_guard::MODELS.iter().filter(|m| m.0 == p.file).all(|(_, name, size, _)| {
+            dir.join(name).symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == *size)
+        })
+}
+
+#[test]
+fn a_pack_with_a_file_missing_is_downloaded_again() {
+    let dir = std::env::temp_dir().join(format!("scan-pack-{}", std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join(format!("{}.ok", LATIN.file)), LATIN.sha256).unwrap();
+    let files: Vec<_> = crate::cache_guard::MODELS.iter().filter(|m| m.0 == LATIN.file).collect();
+    assert!(!files.is_empty());
+    for (_, name, size, _) in &files {
+        std::fs::File::create(dir.join(name)).unwrap().set_len(*size).unwrap();
+    }
+    assert!(pack_whole(&dir, &LATIN));
+    std::fs::File::options().write(true).open(dir.join(files[0].1)).unwrap().set_len(files[0].2 - 1).unwrap();
+    assert!(!pack_whole(&dir, &LATIN));
+    std::fs::remove_file(dir.join(files[0].1)).unwrap();
+    assert!(!pack_whole(&dir, &LATIN));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 pub fn installed(kind: Kind) -> bool {
