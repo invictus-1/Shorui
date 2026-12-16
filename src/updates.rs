@@ -21,21 +21,28 @@ pub const CHECK_EVERY: u64 = 12 * 3_600;
 /// Far more than a setup ever needs.
 const MOST: u64 = 200 << 20;
 
-/// A successful download stays held until after the last unsaved document is closed.
+/// A successful download stays held until after the last unsaved document is closed. The file's own handle does
+/// that: it lets others read it, never write, rename or delete it, and while it is open its folders can't be
+/// renamed either. The folder handles only make sure each was a real folder when it was opened; they open
+/// attributes alone, which don't take part in sharing.
 #[derive(Clone)]
 pub struct Verified {
     pub path: PathBuf,
     _held: std::sync::Arc<Vec<std::fs::File>>,
 }
 
-fn hold_folder(dir: &Path) -> std::io::Result<Vec<std::fs::File>> {
+/// Holds `dir` and the folders above it. With `own`, `dir` (the download's own folder, made by this run) must be a
+/// real one, not a link. The folders above it may be links: a %TEMP% or a profile moved to another drive must
+/// not stop every update.
+fn hold_folder(dir: &Path, own: bool) -> std::io::Result<Vec<std::fs::File>> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     if !dir.is_absolute() {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
     dir.ancestors().collect::<Vec<_>>().into_iter().rev().map(|p| {
         let held = std::fs::File::options().access_mode(0x80).share_mode(3).custom_flags(0x0220_0000).open(p)?;
-        if held.metadata()?.file_attributes() & 0x410 != 0x10 {
+        let a = held.metadata()?.file_attributes();
+        if a & 0x10 == 0 || (own && p == dir && a & 0x400 != 0) {
             return Err(std::io::ErrorKind::InvalidData.into());
         }
         Ok(held)
@@ -181,26 +188,37 @@ pub fn download(tx: Sender<Update>, ctx: egui::Context) {
     std::thread::spawn(move || {
         let stamp = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos());
         let folder = std::env::temp_dir().join(format!("{FOLDER}{}-{stamp}", std::process::id()));
-        let result = fetch(&folder);
+        let mut made = Vec::new();
+        let result = fetch(&folder, &mut made);
+        // A failed download leaves nothing behind: only what this run made goes, the newest first. (A good one
+        // stays until the setup has run; Windows clears %TEMP% in time.)
+        if result.is_err() {
+            for path in made.iter().rev() {
+                let _ = if *path == folder { std::fs::remove_dir(path) } else { std::fs::remove_file(path) };
+            }
+        }
         let _ = tx.send(result.map_or_else(Update::Failed, |(version, file)| Update::Ready(version, file)));
         ctx.request_repaint();
     });
 }
 
 // A directory prefix and its age do not establish ownership of the files inside it.
-fn fetch(folder: &Path) -> Result<(String, Verified), String> {
+/// `made`: the folder and file this run made, for `download` to take away if it fails.
+fn fetch(folder: &Path, made: &mut Vec<PathBuf>) -> Result<(String, Verified), String> {
     let release = latest(true)?.filter(|r| is_newer(&r.version)).ok_or("There is nothing newer to install.")?;
     let unsaved = |e: &std::io::Error| note(Problem::UpdateSave, e);
     let saving = |e: std::io::Error| {
         unsaved(&e);
         format!("Can't save the update. {e}")
     };
-    let mut parents = hold_folder(folder.parent().ok_or("No update folder.")?).map_err(saving)?;
+    let mut parents = hold_folder(folder.parent().ok_or("No update folder.")?, false).map_err(saving)?;
     std::fs::create_dir(folder).map_err(saving)?;
-    parents.extend(hold_folder(folder).map_err(saving)?);
+    made.push(folder.to_owned());
+    parents.extend(hold_folder(folder, true).map_err(saving)?);
     let file = folder.join(format!("Shorui-Setup-{}.exe", release.version));
     let mut command = curl("=https");
     let out = std::fs::File::create_new(&file).map_err(saving)?;
+    made.push(file.clone());
     command.args(["--fail", "--max-time", "1800", "--max-filesize", &release.size.to_string()]).stdout(out);
     command.arg(release.url());
     if !quietly(|| command.status()).is_ok_and(|s| s.success()) {
@@ -292,15 +310,24 @@ mod tests {
         std::fs::create_dir(&folder).unwrap();
         let sample = folder.join("sample");
         std::fs::File::create_new(&sample).unwrap().write_all(b"test").unwrap();
-        assert!(hold_folder(&sample).is_err());
-        assert!(pin(sample.clone(), 3, hold_folder(&folder).unwrap()).is_err());
-        let first = pin(sample.clone(), 4, hold_folder(&folder).unwrap()).unwrap();
+        assert!(hold_folder(&sample, true).is_err());
+        assert!(pin(sample.clone(), 3, hold_folder(&folder, true).unwrap()).is_err());
+        let first = pin(sample.clone(), 4, hold_folder(&folder, true).unwrap()).unwrap();
         let other = first.clone();
         drop(first);
         assert!(std::fs::File::options().write(true).open(&sample).is_err());
         assert_eq!(std::fs::read(&other.path).unwrap(), b"test");
         drop(other);
         assert!(std::fs::File::options().write(true).open(&sample).is_ok());
+        // A %TEMP% that is a link to another drive: the download's own folder in it is fine, a link is not.
+        let temp = folder.join("temp");
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&temp).arg(&folder).output().unwrap();
+        assert!(made.status.success());
+        assert!(hold_folder(&temp, false).is_ok() && hold_folder(&temp, true).is_err());
+        std::fs::create_dir(folder.join("download")).unwrap();
+        assert!(hold_folder(&temp.join("download"), true).is_ok());
+        std::fs::remove_dir(&temp).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
