@@ -52,6 +52,10 @@ input[type=range]::-webkit-slider-thumb { appearance: none; width: 14px; height:
 .tools.bare { display: none; }
 .tools input { flex: 0 1 220px; min-width: 120px; }
 .tools .gap { flex: 1; }
+.shelf-recovery { display: flex; align-items: center; padding: 8px 16px; background: var(--bg-100); }
+.shelf-recovery span { flex: 1; margin-right: 10px; }
+.shelf-recovery button { flex: none; }
+.reading.compare { width: min(360px, 86vw); }
 .status:empty { display: none; }
 .status { padding: 8px 24px; color: var(--muted); background: var(--bg-100); }
 .across { flex: 1; min-height: 0; display: flex; }

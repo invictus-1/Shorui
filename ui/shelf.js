@@ -28,6 +28,7 @@ export function start(onread, settings, all) {
     filters: el('div', { className: 'choice', role: 'radiogroup', 'aria-label': 'Show' }, Object.entries(FILTERS).map(([v, t]) =>
       el('button', { role: 'radio', 'data-v': v, onclick: () => { show.filter = v; draw(); } }, t))),
     tools: el('div', { className: 'tools' }),
+    recovery: el('aside', { className: 'shelf-recovery', role: 'status', hidden: true }),
     status: el('p', { className: 'status', role: 'status' }),
     body: el('div', { className: 'body' }),
     side: el('nav', { className: 'side', 'aria-label': 'Categories and folders' }),
@@ -36,7 +37,7 @@ export function start(onread, settings, all) {
     el('button', { onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); folderMenu(r); } }, icon('folder'), 'Folders'),
     el('button', { className: 'main', onclick: () => tell('files') }, icon('plus'), 'Add books'),
     ...(droid ? [iconButton('gear', 'Settings', () => allSettings(about()))] : []));
-  box.replaceChildren(ui.tools, ui.status, el('div', { className: 'across' }, ui.side, ui.body));
+  box.replaceChildren(ui.tools, ui.recovery, ui.status, el('div', { className: 'across' }, ui.side, ui.body));
 }
 
 /** On a narrow window the list is away until it's asked for. */
@@ -196,9 +197,39 @@ function folderMenu(r) {
   ]);
 }
 
+function recovery(report) {
+  ui.recovery.hidden = !report;
+  if (!report) return ui.recovery.replaceChildren();
+  const count = n => n === 1 ? '1 book' : n + ' books';
+  const reason = {
+    missing: 'The bookshelf file is missing.',
+    unavailable: 'The bookshelf could not be read.',
+    older: 'This bookshelf differs from the last save.',
+    empty: 'This bookshelf is empty.',
+    waiting: 'Some copies are waiting to return.',
+    unchecked: 'The last bookshelf save could not be verified.',
+  }[report.reason];
+  const fallback = ['unavailable', 'missing'].includes(report.reason);
+  const state = fallback ? (report.shown ? 'Showing the backup.' : 'Showing an empty shelf.') : '';
+  const see = () => {
+    const page = el('div', { className: 'reading compare' },
+      el('strong', {}, 'Compare bookshelves'),
+      el('p', {}, reason + ' ' + state),
+      el('p', {}, 'Visible now — ' + count(report.shown)),
+      el('p', {}, 'In the daily backup and missing here — ' + count(report.backup)),
+      el('p', {}, 'In the last save and missing here — ' + count(report.later)),
+      report.waiting > 0 && el('p', {}, 'Copies awaiting recovery — ' + report.waiting),
+      el('p', { className: 'hint' }, 'These groups may overlap. The backup lists books and their locations. It cannot replace a missing file. Viewing these counts changes nothing.'),
+      el('button', { onclick: closePopup }, 'Close'));
+    popup(20, 64, page, { kind: 'sheet' });
+  };
+  ui.recovery.replaceChildren(el('span', {}, reason + ' ' + state), el('button', { onclick: see }, 'Compare'));
+}
+
 export async function refresh() {
   const s = await api('shelf');
   books = s.books;
+  recovery(s.comparison);
   folders = s.folders;
   withPdfs = s.with_pdfs;
   draw();

@@ -52,11 +52,39 @@ pub struct Entry {
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
 pub struct Shelf {
+    /// Absent in older lists. The companion counter survives a restore of just this file.
+    pub revision: u64,
     pub books: Vec<Entry>,
     /// Looked through for new books whenever the shelf opens.
     pub folders: Vec<PathBuf>,
     /// Those of them whose PDFs come to the shelf, too.
     pub with_pdfs: Vec<PathBuf>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Checkpoint {
+    revision: u64,
+    visible: Vec<String>,
+}
+
+impl Checkpoint {
+    fn for_shelf(s: &Shelf) -> Self {
+        Self { revision: s.revision, visible: s.books.iter().filter(|b| !b.hidden).map(|b| b.id.clone()).collect() }
+    }
+
+    fn missing_from(&self, s: &Shelf) -> usize {
+        let shown: std::collections::HashSet<_> = s.books.iter().filter(|b| !b.hidden).map(|b| &b.id).collect();
+        self.visible.iter().filter(|id| !shown.contains(id)).count()
+    }
+}
+
+#[derive(Serialize, Clone)]
+pub struct Difference {
+    reason: &'static str,
+    shown: usize,
+    later: usize,
+    backup: usize,
+    waiting: usize,
 }
 
 /// Anything the page keeps as it likes: marks of one book, or the reading settings.
@@ -174,6 +202,53 @@ impl Library {
         self.dir.join("shelf.json")
     }
 
+    fn checkpoint(&self) -> Result<Option<Checkpoint>, String> {
+        match std::fs::read(self.dir.join("shelf-check.json")) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|_| BUSY.into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(BUSY.into()),
+        }
+    }
+
+    fn out_of_date(&self, s: &Shelf) -> bool {
+        match self.checkpoint() {
+            Ok(Some(last)) => last.revision != s.revision || last.missing_from(s) > 0,
+            Ok(None) => s.revision != 0,
+            Err(_) => true,
+        }
+    }
+
+    /// Read-only. Never repair files or start a parser just to display the comparison.
+    pub fn compare(&self) -> (Shelf, Option<Difference>) {
+        let raw = std::fs::read(self.list());
+        let primary = raw.as_ref().ok().and_then(|b| serde_json::from_slice::<Shelf>(b).ok());
+        let absent = raw.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        let backup_path = self.dir.join("shelf.bak");
+        let checked = self.checkpoint();
+        let last = checked.as_ref().ok().and_then(Option::as_ref);
+        let pending = std::fs::read(self.dir.join("missing.json")).ok()
+            .and_then(|b| serde_json::from_slice::<Vec<PathBuf>>(&b).ok()).unwrap_or_default();
+        let reason = match &primary {
+            None if absent && !backup_path.exists() && matches!(checked, Ok(None)) && pending.is_empty() => return (Shelf::default(), None),
+            None if absent => "missing",
+            None => "unavailable",
+            Some(s) if checked.is_err() || (s.revision != 0 && last.is_none()) => "unchecked",
+            Some(s) if last.is_some_and(|c| c.revision != s.revision || c.missing_from(s) > 0) => "older",
+            Some(s) if s.books.is_empty() && backup_path.exists() => "empty",
+            Some(_) if !pending.is_empty() => "waiting",
+            Some(_) => return (primary.unwrap_or_default(), None),
+        };
+        let backup = std::fs::read(backup_path).ok().and_then(|b| serde_json::from_slice::<Shelf>(&b).ok()).unwrap_or_default();
+        let shown = primary.unwrap_or_else(|| backup.clone());
+        let difference = Difference {
+            reason, shown: shown.books.iter().filter(|b| !b.hidden).count(),
+            later: last.map_or(0, |c| c.missing_from(&shown)),
+            backup: Checkpoint::for_shelf(&backup).missing_from(&shown),
+            waiting: pending.len(),
+        };
+        (shown, Some(difference))
+    }
+
     pub fn shelf(&self) -> Shelf {
         self.read().unwrap_or_default()
     }
@@ -219,23 +294,31 @@ impl Library {
         let _lock = self.lock()?;
         // Read first: falling back to yesterday's copy invalidates the earlier check.
         let mut s = self.read().ok_or(BUSY)?;
+        let previous = self.checkpoint()?;
+        let stale = self.out_of_date(&s);
+        let revision = s.revision.max(previous.map_or(0, |c| c.revision)).checked_add(1).ok_or(BUSY)?;
         // A list that broke may not be replaced before it is written down which books it lost.
         #[cfg(any(test, not(windows)))]
-        if self.own.get().is_some() && (!self.sure.load(std::sync::atomic::Ordering::Relaxed)
+        if self.own.get().is_some() && (stale || !self.sure.load(std::sync::atomic::Ordering::Relaxed)
             || (s.books.is_empty() && self.dir.join("shelf.bak").exists())) {
             self.missing()?;
         }
         let out = f(&mut s);
+        s.revision = revision;
         let b = serde_json::to_vec_pretty(&s).map_err(|e| e.to_string())?;
         // A copy from some other day.
         let bak = self.dir.join("shelf.bak");
         let age = std::fs::metadata(&bak).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-        if age.is_none_or(|a| a > Duration::from_secs(86_400)) {
+        if !stale && age.is_none_or(|a| a > Duration::from_secs(86_400)) {
             if let Ok(previous) = std::fs::read(self.list())
                 && serde_json::from_slice::<Shelf>(&previous).is_ok_and(|old| !old.books.is_empty()) {
                 write_safely(&bak, &previous, None).map_err(|e| e.to_string())?;
             }
         }
+        // Publish the counter first. A crash between writes leaves a detectable gap.
+        let checkpoint = serde_json::to_vec(&Checkpoint::for_shelf(&s)).map_err(|e| e.to_string())?;
+        write_safely(&self.dir.join("shelf-check.json"), &checkpoint, None)
+            .inspect_err(|e| note(Problem::ShelfSave, e)).map_err(|_| BUSY.to_owned())?;
         write_safely(&self.list(), &b, None).inspect_err(|e| note(Problem::ShelfSave, e)).map_err(|e| format!("The bookshelf couldn't be saved: {e}"))?;
         Ok(out)
     }
@@ -288,7 +371,7 @@ impl Library {
             Err(e) => return Err(e.to_string()),
         };
         broke |= match std::fs::read(self.list()) {
-            Ok(b) => serde_json::from_slice::<Shelf>(&b).map_or(true, |s| s.books.is_empty()),
+            Ok(b) => serde_json::from_slice::<Shelf>(&b).map_or(true, |s| s.books.is_empty() || self.out_of_date(&s)),
             Err(e) if e.kind() == NotFound => true,
             Err(e) => return Err(e.to_string()),
         };
@@ -841,6 +924,72 @@ mod tests {
         assert_eq!(shown[0].path, path);
         assert_eq!(lib.missing().unwrap(), [pending]);
         assert_eq!(std::fs::read(path).unwrap(), b"sample");
+    }
+
+    #[test]
+    fn an_older_nonempty_shelf_is_detected_without_changing_it() {
+        use std::io::Write;
+        let stamp = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("reader-compare-{stamp}"));
+        let lib = Library::new(dir.clone());
+        assert!(lib.compare().1.is_none());
+        let own = dir.join("copies");
+        lib.own.set(own.clone()).unwrap();
+        let latest = own.join("latest");
+        std::fs::create_dir_all(&latest).unwrap();
+        let old = br#"{"books":[{"id":"a"}]}"#;
+        std::fs::File::create_new(lib.list()).unwrap().write_all(old).unwrap();
+        let mut s = lib.compare().0;
+        assert_eq!(s.revision, 0);
+        assert!(lib.compare().1.is_none());
+        s.revision = 9;
+        s.books.push(Entry { id:"b".into(), path:latest.join("new.txt"), ..Default::default() });
+        let bytes = serde_json::to_vec(&Checkpoint::for_shelf(&s)).unwrap();
+        std::fs::File::create_new(dir.join("shelf-check.json")).unwrap().write_all(&bytes).unwrap();
+        std::fs::File::create_new(dir.join("shelf.bak")).unwrap().write_all(&serde_json::to_vec(&s).unwrap()).unwrap();
+        let (_, report) = lib.compare();
+        let report = report.unwrap();
+        assert_eq!((report.reason,report.shown,report.later,report.backup), ("older",1,1,1));
+        assert!(!dir.join("missing.json").exists());
+        assert_eq!(std::fs::read(lib.list()).unwrap(), old);
+        assert_eq!(lib.missing().unwrap(), [latest]);
+        assert_eq!(std::fs::read(dir.join("shelf-check.json")).unwrap(), bytes);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn compare_handles_missing_locked_and_empty_lists_without_writing() {
+        use std::io::Write;
+        use std::os::windows::fs::OpenOptionsExt;
+        let stamp = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        for (i, (text,reason,shown)) in [
+            (None,"missing",1),
+            (Some("{"),"unavailable",1),
+            (Some(r#"{"books":[]}"#),"empty",0),
+            (Some(r#"{"books":[{"id":"today"}]}"#),"unavailable",1),
+        ].into_iter().enumerate() {
+            let dir = std::env::temp_dir().join(format!("shelf-gap-{stamp}-{i}"));
+            let lib = Library::new(dir.clone());
+            let own = dir.join("owned");
+            let fresh = own.join("today");
+            std::fs::create_dir_all(&fresh).unwrap();
+            lib.own.set(own).unwrap();
+            let bak = dir.join("shelf.bak");
+            let bytes = br#"{"books":[{"id":"yesterday"}]}"#;
+            std::fs::File::create_new(&bak).unwrap().write_all(bytes).unwrap();
+            if let Some(s) = text { std::fs::File::create_new(lib.list()).unwrap().write_all(s.as_bytes()).unwrap(); }
+            let lock = (i==3).then(|| std::fs::File::options().read(true).share_mode(0).open(lib.list()).unwrap());
+            let (s,d) = lib.compare();
+            let d = d.unwrap();
+            assert_eq!((d.reason,d.shown),(reason,shown));
+            assert_eq!(s.books.len(),shown);
+            assert!(!dir.join("shelf-damaged.json").exists() && !dir.join("missing.json").exists());
+            if i==3 { assert!(lib.missing().is_err()); }
+            if i==0 || i==2 { assert_eq!(lib.missing().unwrap(),[fresh]); }
+            drop(lock);
+            assert_eq!(std::fs::read(&bak).unwrap(),bytes);
+            assert_eq!(std::fs::read_to_string(lib.list()).ok().as_deref(),text);
+        }
     }
 
     #[test]

@@ -378,9 +378,9 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
     };
     match what {
         "shelf" => {
-            let l = lib.shelf();
+            let (l, comparison) = lib.compare();
             let books: Vec<_> = l.books.into_iter().filter(|b| !b.hidden).collect();
-            Ok(json!({"books": books, "folders": l.folders, "with_pdfs": l.with_pdfs}))
+            Ok(json!({"books": books, "folders": l.folders, "with_pdfs": l.with_pdfs, "comparison": comparison}))
         }
         // New books in the folders, and books whose file is gone. Both can take a while.
         "look" => {
