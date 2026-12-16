@@ -360,6 +360,21 @@ fn uninstall(o: &Opts, progress: &dyn Fn(&str, f32)) -> Result<String, String> {
     uninstall_as(o, shorui_problems::raised(), progress)
 }
 
+fn belongs_here(dir: &Path, registered: Option<&Path>) -> bool {
+    registered.is_some_and(|p| p.is_absolute() && p == dir && dir.join("shorui.exe").is_file())
+}
+
+#[test]
+fn an_empty_directory_is_not_a_registered_installation() {
+    let root = std::env::temp_dir().join(format!("registered-{}", std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()));
+    std::fs::create_dir(&root).unwrap();
+    assert!(!belongs_here(&root, Some(&root)));
+    std::fs::File::create_new(root.join("shorui.exe")).unwrap();
+    assert!(!belongs_here(&root, None));
+    assert!(!belongs_here(&root, Some(&root.join("elsewhere"))));
+    assert!(belongs_here(&root, Some(&root)));
+}
+
 fn uninstall_as(o: &Opts, admin: bool, progress: &dyn Fn(&str, f32)) -> Result<String, String> {
     progress("Removing Shorui", 0.15);
     // Anyone could have put the link there, to lead an administrator's rights to a folder that isn't theirs.
@@ -373,6 +388,18 @@ fn uninstall_as(o: &Opts, admin: bool, progress: &dyn Fn(&str, f32)) -> Result<S
         return Err(format!("Shorui couldn't check {} or found a link there, so nothing was removed.", d.display()));
     }
     check_files(&dir, false)?;
+    let profile = std::env::var_os("APPDATA").filter(|_| o.register).map(|d| PathBuf::from(d).join("Shorui"));
+    if o.register {
+        use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+        let registered = RegKey::predef(HKEY_CURRENT_USER).open_subkey(UNINSTALL_KEY)
+            .and_then(|k| k.get_value::<String,_>("InstallLocation")).ok().map(PathBuf::from);
+        if !belongs_here(&dir, registered.as_deref()) {
+            return Err("This folder doesn't match the registered Shorui installation. Nothing was removed.".into());
+        }
+        if data.is_none() || !profile.as_ref().is_some_and(|p| forget::ordinary_folder(&p.join("books"))) {
+            return Err("Shorui couldn't verify its data folders. Nothing was removed.".into());
+        }
+    }
     let mut left = String::new();
     for name in ["shorui.exe", "pdfium.dll"].into_iter().chain(RUNTIME.map(|(name, _)| name)) {
         let path = o.dir.join(name);
