@@ -204,25 +204,30 @@ pub fn forget(data: &Path, admin: bool) -> String {
     if !data_folders(data) {
         return format!("{} leads to another folder through a link, so nothing in it was deleted.", data.display());
     }
-    let mut gone = forget_problems(data, admin);
-    for folder in ["ocr-cache", "ocr", "webview"].map(|f| data.join(f)) {
-        // What showed the books may take a moment to end.
-        for wait in [0, 250, 500, 1000] {
-            std::thread::sleep(Duration::from_millis(wait));
-            if ordinary_folder(&folder) {
-                let _ = fs::remove_dir_all(&folder);
-            }
-            if fs::symlink_metadata(&folder).is_err() {
-                break;
+    let mut kept = Vec::new();
+    if !forget_problems(data,admin) { kept.push("problem records"); }
+    for name in ["ocr-cache","ocr","webview"] {
+        let folder = data.join(name);
+        if matches!(fs::symlink_metadata(&folder), Err(e) if e.kind()==std::io::ErrorKind::NotFound) { continue; }
+        if ordinary_folder(&folder) && name=="ocr-cache" {
+            for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+                let _ = crate::cache_guard::remove_scan(&entry.path());
             }
         }
-        gone &= fs::symlink_metadata(&folder).is_err();
+        // No manifest for old WebView data or extracted packs. Only empty folders can go.
+        if ordinary_folder(&folder) && fs::read_dir(&folder).is_ok_and(|mut d| d.next().is_none()) {
+            let _ = fs::remove_dir(&folder);
+        }
+        if !matches!(fs::symlink_metadata(&folder), Err(e) if e.kind()==std::io::ErrorKind::NotFound) {
+            kept.push(name);
+        }
     }
-    // If it is a link, Windows would remove it even with something behind it.
-    if fs::read_dir(data).is_ok_and(|mut d| d.next().is_none()) {
+    if ordinary_folder(data) && fs::read_dir(data).is_ok_and(|mut d| d.next().is_none()) {
         let _ = fs::remove_dir(data);
     }
-    if gone { String::new() } else { format!("Some of what it kept couldn't be deleted, as another program is using it: {}", data.display()) }
+    if kept.is_empty() { String::new() } else {
+        format!("Files in use or unverified stayed in %LOCALAPPDATA%\\Shorui under {}. They may contain reading data.",kept.join(", "))
+    }
 }
 
 #[cfg(test)]
@@ -256,22 +261,23 @@ mod tests {
     }
 
     #[test]
-    fn everything_of_ours_goes_and_nothing_else() {
+    fn unknown_files_in_cache_folders_stay() {
         let root = fresh("all");
         let data = root.join("Shorui");
         assert_eq!(forget(&data, false), "");
         for admin in [false, true] {
             fill(&data);
-            assert_eq!(forget(&data, admin), "");
-            assert!(!data.exists());
+            let kept = forget(&data, admin);
+            assert!(["ocr-cache","ocr","webview"].iter().all(|d| kept.contains(d)));
+            assert_eq!(there(&data, &REST),REST.len());
         }
         fill(&data);
         let theirs = ["Problems/diary.txt", "Problem notes/diary.txt", "Problem notes/2026-12-13.txt", "Problem notes/note-1-2.txt", "mine.txt"];
         for f in theirs {
             fs::write(data.join(f), "x").unwrap();
         }
-        assert_eq!(forget(&data, false), "");
-        assert_eq!((there(&data, &OURS), there(&data, &REST), there(&data, &theirs)), (0, 0, theirs.len()));
+        assert!(forget(&data, false).contains("unverified"));
+        assert_eq!((there(&data, &OURS), there(&data, &REST), there(&data, &theirs)), (0, REST.len(), theirs.len()));
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -318,8 +324,9 @@ mod tests {
         for f in [OURS[0], OURS[4], REST[0]] {
             fill(&data);
             let held = fs::File::options().read(true).share_mode(1).open(data.join(f)).unwrap();
-            assert!(forget(&data, false).contains("couldn't be deleted"));
-            assert_eq!(there(&data, &OURS) + there(&data, &REST), 1);
+            assert!(forget(&data, false).contains("unverified"));
+            assert_eq!(there(&data,&REST), REST.len());
+            assert_eq!(there(&data,&OURS), usize::from(f != REST[0]));
             drop(held);
         }
         fs::remove_dir_all(&root).unwrap();

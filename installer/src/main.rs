@@ -12,6 +12,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod forget;
+#[path = "../../src/cache_guard.rs"]
+mod cache_guard;
 #[allow(dead_code)]
 #[path = "../../src/theme.rs"]
 mod theme;
@@ -847,7 +849,9 @@ impl eframe::App for Setup {
                     } else {
                         heading(ui, "Removed.", 40.0);
                         let left = self.result.as_ref().and_then(|r| r.as_ref().ok()).filter(|l| !l.is_empty());
-                        ui.label(RichText::new(left.map_or("Shorui is gone from this PC.", |l| l.as_str())).font(theme::body()).color(muted));
+                        egui::ScrollArea::vertical().max_height(138.0).show(ui, |ui| {
+                            ui.label(RichText::new(left.map_or("Shorui was removed.", |l| l.as_str())).font(theme::body()).color(muted));
+                        });
                     }
                     ui.add_space(SPACE_4);
                     if self.mode == Mode::Install && self.opts.register {
