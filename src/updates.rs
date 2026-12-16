@@ -123,6 +123,8 @@ fn published(json: &str) -> Option<Option<Release>> {
         if found || asset.get("browser_download_url")?.as_str()? != release.url() { return None; }
         found = true;
         release.size = asset.get("size")?.as_u64()?;
+        // Still being uploaded: GitHub gives it a checksum when it's done.
+        if asset.get("digest").is_some_and(serde_json::Value::is_null) { return Some(None); }
         release.sha256 = asset.get("digest")?.as_str()?.strip_prefix("sha256:")?.to_ascii_lowercase();
         if release.sha256.len() != 64 || !release.sha256.bytes().all(|b| b.is_ascii_hexdigit())
             || !(1..=MOST).contains(&release.size) { return None; }
@@ -341,6 +343,9 @@ mod tests {
         assert_eq!(published(r#"{"tag_name":"v1.4.2","assets":[]}"#), Some(None));
         assert_eq!(published(r#"{"tag_name":"v1.4.2","assets":[{"name":"Android.apk"}]}"#), Some(None));
         assert_eq!(published(&answer("v1.4.2", "").replace("sha256:A", "sha256:Z")), None);
+        let uploading = answer("v1.4.2", "").replacen(r#""digest": "sha256:AAAA"#, r#""digest": null, "x": "AAAA"#, 1);
+        assert!(uploading.contains(r#""digest": null"#));
+        assert_eq!(published(&uploading), Some(None));
         assert_eq!(published(&answer("v1.4.2", "").replace(REPO_URL, "elsewhere")), None);
         assert_eq!(published("{}"), None);
     }
