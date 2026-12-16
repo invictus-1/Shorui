@@ -217,17 +217,19 @@ impl Library {
         let Ok(missing) = self.missing() else { return false };
         let books = self.shelf().books;
         for dir in folders(own).unwrap_or_default().into_iter().filter(|d| !books.is_empty() && !missing.contains(d)) {
-            let Some(file) = std::fs::read_dir(&dir).ok().and_then(|mut d| d.next()?.ok()) else {
-                let _ = std::fs::remove_dir(&dir);
-                continue;
-            };
-            let old = || file.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > Duration::from_secs(7 * 86_400));
-            let gone = match books.iter().find(|b| b.path == file.path()) {
-                Some(b) => b.hidden,
-                None => old(),
+            let Some(file) = only_copy(own, &dir) else { continue };
+            // A week says nothing about whether this was someone's only copy.
+            let gone = match books.iter().find(|b| b.path == file) {
+                Some(b) => b.hidden && id(&file).as_ref() == Some(&b.id),
+                None => {
+                    let old = file.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > Duration::from_secs(7 * 86_400));
+                    old && books.iter().any(|b| !b.hidden && b.path.file_name() == file.file_name()
+                        && b.path.parent().is_some_and(|p| only_copy(own, p).as_ref() == Some(&b.path))
+                        && identical(&file, &b.path))
+                }
             };
             if gone {
-                let _ = std::fs::remove_file(file.path());
+                let _ = std::fs::remove_file(&file);
                 let _ = std::fs::remove_dir(&dir);
             }
         }
@@ -283,13 +285,14 @@ impl Library {
         let Ok(mut missing) = self.missing() else { return };
         let trouble = self.trouble();
         for (i, dir) in missing.clone().into_iter().enumerate() {
-            let back = match std::fs::read_dir(&dir).map(|mut d| d.next()) {
-                Ok(Some(Ok(f))) if trouble.get(&f.path()).is_none_or(|n| *n < 2) => {
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.back(f.path(), now))).unwrap_or(false)
+            let Some(own) = self.own.get() else { return };
+            if dir.parent() != Some(own.as_path()) { continue; }
+            let back = match only_copy(own, &dir) {
+                Some(file) if trouble.get(&file).is_none_or(|n| *n < 2) => {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.back(file, now))).unwrap_or(false)
                 }
-                Ok(None) => true,
-                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-                _ => false,
+                Some(_) => false,
+                None => matches!(dir.try_exists(), Ok(false)),
             };
             if back {
                 missing.retain(|d| *d != dir);
@@ -340,10 +343,12 @@ impl Library {
         let mut found = false;
         for e in std::fs::read_dir(&self.dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("trying-")) {
             // A window that is still reading holds on to its file.
+            if !e.file_type().is_ok_and(|t| t.is_file()) || !our_attempt(&e.file_name().to_string_lossy()) { continue }
             let mut name = String::new();
             let Ok(mut f) = alone(std::fs::File::options().read(true), 0).open(e.path()) else { continue };
             if f.read_to_string(&mut name).is_ok() && !name.is_empty() && before < 10_000 {
-                *trouble.entry(name.into()).or_default() += 1;
+                let count = trouble.entry(name.into()).or_default();
+                *count = count.saturating_add(1);
                 found = true;
             }
             drop(f);
@@ -358,7 +363,7 @@ impl Library {
     fn trying(&self, path: &Path) -> Trying {
         let file = self.dir.join(format!("trying-{}-{:?}", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
         // Others may look at it, but not take it away.
-        let held = alone(std::fs::File::options().write(true).create(true).truncate(true), 1).open(&file).ok();
+        let held = alone(std::fs::File::options().write(true).create_new(true), 1).open(&file).ok();
         if let (Some(mut f), Some(p)) = (held.as_ref(), path.to_str()) {
             let _ = std::io::Write::write_all(&mut f, p.as_bytes());
         }
@@ -601,13 +606,77 @@ pub fn unopened(path: &Path, why: &str) {
 }
 
 /// See [`Library::trying`].
+fn our_attempt(name: &str) -> bool {
+    name.strip_prefix("trying-").and_then(|s| s.split_once("-ThreadId")).is_some_and(|(pid, thread)| {
+        pid.parse::<u32>().is_ok() && thread.parse::<u64>().is_ok()
+    })
+}
+
 struct Trying(PathBuf, Option<std::fs::File>);
 
 impl Drop for Trying {
     fn drop(&mut self) {
-        self.1 = None;
-        let _ = std::fs::remove_file(&self.0);
+        if self.1.take().is_some() {
+            let _ = std::fs::remove_file(&self.0);
+        }
     }
+}
+
+/// One plain file directly inside a private copy directory. An error, a link or a
+/// second entry makes its ownership uncertain, even if a saved list claims it.
+#[cfg(any(test, not(windows)))]
+fn only_copy(own: &Path, dir: &Path) -> Option<PathBuf> {
+    if dir.parent()? != own || !own.symlink_metadata().ok()?.is_dir() || !dir.symlink_metadata().ok()?.is_dir() {
+        return None;
+    }
+    let mut contents = dir.read_dir().ok()?;
+    let item = contents.next()?.ok()?;
+    (contents.next().is_none() && item.file_type().ok()?.is_file()).then(|| item.path())
+}
+
+#[cfg(any(test, not(windows)))]
+fn identical(first: &Path, second: &Path) -> bool {
+    if first == second { return false }
+    let (Ok(mut a), Ok(mut b)) = (std::fs::File::open(first), std::fs::File::open(second)) else { return false };
+    let (Ok(left), Ok(right)) = (a.metadata(), b.metadata()) else { return false };
+    if left.len() != right.len() { return false }
+    let (mut x, mut y) = (vec![0; 65536], vec![0; 65536]);
+    let mut remaining = left.len();
+    while remaining > 0 {
+        let n = remaining.min(x.len() as u64) as usize;
+        if a.read_exact(&mut x[..n]).is_err() || b.read_exact(&mut y[..n]).is_err() || x[..n] != y[..n] {
+            return false;
+        }
+        remaining -= n as u64;
+    }
+    a.metadata().is_ok_and(|m| m.len() == left.len()) && b.metadata().is_ok_and(|m| m.len() == right.len())
+}
+
+#[test]
+fn uncertain_copies_never_qualify() {
+    use std::io::Write;
+    let stamp = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let own = std::env::temp_dir().join(format!("reader-copies-{stamp}"));
+    std::fs::create_dir(&own).unwrap();
+    let make = |name: &str, bytes: &[u8]| {
+        let dir = own.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("Book.txt");
+        std::fs::File::create_new(&file).unwrap().write_all(bytes).unwrap();
+        assert_eq!(only_copy(&own, &dir).as_ref(), Some(&file));
+        file
+    };
+    let a = make("a", b"book one");
+    let b = make("b", b"book two");
+    let c = make("c", b"book one");
+    assert!(!identical(&a,&b));
+    assert!(identical(&a,&c));
+    assert!(!identical(&a,&a));
+    assert!(our_attempt("trying-42-ThreadId2"));
+    assert!(!our_attempt("trying-again.txt"));
+    assert!(only_copy(&own.join("a"), &own.join("b")).is_none());
+    std::fs::File::create_new(own.join("a/private")).unwrap();
+    assert!(only_copy(&own,&own.join("a")).is_none());
 }
 
 /// The folders in this one.
