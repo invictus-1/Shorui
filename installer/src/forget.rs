@@ -13,13 +13,48 @@ const NOTES: &str = "Problem notes";
 /// All the list is made of.
 const FILES: [&str; 3] = ["problems.txt", "problems.tmp", "open.txt"];
 
+/// Include the last folder and refuse all Windows reparse points, including junctions.
+/// A missing tail is fine for a new install. An unreadable parent is not.
+pub fn ordinary_folder(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    if !path.is_absolute() || path.components().any(|p| matches!(p, std::path::Component::ParentDir)) {
+        return false;
+    }
+    for p in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        match fs::symlink_metadata(p) {
+            Ok(m) if m.is_dir() && m.file_attributes() & 0x400 == 0 => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+            _ => return false,
+        }
+    }
+    true
+}
+
+pub fn data_folders(data: &Path) -> bool {
+    ordinary_folder(data) && [LIST, NOTES, "ocr-cache", "ocr", "webview"].iter().all(|d| ordinary_folder(&data.join(d)))
+}
+
+#[test]
+fn only_plain_data_folders() {
+    let id = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("shelf-path-{id}"));
+    fs::create_dir(&dir).unwrap();
+    assert!(data_folders(&dir));
+    assert!(!ordinary_folder(Path::new("relative")));
+    assert!(!ordinary_folder(&dir.join("a/../b")));
+    fs::File::create_new(dir.join(NOTES)).unwrap();
+    assert!(!data_folders(&dir));
+    assert!(!ordinary_folder(&dir.join(NOTES).join("child")));
+}
+
 /// Every folder on the way to `file` is a real one, not a link to somewhere else.
 pub fn no_links(file: &Path) -> bool {
-    file.ancestors().skip(1).all(|d| fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()))
+    file.parent().is_some_and(ordinary_folder)
 }
 
 pub fn is_link(p: &Path) -> bool {
-    fs::symlink_metadata(p).is_ok_and(|m| !m.is_dir() && !m.is_file())
+    use std::os::windows::fs::MetadataExt;
+    fs::symlink_metadata(p).is_ok_and(|m| m.file_attributes() & 0x400 != 0)
 }
 
 /// "note-1234-20-0.txt", as Shorui names such a note, or the file that says which window keeps the list.
@@ -45,20 +80,20 @@ fn ours(data: &Path) -> Vec<std::path::PathBuf> {
     all
 }
 
-/// Removes the list's own files and then its empty folders, never whatever else is in them. Where a folder is
-/// a link, only the link goes. True if nothing of the list is left.
-fn forget_problems(data: &Path, admin: bool) -> bool {
+/// Removes the list's own files and then its empty folders, never whatever else is in them. Leave linked
+/// folders alone. True if nothing of the list is left.
+fn forget_problems(data: &Path, _admin: bool) -> bool {
     // Another program may be reading one of them, so this is tried for a moment.
     for wait in [0, 250, 250, 500] {
         std::thread::sleep(Duration::from_millis(wait));
         for f in ours(data) {
             // Asked every time: a link could have been put there in between.
-            if !admin || no_links(&f) {
+            if no_links(&f) && !is_link(&f) {
                 let _ = fs::remove_file(f);
             }
         }
         for d in [LIST, NOTES].map(|d| data.join(d)) {
-            if !admin || no_links(&d) {
+            if no_links(&d) && !is_link(&d) {
                 // Only an empty folder, or a link.
                 let _ = fs::remove_dir(d);
             }
@@ -71,24 +106,20 @@ fn forget_problems(data: &Path, admin: bool) -> bool {
 }
 
 /// Takes away what Shorui kept in `data` (`%LOCALAPPDATA%\Shorui`): the list of problems, text read from scans,
-/// the neural engine, and what WebView2 kept. As administrator nothing behind a link, which anyone could have
-/// put there to lead this to a folder that isn't theirs. Says what had to stay, or nothing.
+/// the neural engine, and what WebView2 kept. In either mode stop before entering a redirected folder. Says what had to stay, or nothing.
 pub fn forget(data: &Path, admin: bool) -> String {
     if fs::symlink_metadata(data).is_err() {
         return String::new();
     }
-    if admin && !no_links(&data.join("x")) {
-        return format!("{} leads to another folder through a link, so with administrator rights nothing in it was deleted.", data.display());
+    if !data_folders(data) {
+        return format!("{} leads to another folder through a link, so nothing in it was deleted.", data.display());
     }
     let mut gone = forget_problems(data, admin);
     for folder in ["ocr-cache", "ocr", "webview"].map(|f| data.join(f)) {
         // What showed the books may take a moment to end.
         for wait in [0, 250, 500, 1000] {
             std::thread::sleep(Duration::from_millis(wait));
-            if is_link(&folder) {
-                // The link, never what it leads to.
-                let _ = fs::remove_dir(&folder);
-            } else if !admin || no_links(&folder) {
+            if ordinary_folder(&folder) {
                 let _ = fs::remove_dir_all(&folder);
             }
             if fs::symlink_metadata(&folder).is_err() {
@@ -170,21 +201,21 @@ mod tests {
             assert!(whole(&other));
         }
         fs::remove_dir(root.join("up")).unwrap();
-        // With the person's own rights it is their own link: what is Shorui's goes, the rest stays.
-        fs::write(other.join("mine.txt"), "x").unwrap();
-        assert_eq!(forget(&data, false), "");
-        assert!(there(&other, &OURS) + there(&other, &REST) == 0 && other.join("mine.txt").exists() && is_link(&data));
+        assert!(forget(&data, false).contains("through a link"));
+        assert!(whole(&other) && is_link(&data));
         fs::remove_dir(&data).unwrap();
 
-        // The folders inside: only the link goes.
+        // The same stop applies to a redirected data subfolder.
         for admin in [false, true] {
+            let data = root.join(format!("check-{admin}"));
             fill(&other);
             fs::create_dir_all(&data).unwrap();
             for f in [LIST, NOTES, "ocr-cache", "ocr", "webview"] {
                 link(&data.join(f), &other.join(f));
             }
-            assert_eq!(forget(&data, admin), "");
-            assert!(whole(&other) && !data.exists());
+            assert!(forget(&data, admin).contains("through a link"));
+            assert!(whole(&other) && data.exists());
+
         }
         fs::remove_dir_all(&root).unwrap();
     }

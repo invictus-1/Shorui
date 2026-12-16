@@ -181,6 +181,9 @@ fn replace(files: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
 
 fn install(o: &Opts, progress: &dyn Fn(&str, f32)) -> Result<(), String> {
     progress("Creating folder", 0.05);
+    if !forget::ordinary_folder(&o.dir.join("licenses")) {
+        return Err("Choose a folder without links.".into());
+    }
     std::fs::create_dir_all(&o.dir).map_err(|e| format!("Can't create {}. {e}", o.dir.display()))?;
     let exe = o.dir.join("shorui.exe");
     let uninstaller = o.dir.join("uninstall.exe");
@@ -293,19 +296,19 @@ fn uninstall_as(o: &Opts, admin: bool, progress: &dyn Fn(&str, f32)) -> Result<S
     progress("Removing Shorui", 0.15);
     // Anyone could have put the link there, to lead an administrator's rights to a folder that isn't theirs.
     let dir = std::path::absolute(&o.dir).unwrap_or_else(|_| o.dir.clone());
-    if admin && std::fs::symlink_metadata(&dir).is_ok() && !forget::no_links(&dir.join("shorui.exe")) {
-        return Err(format!("{} leads to another folder through a link, so with administrator rights nothing was removed. Uninstall Shorui from Windows' settings instead.", o.dir.display()));
+    if !forget::ordinary_folder(&dir.join("licenses")) {
+        return Err(format!("Shorui couldn't check {} or found a link there, so nothing was removed.", o.dir.display()));
     }
     // The same for what Shorui kept, and before anything goes: afterwards there would be no uninstaller left.
     let data = std::env::var_os("LOCALAPPDATA").filter(|_| o.register).map(|d| PathBuf::from(d).join("Shorui"));
-    if let Some(d) = data.as_ref().filter(|d| admin && std::fs::symlink_metadata(d).is_ok() && !forget::no_links(&d.join("x"))) {
-        return Err(format!("{} leads to another folder through a link, so with administrator rights nothing was removed. Uninstall Shorui from Windows' settings instead.", d.display()));
+    if let Some(d) = data.as_ref().filter(|d| !forget::data_folders(d)) {
+        return Err(format!("Shorui couldn't check {} or found a link there, so nothing was removed.", d.display()));
     }
     let mut left = String::new();
     for name in ["shorui.exe", "pdfium.dll"].into_iter().chain(RUNTIME.map(|(name, _)| name)) {
         let path = o.dir.join(name);
         // Asked every time: a link could have been put there in between.
-        if path.exists() && (!admin || forget::no_links(&dir.join(name))) {
+        if path.exists() && forget::no_links(&dir.join(name)) {
             std::fs::remove_file(&path).map_err(|e| {
                 if matches!(e.raw_os_error(), Some(32) | Some(5)) {
                     "Shorui is open. Close it and try again.".to_string()
@@ -316,7 +319,7 @@ fn uninstall_as(o: &Opts, admin: bool, progress: &dyn Fn(&str, f32)) -> Result<S
         }
     }
     let licenses = o.dir.join("licenses");
-    // If it's a link, only that goes.
+    // Check again before touching the notices.
     for (name, _) in LICENSES.iter().filter(|_| !forget::is_link(&licenses)) {
         let _ = std::fs::remove_file(licenses.join(name));
     }
@@ -362,7 +365,7 @@ fn uninstall_as(o: &Opts, admin: bool, progress: &dyn Fn(&str, f32)) -> Result<S
 fn step_aside(dir: &Path) {
     let uninstaller = dir.join("uninstall.exe");
     // The window may have been open for a while since the last look.
-    if shorui_problems::raised() && !std::path::absolute(&uninstaller).is_ok_and(|u| forget::no_links(&u)) {
+    if !std::path::absolute(&uninstaller).is_ok_and(|u| forget::no_links(&u)) || forget::is_link(&uninstaller) {
         return;
     }
     if std::fs::remove_file(&uninstaller).is_err() {
@@ -976,7 +979,7 @@ mod tests {
 
     /// Without registering, so nothing outside the test's own folder is touched.
     #[test]
-    fn a_linked_program_folder_stops_an_administrator() {
+    fn a_linked_program_folder_stops_both_modes() {
         let root = std::env::temp_dir().join(format!("shorui-uninstall-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (real, at) = (root.join("real"), root.join("at"));
@@ -995,9 +998,8 @@ mod tests {
         link(&at, &real);
         assert!(run(&at, true).unwrap_err().contains("nothing was removed"));
         assert!(real.join("shorui.exe").exists() && real.join("licenses/LICENSE.txt").exists());
-        // It is the person's own link without those rights.
-        assert_eq!(run(&at, false).unwrap(), "");
-        assert!(!real.join("shorui.exe").exists() && !real.join("licenses").exists() && real.join("uninstall.exe").exists());
+        assert!(run(&at, false).unwrap_err().contains("nothing was removed"));
+        assert!(real.join("shorui.exe").exists() && real.join("licenses/LICENSE.txt").exists());
         // A real folder is no trouble, and neither is one that isn't there.
         fill();
         assert_eq!(run(&real, true).unwrap(), "");
@@ -1009,8 +1011,8 @@ mod tests {
         let theirs = root.join("theirs");
         std::fs::rename(real.join("licenses"), &theirs).unwrap();
         link(&real.join("licenses"), &theirs);
-        assert_eq!(run(&real, false).unwrap(), "");
-        assert!(theirs.join("LICENSE.txt").exists() && std::fs::symlink_metadata(real.join("licenses")).is_err());
+        assert!(run(&real, false).is_err());
+        assert!(theirs.join("LICENSE.txt").exists() && real.join("shorui.exe").exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
