@@ -1079,10 +1079,6 @@ impl App {
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let mut settings = Settings::load();
         settings.first = launch.first;
-        if launch.ended_badly || launch.show_settings || !launch.books.is_empty()
-            || (!launch.restored && !launch.files.is_empty()) {
-            if let Some(p) = settings.window.as_mut() { p.minimized = false; }
-        }
         gens.ocr.store(settings.ocr, Ordering::Relaxed);
         let (update_tx, update_rx) = std::sync::mpsc::channel();
         let (pack_tx, pack_rx) = std::sync::mpsc::channel();

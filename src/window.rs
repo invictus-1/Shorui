@@ -3,13 +3,16 @@
 //! Windows' own window placement is used, because it keeps the normal size and position even
 //! while the window is maximized or minimized, so un-maximizing after a restart goes back to
 //! the right place.
+//!
+//! A window quit while minimized opens normally the next time, maximized if it was before it was minimized
+//! (the suite's rule since 2026-12-15): every Shorui is started by hand or with a file, never by Windows itself.
 
 use windows::core::PCWSTR;
 use windows::Win32::{
     Foundation::{HWND, RECT},
     Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromRect, GetMonitorInfoW, MONITORINFO},
     UI::WindowsAndMessaging::{
-        DestroyWindow, FindWindowExW, GetWindowPlacement, SW_HIDE, SW_SHOWMINNOACTIVE, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SetWindowPlacement,
+        DestroyWindow, FindWindowExW, GetWindowPlacement, SW_HIDE, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SetWindowPlacement,
         WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED,
     },
 };
@@ -20,13 +23,12 @@ use windows::Win32::{
 pub struct Placement {
     pub rect: [i32; 4],
     pub maximized: bool,
-    pub minimized: bool,
 }
 
 impl Placement {
     pub fn to_setting(self) -> String {
         let [l, t, r, b] = self.rect;
-        format!("{l}|{t}|{r}|{b}|{}|{}", self.maximized, self.minimized)
+        format!("{l}|{t}|{r}|{b}|{}", self.maximized)
     }
 
     pub fn from_setting(v: &str) -> Option<Self> {
@@ -35,8 +37,8 @@ impl Placement {
             return None;
         }
         let n = |i: usize| p[i].trim().parse::<i32>().ok();
-        Some(Self { rect: [n(0)?, n(1)?, n(2)?, n(3)?], maximized: p[4].trim().parse().ok()?,
-            minimized: p.get(5).unwrap_or(&"false").trim().parse().ok()? })
+        // A sixth part (minimized, from a build before 1.5.0 was released) is ignored.
+        Some(Self { rect: [n(0)?, n(1)?, n(2)?, n(3)?], maximized: p[4].trim().parse().ok()? })
     }
 }
 
@@ -70,7 +72,7 @@ pub fn read(hwnd: isize) -> Option<Placement> {
     let r = wp.rcNormalPosition;
     let maximized = wp.showCmd == SW_SHOWMAXIMIZED.0 as u32
         || (wp.showCmd == SW_SHOWMINIMIZED.0 as u32 && wp.flags.contains(WPF_RESTORETOMAXIMIZED));
-    Some(Placement { rect: [r.left, r.top, r.right, r.bottom], maximized, minimized: wp.showCmd == SW_SHOWMINIMIZED.0 as u32 })
+    Some(Placement { rect: [r.left, r.top, r.right, r.bottom], maximized })
 }
 
 fn fit([l,t,r,b]: [i32;4], area: RECT) -> RECT {
@@ -83,10 +85,12 @@ fn fit([l,t,r,b]: [i32;4], area: RECT) -> RECT {
 
 #[test]
 fn old_and_minimized_windows() {
-    let mut p = Placement::from_setting("-1000|40|-200|680|true").unwrap();
-    assert!(!p.minimized && p.maximized);
-    p.minimized = true;
+    let p = Placement::from_setting("-1000|40|-200|680|true").unwrap();
+    assert!(p.maximized);
     assert_eq!(Placement::from_setting(&p.to_setting()), Some(p));
+    // Written as 1.4.1 reads it, and one from before 1.5.0 with "minimized" still opens.
+    assert_eq!(p.to_setting(), "-1000|40|-200|680|true");
+    assert_eq!(Placement::from_setting("-1000|40|-200|680|true|true"), Some(p));
     let area = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
     let r = fit(p.rect, area);
     assert_eq!([r.left,r.top,r.right,r.bottom],[0,40,800,680]);
@@ -106,7 +110,7 @@ pub fn restore(hwnd: isize, p: Placement) {
     let (left,top) = (info.rcMonitor.left, info.rcMonitor.top);
     let a = info.rcWork;
     wp.rcNormalPosition = fit(p.rect, RECT { left, top, right: left + (a.right-a.left), bottom: top + (a.bottom-a.top) });
-    if p.minimized && p.maximized { wp.flags |= WPF_RESTORETOMAXIMIZED; }
-    wp.showCmd = if p.minimized { SW_SHOWMINNOACTIVE } else if p.maximized { SW_SHOWMAXIMIZED } else { SW_HIDE }.0 as u32;
+    // Never minimized: a window that was is shown normally, or maximized if it was before.
+    wp.showCmd = if p.maximized { SW_SHOWMAXIMIZED } else { SW_HIDE }.0 as u32;
     let _ = unsafe { SetWindowPlacement(HWND(hwnd as *mut _), &wp) };
 }
