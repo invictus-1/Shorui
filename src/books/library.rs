@@ -161,6 +161,10 @@ fn an_eleventh_damaged_copy_is_kept() {
 const MOST_FOUND: usize = 20_000;
 const MOST_NOTES: usize = 16 << 20;
 const BUSY: &str = "Another program is holding Shorui's files. Try again in a moment.";
+/// `keep_damaged` found all its names taken: nothing more can be kept aside, so nothing is written over.
+const FULL: &str = "Shorui has kept 1000 damaged copies of this in its folder and can't keep more. Move some of the \"damaged\" files out of it, then try again.";
+/// Says that `shelf-check.json` is there but isn't a check Shorui can read.
+const CHECK_DAMAGED: &str = "damaged check";
 
 impl Library {
     pub fn new(dir: PathBuf) -> Self {
@@ -202,9 +206,11 @@ impl Library {
         self.dir.join("shelf.json")
     }
 
+    /// The check written with the last save. [`CHECK_DAMAGED`] if it can't be understood (`change` then counts the
+    /// shelf as out of date and writes a fresh one), [`BUSY`] if it can't be read right now.
     fn checkpoint(&self) -> Result<Option<Checkpoint>, String> {
         match std::fs::read(self.dir.join("shelf-check.json")) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|_| BUSY.into()),
+            Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|_| CHECK_DAMAGED.into()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(_) => Err(BUSY.into()),
         }
@@ -293,10 +299,23 @@ impl Library {
         let _busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
         let _lock = self.lock()?;
         // Read first: falling back to yesterday's copy invalidates the earlier check.
-        let mut s = self.read().ok_or(BUSY)?;
-        let previous = self.checkpoint()?;
-        let stale = self.out_of_date(&s);
-        let revision = s.revision.max(previous.map_or(0, |c| c.revision)).checked_add(1).ok_or(BUSY)?;
+        let mut s = self.read().ok_or_else(|| if self.dir.join("shelf-damaged-1000.json").exists() { FULL } else { BUSY })?;
+        // A check that can't be understood (a crash, or another program) says nothing: it is kept aside like a
+        // damaged shelf, the shelf counts as out of date (so lost copies are written down first), and a fresh
+        // check is written with this save. Otherwise no change could ever be saved again.
+        let (previous, stale) = match self.checkpoint() {
+            Err(e) if e == CHECK_DAMAGED => {
+                note(Problem::ShelfDamaged, Detail::None);
+                let file = self.dir.join("shelf-check.json");
+                let bytes = std::fs::read(&file).map_err(|_| BUSY)?;
+                keep_damaged(&self.dir.join("shelf-check-damaged.json"), &bytes)
+                    .map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { FULL } else { BUSY })?;
+                (None, true)
+            }
+            previous => (previous?, self.out_of_date(&s)),
+        };
+        // Can't be reached in practice; if it ever is, the count just stays where it is.
+        let revision = s.revision.max(previous.map_or(0, |c| c.revision)).saturating_add(1);
         // A list that broke may not be replaced before it is written down which books it lost.
         #[cfg(any(test, not(windows)))]
         if self.own.get().is_some() && (stale || !self.sure.load(std::sync::atomic::Ordering::Relaxed)
@@ -312,13 +331,14 @@ impl Library {
         if !stale && age.is_none_or(|a| a > Duration::from_secs(86_400)) {
             if let Ok(previous) = std::fs::read(self.list())
                 && serde_json::from_slice::<Shelf>(&previous).is_ok_and(|old| !old.books.is_empty()) {
-                write_safely(&bak, &previous, None).map_err(|e| e.to_string())?;
+                // Only a copy: if it can't be written, the one before stays whole and the shelf is still saved.
+                let _ = write_safely(&bak, &previous, None).inspect_err(|e| note(Problem::ShelfSave, e));
             }
         }
         // Publish the counter first. A crash between writes leaves a detectable gap.
         let checkpoint = serde_json::to_vec(&Checkpoint::for_shelf(&s)).map_err(|e| e.to_string())?;
         write_safely(&self.dir.join("shelf-check.json"), &checkpoint, None)
-            .inspect_err(|e| note(Problem::ShelfSave, e)).map_err(|_| BUSY.to_owned())?;
+            .inspect_err(|e| note(Problem::ShelfSave, e)).map_err(|e| format!("The bookshelf couldn't be saved: {e}"))?;
         write_safely(&self.list(), &b, None).inspect_err(|e| note(Problem::ShelfSave, e)).map_err(|e| format!("The bookshelf couldn't be saved: {e}"))?;
         Ok(out)
     }
@@ -698,7 +718,8 @@ impl Library {
                 Ok(b) => {
                     if let Ok(saved) = serde_json::from_slice(&b) { return Ok(saved) }
                     shorui_problems::notes_damaged();
-                    keep_damaged(&file.with_extension("damaged.json"), &b).map_err(|_| BUSY.to_owned())?;
+                    keep_damaged(&file.with_extension("damaged.json"), &b)
+                        .map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { FULL } else { BUSY })?;
                     return Ok(Notes::Null);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Notes::Null),
@@ -971,6 +992,51 @@ mod tests {
         assert_eq!(std::fs::read(lib.list()).unwrap(), old);
         assert_eq!(lib.missing().unwrap(), [latest]);
         assert_eq!(std::fs::read(dir.join("shelf-check.json")).unwrap(), bytes);
+    }
+
+    /// A check that can't be read (a crash, or another program) never stops the shelf for good.
+    #[test]
+    fn a_damaged_check_is_kept_aside_and_written_fresh() {
+        let stamp = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let base = std::env::temp_dir().join(format!("reader-check-{stamp}"));
+        let (data, own) = (base.join("data"), base.join("copies"));
+        let lib = Library::new(data.clone());
+        lib.own.set(own.clone()).unwrap();
+        // A copy the list doesn't know: with the check gone, it must be written down, not cleared away.
+        std::fs::create_dir_all(own.join("later")).unwrap();
+        std::fs::write(own.join("later/later.txt"), "Chapter 1\n\nLater.").unwrap();
+        lib.change(|s| s.folders.push("x".into())).unwrap();
+        for bad in ["{", "", r#"{"revision":"many"}"#] {
+            std::fs::write(data.join("shelf-check.json"), bad).unwrap();
+            // The next start, too: it isn't a once-only way round.
+            let lib = Library::new(data.clone());
+            lib.own.set(own.clone()).unwrap();
+            lib.change(|s| s.folders.push("y".into())).unwrap();
+            assert!(lib.checkpoint().unwrap().is_some_and(|c| c.revision == lib.shelf().revision), "{bad:?}");
+            assert!(lib.missing().unwrap().contains(&own.join("later")));
+        }
+        assert_eq!(std::fs::read_to_string(data.join("shelf-check-damaged.json")).unwrap(), "{");
+        assert_eq!(std::fs::read_to_string(data.join("shelf-check-damaged-2.json")).unwrap(), "");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// The daily copy is only a copy: if it can't be written, the shelf is still saved.
+    #[test]
+    #[cfg(windows)]
+    fn a_daily_copy_that_cant_be_written_doesnt_stop_the_save() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let stamp = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("reader-daily-{stamp}"));
+        let lib = Library::new(dir.clone());
+        lib.change(|s| s.books.push(Entry { id: "a".into(), title: "a".into(), ..Default::default() })).unwrap();
+        // A folder in the copy's place, from two days ago: writing the copy fails.
+        std::fs::create_dir(dir.join("shelf.bak")).unwrap();
+        let two_days = std::time::SystemTime::now() - Duration::from_secs(2 * 86_400);
+        std::fs::File::options().access_mode(0x100).custom_flags(0x0200_0000).open(dir.join("shelf.bak")).unwrap().set_modified(two_days).unwrap();
+        lib.change(|s| s.books.push(Entry { id: "b".into(), title: "b".into(), ..Default::default() })).unwrap();
+        assert_eq!(lib.shelf().books.len(), 2);
+        assert!(dir.join("shelf.bak").is_dir());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
