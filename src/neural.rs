@@ -109,24 +109,47 @@ fn put_once(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
         os::windows::fs::{MetadataExt, OpenOptionsExt},
     };
     let path = dir.join(name);
-    match File::create_new(&path) {
-        Ok(mut f) => f.write_all(bytes).and_then(|_| f.sync_all()).map_err(|e| e.to_string()),
+    // Marks the file open through `f` for deletion when it closes: a file of ours that was only half written.
+    let drop_ours = |f: &File| {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::{Foundation::HANDLE, Storage::FileSystem::{FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle}};
+        let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: the handle and the info both live through the call.
+        let _ = unsafe { SetFileInformationByHandle(HANDLE(f.as_raw_handle()), FileDispositionInfo, (&info as *const FILE_DISPOSITION_INFO).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32) };
+    };
+    // GENERIC_WRITE and DELETE: what this writes, it can take away again through the same handle.
+    let create = || File::options().write(true).create_new(true).access_mode(0x4000_0000 | 0x0001_0000).open(&path);
+    match create() {
+        Ok(mut f) => f.write_all(bytes).and_then(|_| f.sync_all()).map_err(|e| {
+            // A full disk, say: what was written is ours and goes, so the next try starts clean.
+            drop_ours(&f);
+            e.to_string()
+        }),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             let file = File::options()
-                .read(true)
+                .access_mode(0x8000_0000 | 0x0001_0000)
                 .share_mode(1)
                 .custom_flags(0x0020_0000)
                 .open(&path)
                 .map_err(|e| e.to_string())?;
             let m = file.metadata().map_err(|e| e.to_string())?;
             let mut prior = Vec::new();
-            if m.file_attributes() & 0x400 == 0
-                && m.is_file()
-                && m.len() == bytes.len() as u64
-                && file.take(m.len() + 1).read_to_end(&mut prior).is_ok()
-                && prior == bytes
-            {
+            if m.file_attributes() & 0x400 != 0 || !m.is_file() || m.len() > bytes.len() as u64 || (&file).take(m.len() + 1).read_to_end(&mut prior).is_err() {
+                return Err("There is a different file in the OCR folder. Check it before trying again.".into());
+            }
+            if prior == bytes {
                 return Ok(());
+            }
+            // The start of this very file, cut short (a crash, or the power going while it was written): ours.
+            // It goes, and the file is written whole.
+            if bytes.starts_with(&prior) {
+                drop_ours(&file);
+                drop(file);
+                let mut f = create().map_err(|e| e.to_string())?;
+                return f.write_all(bytes).and_then(|_| f.sync_all()).map_err(|e| {
+                    drop_ours(&f);
+                    e.to_string()
+                });
             }
             Err("There is a different file in the OCR folder. Check it before trying again.".into())
         }
@@ -143,6 +166,13 @@ fn a_pack_never_replaces_a_different_file() {
     assert!(put_once(&dir, "sample.txt", b"ours").is_err());
     put_once(&dir, "sample.txt", b"mine").unwrap();
     assert_eq!(std::fs::read(dir.join("sample.txt")).unwrap(), b"mine");
+    // One cut short while it was written is ours: it is written whole now.
+    std::fs::write(dir.join("engine.bin"), b"half").unwrap();
+    put_once(&dir, "engine.bin", b"half and the rest").unwrap();
+    assert_eq!(std::fs::read(dir.join("engine.bin")).unwrap(), b"half and the rest");
+    std::fs::write(dir.join("other.bin"), b"else").unwrap();
+    assert!(put_once(&dir, "other.bin", b"half and the rest").is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Downloads, checks and unpacks what `kind` still needs, reporting progress as it goes.
@@ -164,6 +194,8 @@ fn install_now(kind: Kind, tx: &std::sync::mpsc::Sender<Progress>, ctx: &egui::C
         .inspect_err(unsaved)
         .map_err(|e| format!("Can't create {}. {e}", dir.display()))?;
     let _held = crate::cache_guard::hold_chain(&dir).map_err(|e| e.to_string())?;
+    // A removal still to be finished: the files it waits for are in use by this very Shorui. The next start
+    // finishes it (`finish_removal`), also from a note cut short by a crash.
     if !matches!(dir.join("shorui-ocr.pending").try_exists(), Ok(false)) {
         return Err("Close Shorui and open it again to finish removing the previous engine.".into());
     }
@@ -235,10 +267,12 @@ pub fn finish_removal() {
     };
     let flag = folder.join("shorui-ocr.pending");
     use std::os::windows::fs::MetadataExt;
+    // Also a note that is empty or cut short: a crash while it was written. Either way the removal is
+    // finished, and the note goes with it.
     if flag
         .symlink_metadata()
         .is_ok_and(|m| m.is_file() && m.file_attributes() & 0x400 == 0 && m.len() < 100)
-        && std::fs::read(flag).is_ok_and(|b| b == b"Shorui verified OCR removal v1")
+        && std::fs::read(flag).is_ok_and(|b| crate::cache_guard::pending_note(&b))
     {
         remove();
     }

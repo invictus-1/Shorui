@@ -371,8 +371,9 @@ pub fn cache_trim() {
         if total <= CACHE_LIMIT {
             break;
         }
-        if crate::cache_guard::remove_scan(&path) {
-            total -= len;
-        }
+        // One that can't go (held, or not recognised) is left out of the count too: otherwise it would make
+        // every start take all the others.
+        let _ = crate::cache_guard::remove_scan(&path);
+        total -= len;
     }
 }

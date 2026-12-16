@@ -1,7 +1,7 @@
 //! One scan cache file at a time. Neither a folder name nor its age proves ownership.
 use std::{
     fs,
-    io::Read,
+    io::{Read, Seek, SeekFrom},
     os::windows::{
         fs::{MetadataExt, OpenOptionsExt},
         io::AsRawHandle,
@@ -13,10 +13,11 @@ use windows::Win32::{
     Storage::FileSystem::{FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FileDispositionInfo, SetFileInformationByHandle},
 };
 
+/// Shorui's own folder and the one in it (`ocr-cache`, `ocr`, `books`) are real folders, not links. The folders
+/// above them may be links: a profile moved to another drive is still the user's own.
 fn ordinary(p: &Path) -> bool {
     p.is_absolute()
-        && p.ancestors()
-            .all(|d| fs::symlink_metadata(d).is_ok_and(|m| m.is_dir() && m.file_attributes() & 0x400 == 0))
+        && p.ancestors().take(2).all(|d| fs::symlink_metadata(d).is_ok_and(|m| m.is_dir() && m.file_attributes() & 0x400 == 0))
 }
 
 pub fn scan_name(path: &Path) -> bool {
@@ -26,22 +27,21 @@ pub fn scan_name(path: &Path) -> bool {
     matches!(end, "windows.bin" | "latin.bin" | "cjk.bin") && id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn valid_scan(b: &[u8]) -> bool {
-    let Some(mut tail) = b.strip_prefix(b"SHOCR01\n") else {
-        return false;
-    };
-    if tail.is_empty() {
+/// A scan cache as `ocr::cache_store` writes it: the mark, then one record for each page (its number, how many
+/// characters, and 20 bytes for each). Read record by record, so the file of a big book is no trouble. The
+/// last record may have been cut short by a crash: the reader stops there too (`ocr::cache_load`).
+fn valid_scan(f: &mut (impl Read + Seek), len: u64) -> bool {
+    let mut mark = [0u8; 8];
+    if f.read_exact(&mut mark).is_err() || &mark != b"SHOCR01\n" || len <= 8 {
         return false;
     }
-    while !tail.is_empty() {
-        if tail.len() < 8 {
+    let mut at = 8u64;
+    while at + 8 <= len {
+        let mut head = [0u8; 8];
+        if f.seek(SeekFrom::Start(at)).is_err() || f.read_exact(&mut head).is_err() {
             return false;
         }
-        let n = u32::from_le_bytes(tail[4..8].try_into().unwrap()) as usize;
-        if n > (tail.len() - 8) / 20 {
-            return false;
-        }
-        tail = &tail[8 + n * 20..];
+        at += 8 + u64::from(u32::from_le_bytes(head[4..8].try_into().unwrap())) * 20;
     }
     true
 }
@@ -62,15 +62,7 @@ pub fn remove_scan(path: &Path) -> bool {
         return false;
     };
     let Ok(m) = f.metadata() else { return false };
-    if !m.is_file() || m.file_attributes() & 0x400 != 0 || m.len() > (32 << 20) {
-        return false;
-    }
-    let mut bytes = Vec::new();
-    if (&f).take(m.len() + 1).read_to_end(&mut bytes).is_err()
-        || bytes.len() as u64 != m.len()
-        || !valid_scan(&bytes)
-        || !path.parent().is_some_and(ordinary)
-    {
+    if !m.is_file() || m.file_attributes() & 0x400 != 0 || !valid_scan(&mut &f, m.len()) || !path.parent().is_some_and(ordinary) {
         return false;
     }
     let info = FILE_DISPOSITION_INFO { DeleteFile: true };
@@ -87,7 +79,8 @@ pub fn remove_scan(path: &Path) -> bool {
 }
 
 // Individual entries in the three authenticated ocr-models-1 archives.
-// Refresh from the release owner's verified inventory whenever a pack changes.
+// When a pack changes, add its entries from the release owner's verified inventory and keep the old ones:
+// users who installed the old pack still have those files, and removal must know them.
 pub const MODELS: &[(&str, &str, u64, &str)] = &[
     (
         "shorui-ocr-cjk-1.zip",
@@ -191,21 +184,24 @@ const MARKS: &[(&str, &str)] = &[
     ("shorui-ocr.pending", "Shorui verified OCR removal v1"),
 ];
 
+/// Opens `dir` and every folder above it. `dir` and the one above it (Shorui's own) must be real folders, not
+/// links; higher up a link is fine (a profile moved to another drive).
 pub fn hold_chain(dir: &Path) -> std::io::Result<Vec<fs::File>> {
     if !dir.is_absolute() || dir.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
-    dir.ancestors()
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .map(|p| {
+    let all: Vec<_> = dir.ancestors().collect::<Vec<_>>().into_iter().rev().collect();
+    let own = all.len().saturating_sub(2);
+    all.into_iter()
+        .enumerate()
+        .map(|(i, p)| {
             let f = fs::File::options()
                 .access_mode(0x80)
                 .share_mode(3)
                 .custom_flags(0x0220_0000)
                 .open(p)?;
-            if f.metadata()?.file_attributes() & 0x410 != 0x10 {
+            let a = f.metadata()?.file_attributes();
+            if a & 0x10 == 0 || (i >= own && a & 0x400 != 0) {
                 return Err(std::io::ErrorKind::InvalidData.into());
             }
             Ok(f)
@@ -213,29 +209,49 @@ pub fn hold_chain(dir: &Path) -> std::io::Result<Vec<fs::File>> {
         .collect()
 }
 
+/// The note that a removal is to be finished, as Shorui writes it. One cut short by a crash is still Shorui's.
+pub fn pending_note(data: &[u8]) -> bool {
+    let full = MARKS.last().unwrap().1.as_bytes();
+    data.len() <= full.len() && full.starts_with(data)
+}
+
 fn matches_engine(name: &str, data: &[u8]) -> bool {
     use sha2::{Digest, Sha256};
     MARKS.iter().any(|&(n, s)| n == name && data == s.as_bytes())
+        || (name == MARKS.last().unwrap().0 && pending_note(data))
         || MODELS
             .iter()
             .any(|&(_, n, len, hash)| n == name && len == data.len() as u64 && format!("{:x}", Sha256::digest(data)) == hash)
 }
 
+/// Why a file of the engine stayed.
+#[derive(Debug, PartialEq)]
+enum Kept {
+    /// It isn't there.
+    Absent,
+    /// It isn't one of ours, or couldn't be read: it stays for good.
+    Other,
+    /// Ours, but in use (a loaded DLL can be opened, but not deleted): it goes at the next start.
+    Busy,
+}
+
 /// No recursion, globbing or reading unlisted files. A changed pack isn't ours to discard.
-fn discard(dir: &Path, name: &str) -> std::io::Result<()> {
+fn discard(dir: &Path, name: &str) -> Result<(), Kept> {
+    let busy = |e: &std::io::Error| if matches!(e.raw_os_error(), Some(32 | 33)) { Kept::Busy } else if e.kind() == std::io::ErrorKind::NotFound { Kept::Absent } else { Kept::Other };
     let f = fs::File::options()
         .access_mode(0x80010000)
         .share_mode(0)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
-        .open(dir.join(name))?;
-    let m = f.metadata()?;
+        .open(dir.join(name))
+        .map_err(|e| busy(&e))?;
+    let m = f.metadata().map_err(|_| Kept::Other)?;
     if m.file_attributes() & 0x400 != 0 || !m.is_file() || m.len() > (24 << 20) {
-        return Err(std::io::ErrorKind::InvalidData.into());
+        return Err(Kept::Other);
     }
     let mut data = Vec::new();
-    (&f).take(m.len() + 1).read_to_end(&mut data)?;
+    (&f).take(m.len() + 1).read_to_end(&mut data).map_err(|_| Kept::Other)?;
     if !matches_engine(name, &data) {
-        return Err(std::io::ErrorKind::InvalidData.into());
+        return Err(Kept::Other);
     }
     let info = FILE_DISPOSITION_INFO { DeleteFile: true };
     // SAFETY: the parent chain, exclusive file and disposition remain live throughout.
@@ -246,41 +262,45 @@ fn discard(dir: &Path, name: &str) -> std::io::Result<()> {
             (&info as *const FILE_DISPOSITION_INFO).cast(),
             size_of::<FILE_DISPOSITION_INFO>() as u32,
         )
-    }?;
-    Ok(())
+    }
+    // It is ours (checked above), so whatever stops it now (error 5 for a loaded DLL) is a try for later.
+    .map_err(|_| Kept::Busy)
 }
 
 /// Only retry locked candidates on the next app start. Never trust the old empty 'remove' flag.
 pub fn engines(dir: &Path, retry: bool) -> bool {
-    use std::io::{ErrorKind, Write};
+    use std::io::Write;
     let Ok(_held) = hold_chain(dir) else { return false };
     let (flag, text) = MARKS.last().copied().unwrap();
     let mut busy = false;
-    for name in MARKS[..3].iter().map(|m| m.0).chain(MODELS.iter().map(|m| m.1)) {
-        if let Err(e) = discard(dir, name) {
-            busy |= matches!(e.raw_os_error(), Some(32 | 33));
-        }
+    let marks = MARKS.iter().map(|m| m.0).filter(|n| *n != flag);
+    for name in marks.chain(MODELS.iter().map(|m| m.1)) {
+        busy |= discard(dir, name) == Err(Kept::Busy);
     }
     if retry && busy {
+        // Written whole or not at all, beside the old one if there is one: a note cut short is still taken.
+        let _ = discard(dir, flag);
         if let Ok(mut f) = fs::File::create_new(dir.join(flag)) {
             let _ = f.write_all(text.as_bytes());
         }
-    } else if let Err(e) = discard(dir, flag) {
-        if e.kind() != ErrorKind::NotFound {
-            return false;
-        }
+    } else if !matches!(discard(dir, flag), Ok(()) | Err(Kept::Absent)) {
+        return false;
     }
     fs::read_dir(dir).is_ok_and(|mut d| d.next().is_none())
 }
 
 #[test]
 fn the_engine_inventory_is_exact() {
-    assert_eq!(MODELS.len(), 14);
-    for &(_, name, len, digest) in MODELS {
+    assert!(MODELS.len() >= 14);
+    for &(pack, name, len, digest) in MODELS {
         assert_eq!(Path::new(name).components().count(), 1);
         assert!(len > 0 && len <= 24 << 20 && digest.len() == 64);
-        assert_eq!(MODELS.iter().filter(|m| m.1.eq_ignore_ascii_case(name)).count(), 1);
+        // Once in each pack. A newer pack may have a file of the same name: both stay known.
+        assert_eq!(MODELS.iter().filter(|m| m.0 == pack && m.1.eq_ignore_ascii_case(name)).count(), 1);
     }
+    let flag = MARKS.last().unwrap();
+    assert!(matches_engine(flag.0, flag.1.as_bytes()) && matches_engine(flag.0, b"") && matches_engine(flag.0, b"Shorui verified"));
+    assert!(!matches_engine(flag.0, b"Something else"));
     let (name, hash) = MARKS[0];
     assert!(matches_engine(name, hash.as_bytes()));
     assert!(!matches_engine(name, &[b'0'; 64]));
@@ -294,7 +314,19 @@ fn only_complete_scan_records() {
     assert!(scan_name(Path::new(&format!("{}-windows.bin", "f".repeat(32)))));
     assert!(!scan_name(Path::new("my-notes.bin")));
     assert!(!scan_name(Path::new(&format!("{}-windows.bin.old", "f".repeat(32)))));
-    assert!(valid_scan(b"SHOCR01\n\0\0\0\0\0\0\0\0"));
-    assert!(!valid_scan(b"SHOCR01\n\0\0\0\0\x01\0\0\0"));
-    assert!(!valid_scan(b"something else"));
+    let check = |b: &[u8]| valid_scan(&mut std::io::Cursor::new(b), b.len() as u64);
+    assert!(check(b"SHOCR01\n\0\0\0\0\0\0\0\0"));
+    // A last record cut short by a crash, as the reader takes it.
+    assert!(check(b"SHOCR01\n\0\0\0\0\x01\0\0\0"));
+    assert!(check(b"SHOCR01\n\0\0\0\0\0\0\0\0\x01\0\0"));
+    assert!(!check(b"SHOCR01\n"));
+    assert!(!check(b"something else"));
+    // A big book: many records, well over the old 32 MiB, read header by header.
+    let mut big = b"SHOCR01\n".to_vec();
+    for page in 0..40u32 {
+        big.extend_from_slice(&page.to_le_bytes());
+        big.extend_from_slice(&50_000u32.to_le_bytes());
+        big.resize(big.len() + 50_000 * 20, 0);
+    }
+    assert!(big.len() > 32 << 20 && check(&big));
 }
