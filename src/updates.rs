@@ -21,7 +21,39 @@ pub const CHECK_EVERY: u64 = 12 * 3_600;
 /// Far more than a setup ever needs.
 const MOST: u64 = 200 << 20;
 
-#[derive(Clone, PartialEq)]
+/// A successful download stays held until after the last unsaved document is closed.
+#[derive(Clone)]
+pub struct Verified {
+    pub path: PathBuf,
+    _held: std::sync::Arc<Vec<std::fs::File>>,
+}
+
+fn hold_folder(dir: &Path) -> std::io::Result<Vec<std::fs::File>> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    if !dir.is_absolute() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    dir.ancestors().collect::<Vec<_>>().into_iter().rev().map(|p| {
+        let held = std::fs::File::options().access_mode(0x80).share_mode(3).custom_flags(0x0220_0000).open(p)?;
+        if held.metadata()?.file_attributes() & 0x410 != 0x10 {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        Ok(held)
+    }).collect()
+}
+
+fn pin(path: PathBuf, expected: u64, mut parents: Vec<std::fs::File>) -> std::io::Result<Verified> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    let file = std::fs::File::options().read(true).share_mode(1).custom_flags(0x0020_0000).open(&path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.file_attributes() & 0x400 != 0 || meta.len() != expected || !(1..=MOST).contains(&expected) {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    parents.push(file);
+    Ok(Verified { path, _held: std::sync::Arc::new(parents) })
+}
+
+#[derive(Clone)]
 pub enum Update {
     Idle,
     Checking,
@@ -29,7 +61,7 @@ pub enum Update {
     Available(String),
     Downloading(String),
     /// Downloaded and checked: this version's setup is in this file.
-    Ready(String, PathBuf),
+    Ready(String, Verified),
     Failed(String),
 }
 
@@ -137,43 +169,38 @@ pub fn download(tx: Sender<Update>, ctx: egui::Context) {
         let stamp = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos());
         let folder = std::env::temp_dir().join(format!("{FOLDER}{}-{stamp}", std::process::id()));
         let result = fetch(&folder);
-        if result.is_err() {
-            let _ = std::fs::remove_dir_all(&folder);
-        }
         let _ = tx.send(result.map_or_else(Update::Failed, |(version, file)| Update::Ready(version, file)));
         ctx.request_repaint();
     });
 }
 
-/// Removes setups left behind by earlier updates. One that is still running stays.
-pub fn tidy() {
-    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else { return };
-    let day = std::time::Duration::from_secs(86_400);
-    for e in entries.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(FOLDER)) {
-        let old = e.metadata().ok().and_then(|m| m.modified().ok()?.elapsed().ok()).is_some_and(|age| age > day);
-        if old && e.file_type().is_ok_and(|t| t.is_dir()) {
-            let _ = std::fs::remove_dir_all(e.path());
-        }
-    }
-}
-
-fn fetch(folder: &Path) -> Result<(String, PathBuf), String> {
+// A directory prefix and its age do not establish ownership of the files inside it.
+fn fetch(folder: &Path) -> Result<(String, Verified), String> {
     let release = latest(true)?.filter(|r| is_newer(&r.version)).ok_or("There is nothing newer to install.")?;
     let unsaved = |e: &std::io::Error| note(Problem::UpdateSave, e);
-    std::fs::create_dir(folder).inspect_err(unsaved).map_err(|e| format!("Can't save the update. {e}"))?;
+    let saving = |e: std::io::Error| {
+        unsaved(&e);
+        format!("Can't save the update. {e}")
+    };
+    let mut parents = hold_folder(folder.parent().ok_or("No update folder.")?).map_err(saving)?;
+    std::fs::create_dir(folder).map_err(saving)?;
+    parents.extend(hold_folder(folder).map_err(saving)?);
     let file = folder.join(format!("Shorui-Setup-{}.exe", release.version));
     let mut command = curl("=https");
-    command.args(["--fail", "--max-time", "1800", "--max-filesize", &release.size.to_string(), "-o"]).arg(&file);
+    let out = std::fs::File::create_new(&file).map_err(saving)?;
+    command.args(["--fail", "--max-time", "1800", "--max-filesize", &release.size.to_string()]).stdout(out);
     command.arg(release.url());
     if !quietly(|| command.status()).is_ok_and(|s| s.success()) {
         note(Problem::UpdateDownload, Detail::None);
         return Err("The download failed. Try again.".into());
     }
-    let setup = std::fs::read(&file).inspect_err(unsaved).map_err(|e| format!("Can't read the update. {e}"))?;
+    drop(command);
+    let verified = pin(file, release.size, parents).map_err(saving)?;
+    let setup = std::fs::read(&verified.path).inspect_err(unsaved).map_err(|e| format!("Can't read the update. {e}"))?;
     let sum: String = Sha256::digest(&setup).iter().map(|b| format!("{b:02x}")).collect();
     if sum != release.sha256 {
         note(Problem::UpdateRefused, Detail::None);
-        return Err("The download was damaged, so it was thrown away.".into());
+        return Err("The download was damaged. Shorui won't open it.".into());
     }
     let mut command = curl("=https");
     command.args(["--fail", "--max-time", "30", "--max-filesize", "4000"]).arg(format!("{}.sig", release.url()));
@@ -183,9 +210,9 @@ fn fetch(folder: &Path) -> Result<(String, PathBuf), String> {
     };
     if !genuine(&setup, &sig.stdout, &release.version) {
         note(Problem::UpdateRefused, Detail::None);
-        return Err("The update isn't signed by Shorui's maker, so it was thrown away.".into());
+        return Err("Shorui couldn't verify the update's signature. It won't open it.".into());
     }
-    Ok((release.version, file))
+    Ok((release.version, verified))
 }
 
 /// Signed with the suite's key, and for this version: an old setup can't pose as a new one.
@@ -195,7 +222,8 @@ fn genuine(setup: &[u8], sig: &[u8], version: &str) -> bool {
         let sig = minisign_verify::Signature::decode(&sig).ok()?;
         minisign_verify::PublicKey::from_base64(KEY).ok()?.verify(setup, &sig, false).ok()?;
         let name = format!("Shorui-Setup-{version}.exe");
-        sig.trusted_comment().split('\t').any(|p| p.trim().strip_prefix("file:") == Some(&name)).then_some(())
+        let mut files = sig.trusted_comment().split('\t').filter_map(|p| p.trim().strip_prefix("file:"));
+        (files.next() == Some(name.as_str()) && files.next().is_none()).then_some(())
     };
     check().is_some()
 }
@@ -241,6 +269,25 @@ mod tests {
         assert!(genuine(&setup, &sig, VERSION));
         assert!(!genuine(&setup, &sig, "99.0.0"), "another version");
         assert!(!genuine(&setup[1..], &sig, VERSION), "another file");
+    }
+
+    #[test]
+    fn a_download_stays_held_during_close() {
+        use std::io::Write;
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let folder = std::env::temp_dir().join(format!("reader-hold-{now}"));
+        std::fs::create_dir(&folder).unwrap();
+        let sample = folder.join("sample");
+        std::fs::File::create_new(&sample).unwrap().write_all(b"test").unwrap();
+        assert!(hold_folder(&sample).is_err());
+        assert!(pin(sample.clone(), 3, hold_folder(&folder).unwrap()).is_err());
+        let first = pin(sample.clone(), 4, hold_folder(&folder).unwrap()).unwrap();
+        let other = first.clone();
+        drop(first);
+        assert!(std::fs::File::options().write(true).open(&sample).is_err());
+        assert_eq!(std::fs::read(&other.path).unwrap(), b"test");
+        drop(other);
+        assert!(std::fs::File::options().write(true).open(&sample).is_ok());
     }
 
     #[test]

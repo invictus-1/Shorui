@@ -959,7 +959,7 @@ pub struct App {
     /// "Save all" was chosen while quitting: go once everything is saved.
     quit_after_save: bool,
     /// A setup to run when Shorui has closed.
-    setup: Option<PathBuf>,
+    setup: Option<updates::Verified>,
     inbox: std::sync::mpsc::Receiver<PathBuf>,
     seen: Seen,
     shown_title: String,
@@ -1149,9 +1149,6 @@ impl App {
             app.books(&cc.egui_ctx).add(launch.books, true);
         }
         app.seen.refresh(&app.settings.recent, &cc.egui_ctx);
-        if app.selftest.is_none() {
-            std::thread::spawn(updates::tidy);
-        }
         for f in launch.files {
             let mut doc = DocView::new(app.next_id, f);
             doc.two_page = app.settings.two_page;
@@ -4534,7 +4531,7 @@ impl eframe::App for App {
         self.settings.books = self.books_open;
         self.settings.save();
         if let Some(setup) = self.setup.take()
-            && let Err(e) = shorui_problems::quietly(|| std::process::Command::new(setup).spawn())
+            && let Err(e) = shorui_problems::quietly(|| std::process::Command::new(&setup.path).spawn())
         {
             shorui_problems::note(shorui_problems::Problem::UpdateStart, &e);
         }
