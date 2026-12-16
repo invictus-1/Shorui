@@ -154,16 +154,40 @@ fn beside(path: &Path, end: &str) -> PathBuf {
     p.into()
 }
 
+/// Every text of `ADDITIONAL-TERMS.md` a Shorui setup has ever put in place (SHA-256, with Windows line ends
+/// made plain). When the file changes, add the new text's and keep the old ones: installs of earlier versions
+/// still have them, and they must stay upgradable and removable.
+const KNOWN_TERMS: [&str; 1] = ["925f4f065eac440842f1854bf80999ed6a6695259533535d1521beea1cf20b58"];
+
+/// The terms file there is one a Shorui setup wrote.
+fn our_terms(dir: &Path) -> bool {
+    use sha2::{Digest, Sha256};
+    let terms = dir.join("licenses/ADDITIONAL-TERMS.md");
+    !forget::is_link(&terms) && std::fs::metadata(&terms).is_ok_and(|m| m.is_file() && m.len() <= 128 * 1024)
+        && std::fs::read(&terms).is_ok_and(|b| {
+            let text = String::from_utf8_lossy(&b).replace("\r\n", "\n");
+            let hash: String = Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+            KNOWN_TERMS.contains(&hash.as_str())
+        })
+}
+
 fn check_files(dir: &Path, installing: bool) -> Result<(), String> {
-    if !forget::ordinary_folder(&dir.join("licenses")) {
+    if !forget::ordinary_folder(dir) || !forget::ordinary_folder(&dir.join("licenses")) {
         return Err("Shorui found a link, so nothing was removed.".into());
     }
     let mut occupied = false;
+    let mut leftovers = Vec::new();
     let files = ["shorui.exe", "uninstall.exe", "pdfium.dll"].into_iter().chain(RUNTIME.map(|p| p.0)).map(|n| dir.join(n))
         .chain(LICENSES.map(|(name, _)| dir.join("licenses").join(name)));
     for path in files {
-        if installing && [".new", ".old"].iter().any(|end| !matches!(beside(&path, end).try_exists(), Ok(false)) || forget::is_link(&beside(&path,end))) {
-            return Err("An earlier setup left files here. Check this folder before trying again.".into());
+        // What a setup that was cut off left beside its files. A plain file of that name is one of ours, and is
+        // cleared once the folder is known to be ours. A link or a folder is not.
+        for left in [".new", ".old"].map(|end| beside(&path, end)).into_iter().filter(|_| installing) {
+            match std::fs::symlink_metadata(&left) {
+                Ok(m) if m.is_file() && !m.file_type().is_symlink() => leftovers.push(left),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return Err("An earlier setup left something here that isn't a plain file. Check this folder before trying again.".into()),
+            }
         }
         match std::fs::symlink_metadata(&path) {
             Ok(m) if m.is_file() && !forget::is_link(&path) => occupied = true,
@@ -171,12 +195,16 @@ fn check_files(dir: &Path, installing: bool) -> Result<(), String> {
             _ => return Err("Shorui couldn't check the files here, so nothing was removed.".into()),
         }
     }
-    if occupied {
-        let terms = dir.join("licenses/ADDITIONAL-TERMS.md");
-        let ours = std::fs::metadata(&terms).is_ok_and(|m| m.len() <= 128*1024)
-            && std::fs::read_to_string(terms).is_ok_and(|s| s.replace("\r\n","\n") == include_str!("../../ADDITIONAL-TERMS.md").replace("\r\n","\n"));
-        if !ours || !dir.join("shorui.exe").is_file() || !dir.join("pdfium.dll").is_file() || !dir.join("uninstall.exe").is_file() {
-            return Err("These files don't match a complete Shorui installation. Check the folder before trying again.".into());
+    // Ours: its terms are a text a Shorui setup wrote. Installs from before 0.6.0 have none: then the three
+    // programs must all be there. A removal cut short keeps the terms till last, so it can be tried again.
+    let complete = ["shorui.exe", "pdfium.dll", "uninstall.exe"].iter().all(|n| dir.join(n).is_file());
+    let without_terms = !dir.join("licenses/ADDITIONAL-TERMS.md").exists();
+    if occupied && !(our_terms(dir) || (without_terms && complete)) {
+        return Err("These files don't match a Shorui installation. Check the folder before trying again.".into());
+    }
+    for left in leftovers {
+        if !forget::is_link(&left) {
+            std::fs::remove_file(&left).map_err(|e| explain(e, &left))?;
         }
     }
     Ok(())
@@ -194,8 +222,37 @@ fn setup_respects_existing_files() {
     std::fs::File::create_new(dir.join("licenses/ADDITIONAL-TERMS.md")).unwrap().write_all(LICENSES[1].1).unwrap();
     for name in ["shorui.exe","uninstall.exe"] { std::fs::File::create_new(dir.join(name)).unwrap(); }
     assert!(check_files(&dir, false).is_ok());
+    // A setup that was cut off: its plain leftovers go, a folder in their place stops it.
     std::fs::File::create_new(dir.join("shorui.exe.old")).unwrap();
-    assert!(check_files(&dir, true).is_err());
+    std::fs::File::create_new(dir.join("licenses/ADDITIONAL-TERMS.md.new")).unwrap();
+    assert!(check_files(&dir, true).is_ok());
+    assert!(!dir.join("shorui.exe.old").exists() && !dir.join("licenses/ADDITIONAL-TERMS.md.new").exists());
+    std::fs::create_dir(dir.join("pdfium.dll.new")).unwrap();
+    assert!(check_files(&dir, true).is_err() && dir.join("pdfium.dll.new").is_dir());
+    std::fs::remove_dir(dir.join("pdfium.dll.new")).unwrap();
+    // A removal that stopped after shorui.exe went (a DLL was held): still ours, so it can be tried again.
+    std::fs::remove_file(dir.join("shorui.exe")).unwrap();
+    assert!(check_files(&dir, false).is_ok() && check_files(&dir, true).is_ok());
+    // Terms no Shorui setup wrote: someone else's folder.
+    std::fs::write(dir.join("licenses/ADDITIONAL-TERMS.md"), "Other terms").unwrap();
+    assert!(check_files(&dir, false).is_err() && check_files(&dir, true).is_err());
+    // An install from before 0.6.0 had no terms file: the three programs show it's Shorui.
+    std::fs::remove_file(dir.join("licenses/ADDITIONAL-TERMS.md")).unwrap();
+    assert!(check_files(&dir, false).is_err());
+    std::fs::File::create_new(dir.join("shorui.exe")).unwrap();
+    assert!(check_files(&dir, false).is_ok());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_terms_shipped_now_are_known() {
+    let dir = std::env::temp_dir().join(format!("shorui-terms-{}", std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()));
+    std::fs::create_dir_all(dir.join("licenses")).unwrap();
+    let (_, text) = LICENSES.iter().find(|(n, _)| *n == "ADDITIONAL-TERMS.md").unwrap();
+    std::fs::write(dir.join("licenses/ADDITIONAL-TERMS.md"), text).unwrap();
+    // If this fails, ADDITIONAL-TERMS.md changed: add its new hash to KNOWN_TERMS, and keep the old ones.
+    assert!(our_terms(&dir));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Puts new files in place, all or none: everything is written next to its target first, then
@@ -249,8 +306,8 @@ fn replace(files: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
 
 fn install(o: &Opts, progress: &dyn Fn(&str, f32)) -> Result<(), String> {
     progress("Creating folder", 0.05);
-    if !forget::ordinary_folder(&o.dir.join("licenses")) {
-        return Err("Choose a folder without links.".into());
+    if !forget::ordinary_folder(&o.dir) || !forget::ordinary_folder(&o.dir.join("licenses")) {
+        return Err("Choose a folder that isn't a link.".into());
     }
     check_files(&o.dir, true)?;
     std::fs::create_dir_all(&o.dir).map_err(|e| format!("Can't create {}. {e}", o.dir.display()))?;
@@ -363,8 +420,11 @@ fn uninstall(o: &Opts, progress: &dyn Fn(&str, f32)) -> Result<String, String> {
     uninstall_as(o, shorui_problems::raised(), progress)
 }
 
+/// Windows has Shorui registered in this very folder (letters in any case), and something of it is still there:
+/// the app, the uninstaller, or the terms a removal that was cut short leaves till last.
 fn belongs_here(dir: &Path, registered: Option<&Path>) -> bool {
-    registered.is_some_and(|p| p.is_absolute() && p == dir && dir.join("shorui.exe").is_file())
+    let same = |p: &Path| p.is_absolute() && p.as_os_str().to_string_lossy().to_lowercase() == dir.as_os_str().to_string_lossy().to_lowercase();
+    registered.is_some_and(same) && (dir.join("shorui.exe").is_file() || dir.join("uninstall.exe").is_file() || our_terms(dir))
 }
 
 #[test]
@@ -376,13 +436,20 @@ fn an_empty_directory_is_not_a_registered_installation() {
     assert!(!belongs_here(&root, None));
     assert!(!belongs_here(&root, Some(&root.join("elsewhere"))));
     assert!(belongs_here(&root, Some(&root)));
+    let upper = PathBuf::from(root.to_string_lossy().to_uppercase());
+    assert!(belongs_here(&root, Some(&upper)));
+    // A removal cut short after shorui.exe went: the uninstaller is still there to finish it.
+    std::fs::remove_file(root.join("shorui.exe")).unwrap();
+    std::fs::File::create_new(root.join("uninstall.exe")).unwrap();
+    assert!(belongs_here(&root, Some(&root)));
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 fn uninstall_as(o: &Opts, admin: bool, progress: &dyn Fn(&str, f32)) -> Result<String, String> {
     progress("Removing Shorui", 0.15);
     // Anyone could have put the link there, to lead an administrator's rights to a folder that isn't theirs.
     let dir = std::path::absolute(&o.dir).unwrap_or_else(|_| o.dir.clone());
-    if !forget::ordinary_folder(&dir.join("licenses")) {
+    if !forget::ordinary_folder(&dir) || !forget::ordinary_folder(&dir.join("licenses")) {
         return Err(format!("Shorui couldn't check {} or found a link there, so nothing was removed.", o.dir.display()));
     }
     // The same for what Shorui kept, and before anything goes: afterwards there would be no uninstaller left.
@@ -399,12 +466,15 @@ fn uninstall_as(o: &Opts, admin: bool, progress: &dyn Fn(&str, f32)) -> Result<S
         if !belongs_here(&dir, registered.as_deref()) {
             return Err("This folder doesn't match the registered Shorui installation. Nothing was removed.".into());
         }
-        if data.is_none() || !profile.as_ref().is_some_and(|p| forget::ordinary_folder(&p.join("books"))) {
+        // The roaming folder with the bookshelf is only checked if it is to go (below): left alone, it's no stop.
+        if data.is_none() {
             return Err("Shorui couldn't verify its data folders. Nothing was removed.".into());
         }
     }
     let mut left = String::new();
-    for name in ["shorui.exe", "pdfium.dll"].into_iter().chain(RUNTIME.map(|(name, _)| name)) {
+    // shorui.exe last, and the terms after it: if a file is held and this stops, the folder is still known
+    // as Shorui's, so removing (or installing) can be tried again.
+    for name in ["pdfium.dll"].into_iter().chain(RUNTIME.map(|(name, _)| name)).chain(["shorui.exe"]) {
         let path = o.dir.join(name);
         // Asked every time: a link could have been put there in between.
         if path.exists() && forget::no_links(&dir.join(name)) {
@@ -419,7 +489,9 @@ fn uninstall_as(o: &Opts, admin: bool, progress: &dyn Fn(&str, f32)) -> Result<S
     }
     let licenses = o.dir.join("licenses");
     // Check again before touching the notices.
-    for (name, _) in LICENSES.iter().filter(|_| !forget::is_link(&licenses)) {
+    let mut notices: Vec<_> = LICENSES.iter().map(|(name, _)| *name).collect();
+    notices.sort_by_key(|n| *n == "ADDITIONAL-TERMS.md");
+    for name in notices.into_iter().filter(|_| !forget::is_link(&licenses)) {
         let _ = std::fs::remove_file(licenses.join(name));
     }
     let _ = std::fs::remove_dir(licenses);
@@ -431,7 +503,8 @@ fn uninstall_as(o: &Opts, admin: bool, progress: &dyn Fn(&str, f32)) -> Result<S
         }
         if o.remove_records {
             let expected = known_folder(&windows::Win32::UI::Shell::FOLDERID_RoamingAppData).map(|p| p.join("Shorui"));
-            if !profile.as_ref().is_some_and(|p| Some(p) == expected.as_ref() && forget::records(p)) {
+            let same = |p: &PathBuf| expected.as_ref().is_some_and(|e| e.to_string_lossy().to_lowercase() == p.to_string_lossy().to_lowercase());
+            if !profile.as_ref().is_some_and(|p| same(p) && forget::ordinary_folder(&p.join("books")) && forget::records(p)) {
                 left.push_str(" Some records could not be verified or removed.");
             }
         }
@@ -1132,6 +1205,18 @@ mod tests {
         link(&real.join("licenses"), &theirs);
         assert!(run(&real, false).is_err());
         assert!(theirs.join("LICENSE.txt").exists() && real.join("shorui.exe").exists());
+
+        // Only the folder itself counts: one inside a linked folder (a profile on another drive) installs,
+        // upgrades and goes again.
+        let (elsewhere, via) = (root.join("elsewhere"), root.join("via"));
+        std::fs::create_dir(&elsewhere).unwrap();
+        link(&via, &elsewhere);
+        let o = Opts { dir: via.join("Shorui"), register: false, desktop: false, remove_records: false };
+        install(&o, &|_, _| {}).unwrap();
+        install(&o, &|_, _| {}).unwrap();
+        assert!(elsewhere.join("Shorui/shorui.exe").is_file());
+        assert_eq!(run(&o.dir, false).unwrap(), "");
+        assert!(!elsewhere.join("Shorui/shorui.exe").exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

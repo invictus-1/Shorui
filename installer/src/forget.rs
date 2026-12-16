@@ -56,17 +56,24 @@ pub fn records(root: &Path) -> bool {
     use windows::Win32::{Foundation::HANDLE, Storage::FileSystem::{
         FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FileDispositionInfo, SetFileInformationByHandle}};
     let mut complete = true;
+    // The check of the shelf goes only with the shelf: kept alone, the next start would warn of an older
+    // bookshelf that isn't there. (RECORDS has the shelf first.)
+    let mut shelf_gone = false;
     for key in RECORDS {
         let p = root.join(key);
         if !no_links(&p) { return false; }
+        if key == "books/shelf-check.json" && !shelf_gone {
+            complete &= matches!(p.try_exists(), Ok(false));
+            continue;
+        }
         let Ok(_held) = crate::cache_guard::hold_chain(p.parent().unwrap()) else {
-            if matches!(p.try_exists(),Ok(false)) { continue; }
+            if matches!(p.try_exists(),Ok(false)) { shelf_gone |= key == "books/shelf.json"; continue; }
             return false;
         };
         let handle = fs::File::options().access_mode(0x80010000).share_mode(0)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(&p);
         let f = match handle {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => { shelf_gone |= key == "books/shelf.json"; continue }
             Err(_) => { complete = false; continue; }
             Ok(f) => f,
         };
@@ -80,10 +87,28 @@ pub fn records(root: &Path) -> bool {
         }
         let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
         // SAFETY: the exclusive file and disposition both remain live through this call.
-        complete &= unsafe { SetFileInformationByHandle(HANDLE(f.as_raw_handle()), FileDispositionInfo,
+        let marked = unsafe { SetFileInformationByHandle(HANDLE(f.as_raw_handle()), FileDispositionInfo,
             (&disposition as *const FILE_DISPOSITION_INFO).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32) }.is_ok();
+        shelf_gone |= marked && key == "books/shelf.json";
+        complete &= marked;
     }
     complete
+}
+
+#[test]
+fn the_shelf_check_goes_only_with_the_shelf() {
+    let root = std::env::temp_dir().join(format!("shorui-records-{}", std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()));
+    fs::create_dir_all(root.join("books")).unwrap();
+    let check = root.join("books/shelf-check.json");
+    // A shelf that isn't recognised stays, and so does its check: alone it would warn of an older shelf.
+    fs::write(root.join("books/shelf.json"), r#"{"mine":1}"#).unwrap();
+    fs::write(&check, r#"{"revision":2,"visible":[]}"#).unwrap();
+    assert!(!records(&root));
+    assert!(root.join("books/shelf.json").exists() && check.exists());
+    fs::write(root.join("books/shelf.json"), r#"{"books":[],"folders":[],"with_pdfs":[]}"#).unwrap();
+    assert!(records(&root));
+    assert!(!root.join("books/shelf.json").exists() && !check.exists());
+    fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
@@ -107,21 +132,22 @@ const NOTES: &str = "Problem notes";
 /// All the list is made of.
 const FILES: [&str; 3] = ["problems.txt", "problems.tmp", "open.txt"];
 
-/// Include the last folder and refuse all Windows reparse points, including junctions.
-/// A missing tail is fine for a new install. An unreadable parent is not.
+/// The folder itself is a real one, not a link (a symbolic link or a junction). The folders above it may be
+/// links: a profile moved to another drive is still the user's own. A folder that isn't there yet is fine if
+/// the nearest one above it is a folder; one that can't be read is not.
 pub fn ordinary_folder(path: &Path) -> bool {
-    use std::os::windows::fs::MetadataExt;
     if !path.is_absolute() || path.components().any(|p| matches!(p, std::path::Component::ParentDir)) {
         return false;
     }
-    for p in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
-        match fs::symlink_metadata(p) {
-            Ok(m) if m.is_dir() && m.file_attributes() & 0x400 == 0 => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
-            _ => return false,
-        }
+    match fs::symlink_metadata(path) {
+        Ok(m) => m.is_dir() && !m.file_type().is_symlink(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => path.ancestors().skip(1).find_map(|p| match fs::metadata(p) {
+            Ok(m) => Some(m.is_dir()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => Some(false),
+        }).unwrap_or(false),
+        Err(_) => false,
     }
-    true
 }
 
 pub fn data_folders(data: &Path) -> bool {
@@ -141,14 +167,15 @@ fn only_plain_data_folders() {
     assert!(!ordinary_folder(&dir.join(NOTES).join("child")));
 }
 
-/// Every folder on the way to `file` is a real one, not a link to somewhere else.
+/// The folder `file` is in is a real one, not a link to somewhere else.
 pub fn no_links(file: &Path) -> bool {
     file.parent().is_some_and(ordinary_folder)
 }
 
+/// A symbolic link or a junction: something that points somewhere else. Other reparse points, like
+/// OneDrive's files that are only in the cloud, are the files themselves.
 pub fn is_link(p: &Path) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    fs::symlink_metadata(p).is_ok_and(|m| m.file_attributes() & 0x400 != 0)
+    fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
 }
 
 /// "note-1234-20-0.txt", as Shorui names such a note, or the file that says which window keeps the list.
@@ -295,15 +322,18 @@ mod tests {
         let all = OURS.len() + REST.len();
         let whole = |d: &Path| there(d, &OURS) + there(d, &REST) == all;
 
-        // The data folder, or one above it. An administrator's rights aren't used behind it, and that is said.
+        // The data folder itself. An administrator's rights aren't used behind it, and that is said.
         fill(&other);
         link(&data, &other);
+        assert!(forget(&data, true).contains("through a link"));
+        assert!(whole(&other));
+        // A folder above it that is a link (a profile on another drive) is no stop: what is reached is still
+        // the data folder itself, and only Shorui's own files in it go.
         link(&root.join("up"), &root);
-        for d in [&data, &root.join("up/other")] {
-            assert!(forget(d, true).contains("through a link"));
-            assert!(whole(&other));
-        }
+        assert!(!forget(&root.join("up/other"), true).contains("through a link"));
+        assert_eq!((there(&other, &OURS), there(&other, &REST)), (0, REST.len()));
         fs::remove_dir(root.join("up")).unwrap();
+        fill(&other);
         assert!(forget(&data, false).contains("through a link"));
         assert!(whole(&other) && is_link(&data));
         fs::remove_dir(&data).unwrap();
