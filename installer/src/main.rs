@@ -98,6 +98,26 @@ fn desktop_link() -> Option<PathBuf> {
     Some(known_folder(&FOLDERID_Desktop)?.join("Shorui.lnk"))
 }
 
+fn opens(link: &Path, exe: &Path) -> bool {
+    use windows::Win32::System::Com::STGM_READ;
+    if forget::is_link(link) || !forget::no_links(link) {
+        return false;
+    }
+    let target = || -> windows::core::Result<PathBuf> {
+        let mut text = [0u16; 1024];
+        // SAFETY: COM is initialized on this thread and both buffers outlive the call.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            shell.cast::<IPersistFile>()?.Load(&HSTRING::from(link.as_os_str()), STGM_READ)?;
+            shell.GetPath(&mut text, std::ptr::null_mut(), 0)?;
+        }
+        let end = text.iter().position(|&n| n == 0).unwrap_or(0);
+        Ok(PathBuf::from(String::from_utf16_lossy(&text[..end])))
+    };
+    target().is_ok_and(|p| p.as_os_str().eq_ignore_ascii_case(exe))
+}
+
 fn make_link(link: &Path, target: &Path) -> windows::core::Result<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -131,15 +151,61 @@ fn beside(path: &Path, end: &str) -> PathBuf {
     p.into()
 }
 
+fn check_files(dir: &Path, installing: bool) -> Result<(), String> {
+    if !forget::ordinary_folder(&dir.join("licenses")) {
+        return Err("Shorui found a link, so nothing was removed.".into());
+    }
+    let mut occupied = false;
+    let files = ["shorui.exe", "uninstall.exe", "pdfium.dll"].into_iter().chain(RUNTIME.map(|p| p.0)).map(|n| dir.join(n))
+        .chain(LICENSES.map(|(name, _)| dir.join("licenses").join(name)));
+    for path in files {
+        if installing && [".new", ".old"].iter().any(|end| !matches!(beside(&path, end).try_exists(), Ok(false)) || forget::is_link(&beside(&path,end))) {
+            return Err("An earlier setup left files here. Check this folder before trying again.".into());
+        }
+        match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.is_file() && !forget::is_link(&path) => occupied = true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err("Shorui couldn't check the files here, so nothing was removed.".into()),
+        }
+    }
+    if occupied {
+        let terms = dir.join("licenses/ADDITIONAL-TERMS.md");
+        let ours = std::fs::metadata(&terms).is_ok_and(|m| m.len() <= 128*1024)
+            && std::fs::read_to_string(terms).is_ok_and(|s| s.replace("\r\n","\n") == include_str!("../../ADDITIONAL-TERMS.md").replace("\r\n","\n"));
+        if !ours || !dir.join("shorui.exe").is_file() || !dir.join("pdfium.dll").is_file() || !dir.join("uninstall.exe").is_file() {
+            return Err("These files don't match a complete Shorui installation. Check the folder before trying again.".into());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn setup_respects_existing_files() {
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("shorui-inventory-{now}"));
+    std::fs::create_dir(&dir).unwrap();
+    assert!(check_files(&dir, true).is_ok());
+    std::fs::File::create_new(dir.join("pdfium.dll")).unwrap();
+    assert!(check_files(&dir, false).is_err() && check_files(&dir, true).is_err());
+    std::fs::create_dir(dir.join("licenses")).unwrap();
+    std::fs::File::create_new(dir.join("licenses/ADDITIONAL-TERMS.md")).unwrap().write_all(LICENSES[1].1).unwrap();
+    for name in ["shorui.exe","uninstall.exe"] { std::fs::File::create_new(dir.join(name)).unwrap(); }
+    assert!(check_files(&dir, false).is_ok());
+    std::fs::File::create_new(dir.join("shorui.exe.old")).unwrap();
+    assert!(check_files(&dir, true).is_err());
+}
+
 /// Puts new files in place, all or none: everything is written next to its target first, then
 /// swapped. If one can't be swapped, the old files come back.
 fn replace(files: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
     let tidy = |end: &str| files.iter().for_each(|(p, _)| drop(std::fs::remove_file(beside(p, end))));
-    for (path, bytes) in files {
+    for (index, (path, bytes)) in files.iter().enumerate() {
         let new = beside(path, ".new");
-        let written = std::fs::File::create(&new).and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()));
+        let written = std::fs::File::create_new(&new).and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()));
         written.map_err(|e| {
-            tidy(".new");
+            for (p, _) in &files[..index] {
+                let _ = std::fs::remove_file(beside(p, ".new"));
+            }
             format!("Can't write {}. {e}", path.display())
         })?;
     }
@@ -153,7 +219,6 @@ fn replace(files: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
     let mut swapped: Vec<(&Path, bool)> = Vec::new();
     for (path, _) in files {
         let (new, old) = (beside(path, ".new"), beside(path, ".old"));
-        let _ = std::fs::remove_file(&old);
         let had = path.exists();
         let kept = if had { std::fs::rename(path, &old) } else { Ok(()) };
         let result = kept.and_then(|()| {
@@ -184,6 +249,7 @@ fn install(o: &Opts, progress: &dyn Fn(&str, f32)) -> Result<(), String> {
     if !forget::ordinary_folder(&o.dir.join("licenses")) {
         return Err("Choose a folder without links.".into());
     }
+    check_files(&o.dir, true)?;
     std::fs::create_dir_all(&o.dir).map_err(|e| format!("Can't create {}. {e}", o.dir.display()))?;
     let exe = o.dir.join("shorui.exe");
     let uninstaller = o.dir.join("uninstall.exe");
@@ -194,27 +260,29 @@ fn install(o: &Opts, progress: &dyn Fn(&str, f32)) -> Result<(), String> {
         files.push((o.dir.join(name), unpack(data)?));
     }
     progress("Copying PDF engine", 0.5);
-    replace(&files)?;
-    let mut size: u64 = files.iter().map(|f| f.1.len() as u64).sum();
     let licenses = o.dir.join("licenses");
-    let _ = std::fs::create_dir_all(&licenses);
+    std::fs::create_dir_all(&licenses).map_err(|e| explain(e, &licenses))?;
     for (name, text) in LICENSES {
-        std::fs::write(licenses.join(name), text).map_err(|e| format!("Can't write {name}. {e}"))?;
-        size += text.len() as u64;
+        files.push((licenses.join(name), text.to_vec()));
     }
 
     progress("Adding uninstaller", 0.75);
     if let Ok(me) = std::env::current_exe() {
         let same = std::fs::canonicalize(&me).ok() == std::fs::canonicalize(&uninstaller).ok();
         if !same {
-            size += std::fs::copy(&me, &uninstaller).map_err(|e| format!("Can't write the uninstaller. {e}"))?;
+            files.push((uninstaller.clone(), std::fs::read(&me).map_err(|e| format!("Can't read the uninstaller. {e}"))?));
         }
     }
 
+    replace(&files)?;
+    let size: u64 = files.iter().map(|f| f.1.len() as u64).sum();
     if o.register {
         progress("Adding shortcuts", 0.85);
         let link = |to: Option<PathBuf>| -> Result<(), String> {
             let Some(to) = to else { return Ok(()) };
+            if !forget::no_links(&to) || forget::is_link(&to) || (to.exists() && !opens(&to,&exe)) {
+                return Ok(());
+            }
             make_link(&to, &exe).map_err(|e| format!("Can't create the shortcut. {}", e.message()))
         };
         link(start_menu_link())?;
@@ -304,6 +372,7 @@ fn uninstall_as(o: &Opts, admin: bool, progress: &dyn Fn(&str, f32)) -> Result<S
     if let Some(d) = data.as_ref().filter(|d| !forget::data_folders(d)) {
         return Err(format!("Shorui couldn't check {} or found a link there, so nothing was removed.", d.display()));
     }
+    check_files(&dir, false)?;
     let mut left = String::new();
     for name in ["shorui.exe", "pdfium.dll"].into_iter().chain(RUNTIME.map(|(name, _)| name)) {
         let path = o.dir.join(name);
@@ -332,7 +401,9 @@ fn uninstall_as(o: &Opts, admin: bool, progress: &dyn Fn(&str, f32)) -> Result<S
         }
         progress("Removing shortcuts", 0.6);
         for link in [start_menu_link(), desktop_link()].into_iter().flatten() {
-            let _ = std::fs::remove_file(link);
+            if opens(&link, &dir.join("shorui.exe")) {
+                let _ = std::fs::remove_file(link);
+            }
         }
         progress("Cleaning up", 0.8);
         use winreg::{RegKey, enums::HKEY_CURRENT_USER};
@@ -369,7 +440,11 @@ fn step_aside(dir: &Path) {
         return;
     }
     if std::fs::remove_file(&uninstaller).is_err() {
-        let _ = std::fs::rename(&uninstaller, std::env::temp_dir().join(format!("shorui-uninstalled-{}.tmp", std::process::id())));
+        let target = std::env::temp_dir().join(format!("shorui-uninstalled-{}.tmp", std::process::id()));
+        if forget::no_links(&target) {
+            // SAFETY: MoveFileW refuses an existing target. Both strings live until it returns.
+            let _ = unsafe { windows::Win32::Storage::FileSystem::MoveFileW(&HSTRING::from(uninstaller.as_os_str()), &HSTRING::from(target.as_os_str())) };
+        }
     }
     let _ = std::fs::remove_dir(dir);
 }
@@ -992,6 +1067,7 @@ mod tests {
                 std::fs::create_dir_all(real.join(f).parent().unwrap()).unwrap();
                 std::fs::write(real.join(f), "x").unwrap();
             }
+            std::fs::write(real.join("licenses/ADDITIONAL-TERMS.md"), LICENSES[1].1).unwrap();
         };
         let run = |dir: &Path, admin| uninstall_as(&Opts { dir: dir.into(), register: false, desktop: false }, admin, &|_, _| {});
         fill();
