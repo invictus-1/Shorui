@@ -15,11 +15,9 @@
 
 use std::{
     io::Read,
-    os::windows::process::CommandExt,
     path::{Path, PathBuf},
-    process::Command,
+    process::Stdio,
     sync::OnceLock,
-    time::Duration,
 };
 
 use ort::{
@@ -104,25 +102,47 @@ pub enum Progress {
     Failed(String),
 }
 
-fn system32(exe: &str) -> Command {
-    let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| "C:\\Windows".into());
-    let mut c = Command::new(root.join("System32").join(exe));
-    c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    c
+fn put_once(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+    use std::{
+        fs::File,
+        io::Write,
+        os::windows::fs::{MetadataExt, OpenOptionsExt},
+    };
+    let path = dir.join(name);
+    match File::create_new(&path) {
+        Ok(mut f) => f.write_all(bytes).and_then(|_| f.sync_all()).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let file = File::options()
+                .read(true)
+                .share_mode(1)
+                .custom_flags(0x0020_0000)
+                .open(&path)
+                .map_err(|e| e.to_string())?;
+            let m = file.metadata().map_err(|e| e.to_string())?;
+            let mut prior = Vec::new();
+            if m.file_attributes() & 0x400 == 0
+                && m.is_file()
+                && m.len() == bytes.len() as u64
+                && file.take(m.len() + 1).read_to_end(&mut prior).is_ok()
+                && prior == bytes
+            {
+                return Ok(());
+            }
+            Err("There is a different file in the OCR folder. Check it before trying again.".into())
+        }
+        Err(e) => Err(e.to_string()),
+    }
 }
 
-fn sha256_file(path: &Path) -> Option<String> {
-    let mut f = std::fs::File::open(path).ok()?;
-    let mut h = Sha256::new();
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = f.read(&mut buf).ok()?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Some(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+#[test]
+fn a_pack_never_replaces_a_different_file() {
+    let stamp = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("scan-check-{stamp}"));
+    std::fs::create_dir(&dir).unwrap();
+    put_once(&dir, "sample.txt", b"mine").unwrap();
+    assert!(put_once(&dir, "sample.txt", b"ours").is_err());
+    put_once(&dir, "sample.txt", b"mine").unwrap();
+    assert_eq!(std::fs::read(dir.join("sample.txt")).unwrap(), b"mine");
 }
 
 /// Downloads, checks and unpacks what `kind` still needs, reporting progress as it goes.
@@ -140,77 +160,87 @@ pub fn install(kind: Kind, tx: std::sync::mpsc::Sender<Progress>, ctx: egui::Con
 fn install_now(kind: Kind, tx: &std::sync::mpsc::Sender<Progress>, ctx: &egui::Context) -> Result<(), String> {
     let dir = dir();
     let unsaved = |e: &std::io::Error| note(Problem::ReaderSave, e);
-    std::fs::create_dir_all(&dir).inspect_err(unsaved).map_err(|e| format!("Can't create {}. {e}", dir.display()))?;
-    let _ = std::fs::remove_file(dir.join("remove"));
-    let base = std::env::var("SHORUI_OCR_URL")
-        .unwrap_or_else(|_| format!("{}/releases/download/{RELEASE}/", crate::settings::REPO_URL));
+    std::fs::create_dir_all(&dir)
+        .inspect_err(unsaved)
+        .map_err(|e| format!("Can't create {}. {e}", dir.display()))?;
+    let _held = crate::cache_guard::hold_chain(&dir).map_err(|e| e.to_string())?;
+    if !matches!(dir.join("shorui-ocr.pending").try_exists(), Ok(false)) {
+        return Err("Close Shorui and open it again to finish removing the previous engine.".into());
+    }
+    let base =
+        std::env::var("SHORUI_OCR_URL").unwrap_or_else(|_| format!("{}/releases/download/{RELEASE}/", crate::settings::REPO_URL));
     let missing: Vec<&Pack> = packs(kind).into_iter().filter(|p| !pack_ok(p)).collect();
     let total: u64 = missing.iter().map(|p| p.bytes).sum();
     let mut before = 0;
     for p in missing {
-        let part = dir.join(format!("{}.part", p.file));
-        let _ = std::fs::remove_file(&part);
+        // Download on this worker into bounded memory. No output pathname to reuse or redirect.
         let mut command = crate::updates::curl("=https,file");
-        command.args(["--fail", "--max-time", "900", "--max-filesize", &p.bytes.to_string(), "-o"]).arg(&part).arg(format!("{base}{}", p.file));
-        let mut child = quietly(|| command.spawn()).map_err(|e| {
-            note(Problem::ReaderDownload, &e);
-            "Can't run curl.exe.".to_string()
-        })?;
-        let status = loop {
-            if let Ok(Some(s)) = child.try_wait() {
-                break s;
+        command
+            .args(["--fail", "--max-time", "900", "--max-filesize", &p.bytes.to_string()])
+            .arg(format!("{base}{}", p.file))
+            .stdout(Stdio::piped());
+        let mut child = quietly(|| command.spawn()).map_err(|e| e.to_string())?;
+        let mut pipe = child.stdout.take().ok_or("No download stream.")?.take(p.bytes + 1);
+        let mut bytes = Vec::new();
+        let mut buf = [0; 65536];
+        let result = loop {
+            match pipe.read(&mut buf) {
+                Ok(0) => break true,
+                Err(_) => break false,
+                Ok(n) => bytes.extend_from_slice(&buf[..n]),
             }
-            let done = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-            let _ = tx.send(Progress::Bytes { done: before + done.min(p.bytes), total });
+            let _ = tx.send(Progress::Bytes {
+                done: before + (bytes.len() as u64).min(p.bytes),
+                total,
+            });
             ctx.request_repaint();
-            std::thread::sleep(Duration::from_millis(120));
         };
-        if !status.success() {
+        drop(pipe);
+        if !child.wait().is_ok_and(|s| s.success()) || !result {
             note(Problem::ReaderDownload, Detail::None);
-            let _ = std::fs::remove_file(&part);
             return Err("The download failed. Check the connection and try again.".into());
         }
-        if sha256_file(&part).as_deref() != Some(p.sha256) {
+        if bytes.len() as u64 != p.bytes || format!("{:x}", Sha256::digest(&bytes)) != p.sha256 {
             note(Problem::ReaderDamaged, Detail::None);
-            let _ = std::fs::remove_file(&part);
-            return Err("The download didn't match its checksum, so it was thrown away.".into());
+            return Err("The download didn't match its checksum.".into());
         }
-        let unpack = |flags: &str| quietly(|| system32("tar.exe").arg(flags).arg(&part).arg("-C").arg(&dir).status()).is_ok_and(|s| s.success());
-        // A runtime already loaded by this process can't be overwritten: keep the copy in use.
-        let unpacked = unpack("-xf") || unpack("-xkf");
-        let _ = std::fs::remove_file(&part);
-        if !unpacked {
-            note(Problem::ReaderSave, Detail::None);
-            return Err("Can't unpack the download.".into());
+        let zip = crate::books::zip::Zip::of(std::io::Cursor::new(bytes)).ok_or("Can't read the download.")?;
+        let mut count = 0;
+        for &(pack, name, len, hash) in crate::cache_guard::MODELS.iter().filter(|m| m.0 == p.file) {
+            let data = zip.read(name).ok_or_else(|| format!("Missing file in {pack}."))?;
+            if data.len() as u64 != len || format!("{:x}", Sha256::digest(&data)) != hash {
+                return Err("A file in the OCR pack didn't match its checksum.".into());
+            }
+            put_once(&dir, name, &data)?;
+            count += 1;
         }
-        std::fs::write(marker(p), p.sha256).inspect_err(unsaved).map_err(|e| e.to_string())?;
+        if count == 0 {
+            return Err("Unknown OCR pack.".into());
+        }
+        put_once(&dir, &format!("{}.ok", p.file), p.sha256.as_bytes())?;
         before += p.bytes;
     }
     Ok(())
 }
 
-/// Forgets the downloaded engine. Files in use (the runtime, once loaded) go at the next start.
-pub fn remove() {
-    let dir = dir();
-    for p in [&RUNTIME, &LATIN, &CJK] {
-        let _ = std::fs::remove_file(marker(p));
-    }
-    let mut left = false;
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for e in entries.flatten() {
-            left |= std::fs::remove_file(e.path()).is_err();
-        }
-    }
-    if left {
-        let _ = std::fs::write(dir.join("remove"), "");
-    }
+/// Retain everything outside the trusted per-file inventory.
+pub fn remove() -> bool {
+    crate::cache_guard::engines(&dir(), true)
 }
 
-/// Finishes a removal started in an earlier run. Call before anything loads the runtime.
 pub fn finish_removal() {
-    let dir = dir();
-    if dir.join("remove").exists() {
-        let _ = std::fs::remove_dir_all(&dir);
+    let folder = dir();
+    let Ok(_held) = crate::cache_guard::hold_chain(&folder) else {
+        return;
+    };
+    let flag = folder.join("shorui-ocr.pending");
+    use std::os::windows::fs::MetadataExt;
+    if flag
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.file_attributes() & 0x400 == 0 && m.len() < 100)
+        && std::fs::read(flag).is_ok_and(|b| b == b"Shorui verified OCR removal v1")
+    {
+        remove();
     }
 }
 

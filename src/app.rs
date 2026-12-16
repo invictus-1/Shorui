@@ -3739,7 +3739,9 @@ impl App {
                     if self.settings.ocr_engine.neural() {
                         self.use_engine(Kind::Windows);
                     }
-                    neural::remove();
+                    if !neural::remove() {
+                        self.say("Some engine files stayed in the OCR folder. Shorui will retry busy files next time. Unverified files stay.", true, ctx.input(|i|i.time));
+                    }
                 }
             }
 

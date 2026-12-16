@@ -59,6 +59,10 @@ pub fn records(root: &Path) -> bool {
     for key in RECORDS {
         let p = root.join(key);
         if !no_links(&p) { return false; }
+        let Ok(_held) = crate::cache_guard::hold_chain(p.parent().unwrap()) else {
+            if matches!(p.try_exists(),Ok(false)) { continue; }
+            return false;
+        };
         let handle = fs::File::options().access_mode(0x80010000).share_mode(0)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(&p);
         let f = match handle {
@@ -214,7 +218,10 @@ pub fn forget(data: &Path, admin: bool) -> String {
                 let _ = crate::cache_guard::remove_scan(&entry.path());
             }
         }
-        // No manifest for old WebView data or extracted packs. Only empty folders can go.
+        if ordinary_folder(&folder) && name=="ocr" {
+            let _ = crate::cache_guard::engines(&folder,false);
+        }
+        // No inventory for WebView data. Only empty folders can go.
         if ordinary_folder(&folder) && fs::read_dir(&folder).is_ok_and(|mut d| d.next().is_none()) {
             let _ = fs::remove_dir(&folder);
         }
