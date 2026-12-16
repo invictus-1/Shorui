@@ -192,7 +192,7 @@ There are two engines, chosen under Settings, Scanned pages:
 - **Windows** (the default): the OCR engine built into Windows. Nothing to download; it reads the languages installed in Windows (Settings, Time & language, Language & region). Good on clean printed scans, weaker on skewed, low-resolution or noisy ones, and it spreads the letters of each word evenly across the word's box.
 - **Neural**: PaddleOCR's PP-OCRv5 "mobile" detection and recognition models, run by ONNX Runtime. It finds each line of text, reads it straight even when the page is skewed, and gives every character its own box, so selections are exact. It runs on the graphics card through DirectML when there is a DirectX 12 one, and on the processor otherwise. Two language packs: Latin (English and about 30 European languages) and Chinese and Japanese (which also reads English).
 
-The neural engine is not part of the installer. Choosing it downloads it once from this repository's [`ocr-models-1` release](https://github.com/invictus-1/Shorui/releases/tag/ocr-models-1): 27 MB for Latin, 33 MB for Chinese and Japanese, 20 MB of either being the shared runtime. Each download is checked against a SHA-256 hash built into Shorui and thrown away if it doesn't match. ONNX Runtime's telemetry is switched off. "Remove the downloaded engines" in Settings deletes it all again.
+The neural engine is not part of the installer. Choosing it downloads it once from this repository's [`ocr-models-1` release](https://github.com/invictus-1/Shorui/releases/tag/ocr-models-1): 27 MB for Latin, 33 MB for Chinese and Japanese, 20 MB of either being the shared runtime. Each download is checked against a SHA-256 hash built into Shorui and thrown away if it doesn't match. ONNX Runtime's telemetry is switched off. "Remove the downloaded engines" in Settings checks each installed file against the release inventory. Locked files can be retried when the app next opens. Unrecognized files stay.
 
 Measured on a test set of five deliberately bad scans (JPEG, noise, blur, up to 2° of skew, 105 to 150 dpi), share of characters read correctly:
 
@@ -219,7 +219,7 @@ The result is `dist\Shorui-Setup-<version>.exe`, with `shorui.exe`, `pdfium.dll`
 - Installs to `%LOCALAPPDATA%\Programs\Shorui` with a Start menu shortcut, an entry in Windows' installed apps list, and Shorui in "Open with" for PDFs and books. It does not change your default apps.
 - Running it again updates in place, all or nothing, and offers Uninstall. Uninstall is also in Windows' installed apps list.
 - Uninstall keeps your settings and bookshelf by default. You can tick a box to remove recognized settings and shelf records. PDFs, books, notes, covers and damaged copies stay. Shorui stops if it finds a link in the installation or data folders it checks.
-- The uninstaller also removes its shortcuts, registration, problem records and recognized scan text. Unverified files stay, including WebView data and extracted engines. Check the folders named on the last screen if you share the PC.
+- The uninstaller also removes its shortcuts, registration, problem records and recognized scan text. Extracted engines are checked by name, size and SHA-256. Unverified files and WebView data stay. Check the folders named on the last screen if you share the PC.
 - `--silent` installs with no window. `--uninstall --silent` removes with no window. `--dir <folder>` installs elsewhere, and `--no-register` skips shortcuts and the registry.
 
 ## How it stays fast
