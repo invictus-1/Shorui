@@ -268,7 +268,7 @@ fn quiet_days(problem: Problem) -> i64 {
     use Problem::*;
     match problem {
         // These happen by themselves, without anyone asking for something.
-        Page | Window | PageStart | Engine | SettingsRead | SettingsSave | ShelfRead | ShelfSave | NotesRead | Reach | Limit | Web | Answer => 7,
+        Page | Window | PageStart | Engine | SettingsRead | SettingsSave | ShelfRead | ShelfSave | ShelfCopy | NotesRead | Reach | Limit | Web | Answer => 7,
         // `problems.rs` and `is_news` see to these.
         Crash | OtherCrash | ClosedUnexpectedly => 0,
         _ => 2,

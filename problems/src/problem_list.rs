@@ -59,6 +59,8 @@ problems! {
     ShelfSave = 25, "Your bookshelf", "The list couldn't be saved.", "Check that the disk isn't full. An antivirus or a backup program may have been using the file.";
     NotesDamaged = 26, "Your marks, notes or changes", "A file with some of them was damaged, so Shorui began a new one. The damaged one was kept beside it.", "Ask whoever helps you with Shorui before you write much again.";
     NotesRead = 27, "Your marks, notes or changes", "They couldn't be read just then.", "Try again in a moment. Another program may have been using the file.";
+    ShelfCheckDamaged = 28, "Your bookshelf", "The small file that checks the list was damaged. It was kept beside it and a new one was written. The list itself is as it was.", "Nothing to do. If it keeps happening, ask whoever helps you with Shorui.";
+    ShelfCopy = 29, "Your bookshelf", "The day's copy of the list couldn't be saved. The list itself was saved, and the copy before stays.", "Check that the disk isn't full. An antivirus or a backup program may have been using the file.";
 
     ReaderDownload = 30, "Getting the extra text recognition", "The download stopped before it was complete.", "Check the internet connection and try again.";
     ReaderDamaged = 31, "Getting the extra text recognition", "The download arrived damaged, so it wasn't used.", "Try again.";

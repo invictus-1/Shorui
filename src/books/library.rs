@@ -305,7 +305,7 @@ impl Library {
         // check is written with this save. Otherwise no change could ever be saved again.
         let (previous, stale) = match self.checkpoint() {
             Err(e) if e == CHECK_DAMAGED => {
-                note(Problem::ShelfDamaged, Detail::None);
+                note(Problem::ShelfCheckDamaged, Detail::None);
                 let file = self.dir.join("shelf-check.json");
                 let bytes = std::fs::read(&file).map_err(|_| BUSY)?;
                 keep_damaged(&self.dir.join("shelf-check-damaged.json"), &bytes)
@@ -332,7 +332,7 @@ impl Library {
             if let Ok(previous) = std::fs::read(self.list())
                 && serde_json::from_slice::<Shelf>(&previous).is_ok_and(|old| !old.books.is_empty()) {
                 // Only a copy: if it can't be written, the one before stays whole and the shelf is still saved.
-                let _ = write_safely(&bak, &previous, None).inspect_err(|e| note(Problem::ShelfSave, e));
+                let _ = write_safely(&bak, &previous, None).inspect_err(|e| note(Problem::ShelfCopy, e));
             }
         }
         // Publish the counter first. A crash between writes leaves a detectable gap.
