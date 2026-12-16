@@ -415,11 +415,18 @@ impl Library {
             let Some(own) = self.own.get() else { return };
             if dir.parent() != Some(own.as_path()) { continue; }
             let back = match only_copy(own, &dir) {
+                // One that can't be opened comes back by its title, like one Shorui didn't survive twice:
+                // otherwise it would stay off the shelf for good.
                 Some(file) if trouble.get(&file).is_none_or(|n| *n < 2) => {
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.back(file, now))).unwrap_or(false)
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.back(file.clone(), now))).unwrap_or(false)
+                        || self.restore_title(file, now)
                 }
                 Some(file) => self.restore_title(file, now),
-                None => matches!(dir.try_exists(), Ok(false)),
+                // Gone, or an empty folder: nothing is waiting there any more (`tidy` takes the folder).
+                None => match dir.symlink_metadata() {
+                    Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+                    Ok(m) => m.is_dir() && !m.is_symlink() && dir.read_dir().is_ok_and(|mut d| d.next().is_none()),
+                },
             };
             if back {
                 missing.retain(|d| *d != dir);
@@ -437,7 +444,12 @@ impl Library {
     /// automatic parse. The cover can wait until the user adds the book by hand.
     #[cfg(any(test, not(windows)))]
     fn restore_title(&self, file: PathBuf, now: u64) -> bool {
-        let Some(format) = book::format(&file) else { return false };
+        let format = match book::format(&file) {
+            Some("fbz") => "fb2",
+            Some("azw" | "prc") => "mobi",
+            Some(f) => f,
+            None => return false,
+        };
         let Some(id) = id(&file) else { return false };
         let title = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         self.change(|s| {
@@ -750,11 +762,10 @@ pub fn unopened(path: &Path, why: &str) {
     }
 }
 
-/// See [`Library::trying`].
+/// See [`Library::trying`]. Any plain file of that name in the shelf's own folder: how the rest of the name looks
+/// depends on how Rust writes a thread's number, which may change.
 fn our_attempt(name: &str) -> bool {
-    name.strip_prefix("trying-").and_then(|s| s.split_once("-ThreadId")).is_some_and(|(pid, thread)| {
-        pid.parse::<u32>().is_ok() && thread.parse::<u64>().is_ok()
-    })
+    name.starts_with("trying-")
 }
 
 struct Trying(PathBuf, Option<std::fs::File>);
@@ -817,8 +828,8 @@ fn uncertain_copies_never_qualify() {
     assert!(!identical(&a,&b));
     assert!(identical(&a,&c));
     assert!(!identical(&a,&a));
-    assert!(our_attempt("trying-42-ThreadId2"));
-    assert!(!our_attempt("trying-again.txt"));
+    assert!(our_attempt("trying-42-ThreadId2") && our_attempt("trying-1-x"));
+    assert!(!our_attempt("shelf.json"));
     assert!(only_copy(&own.join("a"), &own.join("b")).is_none());
     std::fs::File::create_new(own.join("a/private")).unwrap();
     assert!(only_copy(&own,&own.join("a")).is_none());
@@ -911,10 +922,16 @@ mod tests {
         let lib = Library::new(data.clone());
         lib.own.set(own.clone()).unwrap();
         lib.set_trouble(&[(path.clone(), 2)].into());
-        // Leave a second unresolved folder on the recovery list.
+        // Leave a second unresolved folder on the recovery list (two files: whose they are is uncertain), and an
+        // empty one, where nothing is waiting any more: it leaves the list, so the notice can go.
         let pending = own.join("b");
         std::fs::create_dir(&pending).unwrap();
-        lib.set_missing(&[folder.clone(),pending.clone()]).unwrap();
+        for n in ["one.txt", "two.txt"] {
+            std::fs::write(pending.join(n), "x").unwrap();
+        }
+        let empty = own.join("c");
+        std::fs::create_dir(&empty).unwrap();
+        lib.set_missing(&[folder.clone(), pending.clone(), empty]).unwrap();
         std::fs::copy(data.join("missing.json"),base.join("initial.json")).unwrap();
         lib.put_back(1, || ());
         let shown = lib.shelf().books;
@@ -1116,7 +1133,8 @@ mod tests {
         std::fs::copy(&list, data.join("shelf.bak")).unwrap();
         hide(&lib, "a", false);
         lib.add_all(&[copy("b", "b.txt"), copy("c", "c.txt")], true, 2);
-        assert_eq!((shown(&start()).as_str(), kept().as_str()), ("abc", "abcx"));
+        // x can't be opened: it comes back by its name, so it isn't left waiting for good.
+        assert_eq!((shown(&start()).as_str(), kept().as_str()), ("abcx", "abcx"));
 
         for broken in [Some("{"), Some(""), Some("{}"), None] {
             match broken {
@@ -1128,19 +1146,19 @@ mod tests {
             assert!(lib.tidy(own.clone()));
             lib.change(|s| s.folders.clear()).unwrap();
             assert_eq!(kept(), "abcx");
-            assert_eq!((shown(&start()).as_str(), kept().as_str()), ("abc", "abcx"), "{broken:?}");
+            assert_eq!((shown(&start()).as_str(), kept().as_str()), ("abcx", "abcx"), "{broken:?}");
         }
         // Without the list's copy, too.
         std::fs::remove_file(&list).unwrap();
         std::fs::remove_file(data.join("shelf.bak")).unwrap();
-        assert_eq!((shown(&start()).as_str(), kept().as_str()), ("abc", "abcx"));
-        // One copy stays missing, and all is as ever for the others: a replaced one is cleared away,
+        assert_eq!((shown(&start()).as_str(), kept().as_str()), ("abcx", "abcx"));
+        // Nothing is left waiting, and all is as ever for the others: a replaced one is cleared away,
         // and so is one taken off, which doesn't come back.
-        assert!(data.join("missing.json").exists());
+        assert!(!data.join("missing.json").exists());
         copy("d", "b.txt");
         hide(&start(), "c", true);
-        assert_eq!((shown(&start()).as_str(), kept().as_str()), ("ab", "abx"));
-        assert_eq!((shown(&start()).as_str(), kept().as_str()), ("ab", "abx"));
+        assert_eq!((shown(&start()).as_str(), kept().as_str()), ("abx", "abx"));
+        assert_eq!((shown(&start()).as_str(), kept().as_str()), ("abx", "abx"));
 
         // The list's copy knows a book only as taken off, under the name of a copy long gone.
         hide(&start(), "a", true);
@@ -1149,13 +1167,13 @@ mod tests {
         let again = copy("e", "a.txt");
         std::fs::write(&list, "{").unwrap();
         let lib = start();
-        assert_eq!((shown(&lib).as_str(), kept().as_str()), ("ab", "bex"));
+        assert_eq!((shown(&lib).as_str(), kept().as_str()), ("abx", "bex"));
         assert!(lib.shelf().books.iter().any(|b| b.path == again));
 
         // While it can't be written down what is missing, nothing is cleared away or saved.
         std::fs::remove_file(data.join("shelf.bak")).unwrap();
         std::fs::write(&list, "{").unwrap();
-        std::fs::remove_file(data.join("missing.json")).unwrap();
+        let _ = std::fs::remove_file(data.join("missing.json"));
         std::fs::create_dir(data.join("missing.json")).unwrap();
         let lib = start();
         assert!(lib.change(|s| s.folders.clear()).is_err());
@@ -1163,7 +1181,7 @@ mod tests {
         std::fs::remove_dir(data.join("missing.json")).unwrap();
         // It works again, and the same Shorui saves something.
         lib.change(|s| s.folders.clear()).unwrap();
-        assert_eq!((shown(&start()).as_str(), kept().as_str()), ("ab", "bex"));
+        assert_eq!((shown(&start()).as_str(), kept().as_str()), ("abx", "bex"));
         // A list that can't be read says nothing about what is missing.
         #[cfg(windows)]
         {
