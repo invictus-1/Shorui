@@ -35,9 +35,62 @@ export function start(onread, settings, all) {
   };
   ui.tools.append(iconButton('side', 'Categories and folders', toggleSide), input, ui.filters, sort, el('span', { className: 'gap' }),
     el('button', { onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); folderMenu(r); } }, icon('folder'), 'Folders'),
+    el('button', { className: 'main', onclick: () => tell('files') }, icon('plus'), 'Add books'));
+  ui.across = el('div', { className: 'across' }, ui.side, ui.body);
+  box.replaceChildren(ui.tools, ui.recovery, ui.status, ui.across);
+  if (droid) {
+    ui.home = el('div', { className: 'shelf-home' });
+    ui.brand = el('h1', {}, el('i', { className: 'volume', 'aria-hidden': 'true' }, el('i')), 'Shorui');
+    ui.return = el('button', { onclick: () => page(true) }, icon('back'), 'Home');
+    ui.head = el('div', { className: 'shelf-head' }, ui.brand, ui.return,
+      iconButton('gear', 'Settings', () => allSettings(about())));
+    box.insertBefore(ui.head, ui.tools);
+    box.append(ui.home);
+    page(true);
+  }
+}
+
+function page(home) {
+  ui.home.hidden = !home;
+  ui.tools.hidden = ui.across.hidden = home;
+  ui.brand.hidden = !home;
+  ui.return.hidden = home;
+  ui.head.classList.toggle('compact', !home);
+  if (home) drawHome();
+  else draw();
+}
+
+function drawHome() {
+  ui.status.textContent = busy ?? '';
+  const recent = books.filter(b => b.opened > 0).sort((a,b) => b.opened - a.opened).slice(0, 8);
+  const cards = recent.map((b,i) => {
+    const hint = missing.has(b.id) ? 'File not found' : b.finished ? 'Finished' :
+      b.progress > 0 ? percent(b.progress) + ' read' : 'Just opened';
+    const art = cover(b);
+    if (!b.cover) {
+      art.dataset.hue = String(parseInt(b.id.slice(-2), 16) % 4);
+      art.setAttribute('aria-hidden','true');
+    }
+    return el('button', { className: 'last' + (i ? '' : ' lead'), title: facts(b), onclick: () => read(b.id) },
+      art, el('div', { className: 'details' },
+        el('small', {}, b.format.toUpperCase()),
+        el('span', { className: 'name' }, b.title),
+        b.author && el('small', {}, b.author),
+        b.progress > 0 && !missing.has(b.id) && bar(b),
+        el('small', {}, hint)), icon('next'));
+  });
+  const pickFiles = el('div', { className: 'bring' },
     el('button', { className: 'main', onclick: () => tell('files') }, icon('plus'), 'Add books'),
-    ...(droid ? [iconButton('gear', 'Settings', () => allSettings(about()))] : []));
-  box.replaceChildren(ui.tools, ui.recovery, ui.status, el('div', { className: 'across' }, ui.side, ui.body));
+    el('button', { onclick: () => tell('folder') }, icon('folder'), 'Add a folder'));
+  ui.home.replaceChildren(el('div', { className: 'collection' }, pickFiles,
+    el('div', { className: 'recent-title' }, el('h2', {}, 'Recent'),
+      el('button', { 'aria-label': 'Bookshelf', onclick: () => page(false) }, 'Bookshelf', books.length ? ' · ' + books.length : '', icon('next'))),
+    cards.length ? el('div', { className: 'recent-list' }, cards) :
+      el('div', { className: 'begin' }, icon('mark'),
+        el('h2', {}, books.length ? 'Pick a book from your shelf' : 'Your first book'),
+        el('p', {}, books.length ? 'When you open a book, it will appear here.' :
+          'Add a book to keep a copy here, or add a folder to read its files where they are.'),
+        !books.length && el('small', {}, 'EPUB, PDF, comics, documents and more'))));
 }
 
 /** On a narrow window the list is away until it's asked for. */
@@ -63,8 +116,10 @@ const tagList = () => [...new Set(books.flatMap((b) => b.tags))].sort(order.comp
 
 /** Android's back button: from a category or folder to all books. */
 export function back() {
+  if (droid && !ui.home.hidden) return false;
   if (box.classList.contains('sided')) toggleSide();
   else if (show.tag !== null || show.dir !== null) pick(null, null);
+  else if (droid) page(true);
   else return false;
   return true;
 }
@@ -253,10 +308,11 @@ export async function news(e) {
   say(e.bad.length === 1 ? e.bad[0] : `${e.bad.length} files couldn't be added. The first: ${e.bad[0]}`);
 }
 
-export const focus = () => (box.querySelector('.card') ?? box).focus();
-export const find = () => { ui.input.focus(); ui.input.select(); };
+export const focus = () => (box.querySelector(droid && !ui.home.hidden ? '.last' : '.card') ?? box).focus();
+export const find = () => { if (droid) page(false); ui.input.focus(); ui.input.select(); };
 
 function draw() {
+  if (droid && !ui.home.hidden) return drawHome();
   ui.status.textContent = busy ?? '';
   ui.tools.classList.toggle('bare', !books.length);
   ui.side.hidden = !books.length;
@@ -354,18 +410,25 @@ let version = { text: '' };
 export function update(e) {
   Object.assign(version, e);
   const line = box.parentNode.querySelector('.about output');
-  if (line) line.textContent = version.text;
+  if (line) {
+    line.textContent = version.text;
+    line.parentNode.querySelector('.main').textContent = version.found ? 'Update' : 'Look now';
+    line.parentNode.querySelector('strong').textContent = 'Shorui ' + (version.version ?? '');
+  }
   if (e.offer) say(`Shorui ${e.found} is out.`, { name: 'Update', do: () => tell('install') });
 }
 
 function about() {
   const daily = el('input', { type: 'checkbox', checked: version.daily !== false, onchange: () => { version.daily = daily.checked; tell('daily', { on: daily.checked }); } });
-  return el('div', { className: 'about' }, el('strong', {}, `Shorui ${version.version ?? ''}`), el('output', {}, version.text),
+  return el('div', { className: 'support' },
+    el('h2', {}, 'Help'),
+    el('button', { className: 'go', onclick: problems }, icon('list'), 'Problems'),
+    el('h2', {}, 'About'),
+    el('div', { className: 'about' }, el('strong', {}, `Shorui ${version.version ?? ''}`), el('output', {}, version.text),
     el('label', {}, daily, 'Look for updates once a day'),
     el('div', { className: 'row' },
       el('button', { onclick: () => tell('licences') }, 'Licences'),
-      el('button', { onclick: problems }, 'Problems'),
-      el('button', { className: 'main', onclick: () => tell(version.found ? 'install' : 'check') }, version.found ? 'Update' : 'Look now')));
+      el('button', { className: 'main', onclick: () => tell(version.found ? 'install' : 'check') }, version.found ? 'Update' : 'Look now'))));
 }
 
 // ---- Shorui for Android: what went wrong lately ------------------------------------------------------

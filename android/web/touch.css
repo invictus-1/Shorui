@@ -21,6 +21,85 @@
 .touch ::-webkit-scrollbar { width: 0; height: 0; }
 
 /* ---- shelf ---- */
+/* Home and settings use the same ink, violet and gold ribbon as the Windows edition. */
+.touch .shelf-head, .touch .recent-title, .touch .settings-title, .touch .bring {
+  display:flex; align-items:center; justify-content:space-between;
+}
+.touch .shelf-head { flex:none; padding:14px 16px 12px 22px; background:var(--bg-100); }
+.touch .shelf-head.compact { padding:0 12px; background:var(--bg-200); }
+.touch .shelf-head h1 { display:flex; align-items:center; font:600 29px Georgia,serif; }
+.volume { position:relative; display:inline-block; width:29px; height:36px; margin-right:12px;
+  background:linear-gradient(#c39bff,#8041df); border-radius:5px; box-shadow:0 3px 8px #080513; }
+.volume:before,.volume:after,.volume i { content:""; position:absolute; }
+.volume:before { bottom:2px; left:2px; width:27px; height:7px; background:#fff2d7; border-radius:4px; }
+.volume i { width:8px; height:10px; right:6px; bottom:-2px; background:#ffda7a; -webkit-clip-path:polygon(0 0,100% 0,100% 100%,50% 75%,0 100%); }
+.volume:after { top:8px; left:11px; width:14px; height:3px; background:#fff2d7; border-radius:2px; box-shadow:-2px 6px 0 -0.5px #fff2d7; }
+.touch .shelf-head button,.touch .recent-title button { background:none; color:#c8b5ff; border:0; padding:0 4px; }
+.touch .shelf-head button.ib { background:#201b2d; border-radius:50%; }
+.touch aside.shelf-recovery { position:static; width:auto; max-height:28vh; overflow:auto; flex:none; border-left:3px solid #ffda7a; }
+.touch #shelf .tools.bare { display:none; }
+.touch .shelf-home { flex:1; overflow:auto; background:var(--bg-100); padding:6px 18px calc(20px + var(--bottom)); }
+.touch .collection { max-width:840px; margin:auto; }
+.touch .bring button { flex:1; justify-content:center; padding:0 6px; border-radius:12px; height:48px; }
+.touch .bring button + button { margin-left:10px; }
+.touch .recent-title { margin:18px 0 8px; }
+.touch .collection h2 { font:normal 24px Georgia,serif; color:var(--ink); }
+.touch .last { width:100%; height:auto; padding:12px 14px; border-radius:15px; white-space:normal;
+  text-align:left; gap:0; margin:0 0 10px; background:#181521; }
+.touch .last.lead { background:linear-gradient(125deg,#35244d,#211b30 85%); border-color:#513e66; padding:16px; }
+.touch .last .cover { flex:none; width:50px; height:71px; object-fit:contain; border-radius:3px 6px 6px 3px; }
+.touch .lead .cover { width:80px; height:114px; }
+.touch .last .made { position:relative; box-shadow:0 3px 8px #0c0a14; background:linear-gradient(145deg,#be8a57,#703c49);
+  border:0; border-left:4px solid rgba(0,0,0,.25); padding:6px; justify-content:center; }
+.touch .last .made[data-hue="1"] { background:linear-gradient(165deg,#387b91,#122d47); }
+.touch .last .made[data-hue="2"] { background:linear-gradient(165deg,#a54064,#4f2247); }
+.touch .last .made[data-hue="3"] { background:linear-gradient(165deg,#467971,#1f3a35); }
+.touch .last .made:before { content:""; position:absolute; top:7%; left:8%; right:8%; bottom:7%; border:1px solid rgba(255,220,168,.5); }
+.touch .last .made:after { content:"✦"; color:#ffe6ac; font:20px Georgia,serif; text-align:center; }
+.touch .last .made > * { display:none; }
+.touch .lead .made strong { display:-webkit-box; -webkit-line-clamp:3; font:14px/1.15 Georgia,serif; color:#fff2da; text-align:center; margin:6px 4px; }
+.touch .last .details { flex:1; min-width:0; margin:0 14px; }
+.touch .last .name { font-size:17px; line-height:1.25; font-weight:600; margin:3px 0; }
+.touch .lead .name { font:22px/1.1 Georgia,serif; }
+.touch .last small { color:#c5bed7; }
+.touch .last small:first-child { font-size:10px; color:#efd295; letter-spacing:.12em; }
+.touch .last .bar-line { margin:7px 0 4px; }
+.touch .last .icon { color:#c9b5fc; }
+.touch .begin { padding:32px 16px; text-align:center; background:#181521; border:1px solid var(--line); border-radius:16px; }
+.touch .begin .icon { width:36px; height:36px; color:#ffd97f; }
+.touch .begin p { margin:12px 0; }
+.touch .reading.all { padding:10px 20px 20px; }
+.touch .settings-title { font:24px Georgia,serif; }
+.touch .reading.all h2 { color:#ebcd92; font-size:14px; font-weight:600; margin:8px 0 4px; }
+.touch .reading.all .go { padding:12px; border:1px solid var(--line); background:#1d1928; border-radius:12px; margin-bottom:6px; }
+.touch .reading.all .go .icon { color:#c8b5ff; }
+.touch .reading.all .go:active,.touch .last:active { background:var(--deep); }
+.touch .reading.all .set { grid-template-columns:100px 1fr 24px; }
+.touch .reading.all .go small { white-space:normal; }
+.touch .reading.all .about { padding-bottom:12px; }
+.touch .reading.all .go { margin-bottom:0; }
+.touch .settings-title { margin-bottom:0; }
+@media(max-width:440px) { .touch .reading.all .set { column-gap:5px; } }
+.touch .reading.all .hint { font-size:13px; }
+.touch .reading.all .about { padding-top:10px; }
+@media(min-width:680px) {
+  .touch .recent-list { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-start; }
+  .touch .last:not(.lead) { width:49%; }
+}
+@media(max-width:360px) {
+  .touch .shelf-home { padding-left:12px; padding-right:12px; }
+  .touch .bring button { font-size:14px; }
+  .touch .reading.all { padding:8px 14px 16px; }
+  .touch .reading.all .set { display:block; }
+  .touch .reading.all .set .choice { margin-top:4px; }
+}
+@media(max-height:500px) {
+  .touch .shelf-head { padding:4px 16px; }
+  .touch .recent-title { margin:4px 0; }
+  .touch .shelf-head.compact { padding:0 12px; }
+  .touch .tools:not(.bare) { max-height:32vh; overflow:auto; flex:none; }
+  .touch aside.shelf-recovery { max-height:22vh; }
+}
 .touch #shelf { padding: var(--top) var(--right) 0 var(--left); background: var(--bg-200); }
 .touch .tools { padding: 8px 12px; }
 /* Without books only the settings are left: updates and problems are there. */

@@ -1251,12 +1251,14 @@ export function allSettings(rest) {
   const again = () => allSettings(rest);
   const open = (kind) => () => { closePopup(); showSettings(kind, again); };
   popup(0, 0, el('div', { className: 'reading all' },
-    el('strong', {}, 'Settings'),
+    el('div', { className: 'settings-title' }, el('strong', {}, 'Settings'), iconButton('close', 'Close settings', closePopup)),
+    el('h2', {}, 'Reading'),
     el('button', { className: 'go', onclick: open('flow') }, icon('paper'), el('span', {}, 'Books', el('small', {}, 'Paper, colours, font, size and margins'))),
     el('button', { className: 'go', onclick: open('pages') }, icon('page'), el('span', {}, 'PDFs and comics', el('small', {}, 'Brightness, and pages side by side'))),
+    el('h2', {}, 'Controls'),
     volumeKeys(),
     editSwitch(),
-    rest), { kind: 'sheet' });
+    rest), { kind: 'sheet tall' });
 }
 
 const volumeKeys = () => choice('Volume keys', 'volume', [[false, 'Volume'], [true, 'Turn pages']], undefined, (v) => { prefs.set('volume', v); tell('volume', { on: v }); });
