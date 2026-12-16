@@ -1024,8 +1024,19 @@ const NOTHING: u8 = 0;
 const WORKED: u8 = 1;
 const FAILED: u8 = 2;
 
-/// Hands all that is copied to Windows. egui is built without its clipboard part, so without this it
-/// would stay inside Shorui. After the pass, as text chosen in a label is copied only at its end.
+fn copied_once(commands: &mut Vec<egui::OutputCommand>) {
+    commands.retain(|c| !matches!(c, egui::OutputCommand::CopyText(_)));
+}
+
+#[test]
+fn only_one_clipboard_writer() {
+    let mut commands = vec![egui::OutputCommand::CopyText("one".into()), egui::OutputCommand::CopyText("two".into())];
+    copied_once(&mut commands);
+    assert!(commands.is_empty());
+}
+
+/// Let eframe handle paste. Keep the copy result for the status line and consume
+/// all text commands before eframe handles the remaining platform output.
 struct ForWindows(Arc<Copied>);
 
 impl egui::Plugin for ForWindows {
@@ -1041,6 +1052,7 @@ impl egui::Plugin for ForWindows {
         let Some(text) = text else { return };
         let window = Some(self.0.window.load(Ordering::Relaxed)).filter(|w| *w != 0);
         let worked = crate::problem_page::copy(text, window);
+        copied_once(&mut output.platform_output.commands);
         self.0.result.store(if worked { WORKED } else { FAILED }, Ordering::Relaxed);
         if !worked {
             ctx.request_repaint();
