@@ -55,7 +55,7 @@ Each release also has `Shorui-<version>.apk`: books, comics, PDFs and documents 
 - Android 5 or newer (6 or newer for PDFs), with "Android System WebView" 51 or newer. If yours is older, Shorui says so, and the Play Store has the update.
 - It asks for no permission to your files. Add single books, which are copied, or pick a folder, which is read where it is.
 - PDFs: highlight, underline, strike out, notes, pen, find, page previews, print, and save a copy. With Editing on, pages can be turned, moved, deleted, saved as a new PDF, and other PDFs put in. Scans are shown, but not read with OCR.
-- The gear on the shelf has the settings: paper, colours, font, size, margins, brightness, volume keys and Editing.
+- Home shows your recent books. Tap a card to keep reading or Bookshelf to search, sort and browse folders. The gear opens Settings, including reading options, volume keys, Editing, Problems and About.
 - Tap the sides or swipe to turn pages, tap the middle for the menu, hold a word to highlight it. The volume buttons can turn pages.
 - It looks for updates once a day, which can be turned off, and Android asks you before anything is installed.
 
@@ -179,6 +179,7 @@ Books are made of web pages, so Shorui shows them with WebView2, the browser eng
 
 - Scripts in a book never run, and a book can't load anything from the internet: no pictures, fonts or trackers from outside. Links to the web open in your browser, after asking.
 - PDFs are read by PDFium. Every other format is read by Shorui's own code in safe Rust, with limits on sizes and depth. A book that makes it fail is refused, and Shorui goes on. One in a watched folder that brings Shorui down twice is left alone.
+- If the current bookshelf is missing, unreadable or older than the last recorded save, use Compare to check how many titles differ. Looking at the counts leaves both lists alone. A shelf backup remembers locations and cannot replace book files.
 - The shelf, your places and notes are in `%APPDATA%\Shorui\books`. Nothing about what you read leaves your PC.
 - On Android the same rules hold, in Android's WebView, which is cut off from the internet. Everything stays in the app's own storage, so uninstalling it removes the shelf, your places and notes.
 
@@ -217,7 +218,8 @@ The result is `dist\Shorui-Setup-<version>.exe`, with `shorui.exe`, `pdfium.dll`
 
 - Installs to `%LOCALAPPDATA%\Programs\Shorui` with a Start menu shortcut, an entry in Windows' installed apps list, and Shorui in "Open with" for PDFs and books. It does not change your default apps.
 - Running it again updates in place, all or nothing, and offers Uninstall. Uninstall is also in Windows' installed apps list.
-- Uninstall removes only what the installer created: its own files, its shortcuts, its own registry keys, the neural OCR engine, the text kept from scans, the list of problems and what WebView2 kept. Your settings and bookshelf stay. Whether the list of problems is on isn't among them, as it's kept with the list.
+- Uninstall keeps your settings and bookshelf by default. You can tick a box to remove recognized settings and shelf records. PDFs, books, notes, covers and damaged copies stay. Shorui stops if it finds a link in the installation or data folders it checks.
+- The uninstaller also removes its shortcuts, registration, problem records and recognized scan text. Unverified files stay, including WebView data and extracted engines. Check the folders named on the last screen if you share the PC.
 - `--silent` installs with no window. `--uninstall --silent` removes with no window. `--dir <folder>` installs elsewhere, and `--no-register` skips shortcuts and the registry.
 
 ## How it stays fast
