@@ -79,6 +79,8 @@ pub struct Settings {
     /// The file was there but couldn't be read at the start, so these are mostly the defaults.
     /// They may not be saved over the real ones. Not saved.
     unread: bool,
+    // A later click can return an explicit choice to its default while the file is still busy.
+    touched: std::collections::HashSet<&'static str>,
 }
 
 impl Default for Settings {
@@ -101,6 +103,7 @@ impl Default for Settings {
             first: false,
             loaded: now(),
             unread: false,
+            touched: Default::default(),
         }
     }
 }
@@ -140,11 +143,20 @@ impl Settings {
         s
     }
 
+    fn remember_changes(&mut self) {
+        let d = Settings::default();
+        macro_rules! watch {
+            ($($f:ident),*) => { $(if self.$f != d.$f { self.touched.insert(stringify!($f)); })* };
+        }
+        watch!(open_zoom, sidebar, auto_update, highlight, last_check, update_found, update_later, restore_session);
+        watch!(two_page, editing, ocr, ocr_engine, night, books, window, session);
+    }
+
     /// The real settings, read late: they count, except where this window changed something.
     fn fill_in(&mut self, real: Settings) {
         let d = Settings::default();
         macro_rules! keep {
-            ($($f:ident),*) => { $(if self.$f == d.$f { self.$f = real.$f.clone(); })* };
+            ($($f:ident),*) => { $(if self.$f == d.$f && !self.touched.contains(stringify!($f)) { self.$f = real.$f.clone(); })* };
         }
         keep!(open_zoom, sidebar, auto_update, highlight, last_check, update_found, update_later, restore_session);
         keep!(two_page, editing, ocr, ocr_engine, night, books, window, session);
@@ -156,6 +168,7 @@ impl Settings {
             }
         }
         self.unread = false;
+        self.touched.clear();
     }
 
     fn read(&mut self, text: &str) {
@@ -248,6 +261,7 @@ impl Settings {
 
     fn save_to(&mut self, p: &Path) {
         if self.unread {
+            self.remember_changes();
             match std::fs::read(p) {
                 Ok(bytes) => {
                     let mut real = Settings::default();
@@ -259,9 +273,9 @@ impl Settings {
                 Err(_) => return,
             }
         }
-        if p.exists() {
-            self.take_in(Self::load_from(p));
-        }
+        let other = Self::load_from(p);
+        if other.unread { return; }
+        if p.exists() { self.take_in(other); }
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -483,6 +497,21 @@ mod tests {
         assert!(write_stage(&path, &other, b"new", &[]).is_err());
         assert_eq!(std::fs::read(&other).unwrap(), b"previous");
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn an_explicit_return_to_defaults_survives_a_late_read() {
+        let mut local = Settings::default();
+        local.unread = true;
+        local.editing = true;
+        local.remember_changes();
+        local.editing = false;
+        local.remember_changes();
+        let mut real = Settings::default();
+        real.editing = true;
+        real.night = true;
+        local.fill_in(real);
+        assert!(local.night && !local.editing && !local.unread);
     }
 
     #[test]
