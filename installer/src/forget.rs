@@ -1,11 +1,101 @@
 //! What Shorui kept for itself under `%LOCALAPPDATA%`, and how the uninstaller takes it away. Settings and
-//! the bookshelf are elsewhere (`%APPDATA%\Shorui`) and stay.
+//! the bookshelf stay unless explicitly selected.
 
 use std::{
     fs,
     path::Path,
     time::Duration,
 };
+
+const RECORDS: [&str; 5] = ["settings.txt", "books/reader.json", "books/shelf.json", "books/shelf.bak", "books/shelf-check.json"];
+
+fn recognized(key: &str, bytes: &[u8]) -> bool {
+    if key == RECORDS[0] {
+        let Ok(text) = std::str::from_utf8(bytes) else { return false };
+        let mut lines = text.lines();
+        let prefix = ["open_zoom", "sidebar", "auto_update", "highlight", "last_check", "restore_session",
+            "two_page", "editing", "ocr", "ocr_engine", "night", "books"];
+        for field in prefix {
+            let Some((name,value)) = lines.next().and_then(|s| s.split_once('=')) else { return false };
+            if name != field || !match field {
+                "open_zoom" => matches!(value, "fit_width" | "fit_page" | "actual"),
+                "ocr_engine" => !value.is_empty(),
+                "highlight" | "last_check" => value.parse::<u64>().is_ok(),
+                _ => matches!(value, "true" | "false"),
+            } { return false; }
+        }
+        return lines.all(|s| s.split_once('=').is_some_and(|(k,v)|
+            matches!(k, "window" | "update_found" | "update_later" | "session" | "recent") && !v.is_empty()));
+    }
+    use serde_json::Value;
+    let Ok(v) = serde_json::from_slice::<Value>(bytes) else { return false };
+    let Some(obj) = v.as_object() else { return false };
+    let only = |keys: &[&str]| obj.keys().all(|k| keys.contains(&k.as_str()));
+    let id = |s: &Value| s.as_str().is_some_and(|s| s.len()==32 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+    match key {
+        "books/shelf-check.json" => only(&["revision","visible"]) && v["revision"].is_u64()
+            && v["visible"].as_array().is_some_and(|ids| ids.iter().all(id)),
+        "books/reader.json" => only(&["font","size","line","width","margin","align","paper","mode","fill","columns",
+            "direction","furigana","fit","light","editing","sort","side","colored","colors"])
+            && v["paper"].is_string() && v["mode"].is_string() && v["size"].is_number()
+            && v["editing"].is_boolean() && v["furigana"].is_boolean() && v["colors"].is_object(),
+        "books/shelf.json" | "books/shelf.bak" => only(&["revision","books","folders","with_pdfs"])
+            && obj.get("revision").is_none_or(Value::is_u64)
+            && ["folders","with_pdfs"].iter().all(|k| v[*k].as_array().is_some_and(|a| a.iter().all(Value::is_string)))
+            && v["books"].as_array().is_some_and(|a| a.iter().all(|b| id(&b["id"]) && b["path"].is_string()
+                && b["hidden"].is_boolean() && b["tags"].is_array() && b["opened"].is_u64()
+                && b["title"].is_string() && b["format"].is_string() && b["progress"].is_number())),
+        _ => false,
+    }
+}
+
+/// Only on explicit request. Never walk the shelf or follow a path stored in a record.
+/// Check and mark the same open file, so a replacement cannot inherit the decision.
+pub fn records(root: &Path) -> bool {
+    use std::{io::Read, os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle}};
+    use windows::Win32::{Foundation::HANDLE, Storage::FileSystem::{
+        FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FileDispositionInfo, SetFileInformationByHandle}};
+    let mut complete = true;
+    for key in RECORDS {
+        let p = root.join(key);
+        if !no_links(&p) { return false; }
+        let handle = fs::File::options().access_mode(0x80010000).share_mode(0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(&p);
+        let f = match handle {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => { complete = false; continue; }
+            Ok(f) => f,
+        };
+        let mut data = Vec::new();
+        let limit = 16 << 20;
+        if !f.metadata().is_ok_and(|m| m.is_file() && m.file_attributes() & 0x400 == 0 && m.len() <= limit)
+            || (&f).take(limit+1).read_to_end(&mut data).is_err() || !recognized(key,&data)
+            || !no_links(&p) {
+            complete = false;
+            continue;
+        }
+        let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: the exclusive file and disposition both remain live through this call.
+        complete &= unsafe { SetFileInformationByHandle(HANDLE(f.as_raw_handle()), FileDispositionInfo,
+            (&disposition as *const FILE_DISPOSITION_INFO).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32) }.is_ok();
+    }
+    complete
+}
+
+#[test]
+fn record_identification() {
+    let empty = br#"{"books":[],"folders":[],"with_pdfs":[]}"#;
+    assert!(recognized("books/shelf.bak",empty));
+    for path in ["books/marks/reader.json","notes.txt","books/shelf-damaged.json","other"] {
+        assert!(!recognized(path,empty));
+    }
+    assert!(!recognized("books/shelf.json",br#"{"books":[{"path":"a.pdf"}],"folders":[],"with_pdfs":[]}"#));
+    assert!(!recognized("books/shelf-check.json",br#"{"revision":2,"visible":["path"]}"#));
+    assert!(recognized("books/shelf-check.json",br#"{"revision":2,"visible":[]}"#));
+    assert!(!recognized("books/reader.json",br#"{"notes":"mine"}"#));
+    assert!(!recognized("settings.txt",b"sidebar=true"));
+    assert!(recognized("settings.txt",b"open_zoom=actual\nsidebar=true\nauto_update=true\nhighlight=2\nlast_check=1\nrestore_session=true\ntwo_page=false\nediting=false\nocr=false\nocr_engine=windows\nnight=false\nbooks=true\n"));
+}
 
 /// The list of problems, and the folder several windows share it through (`problems/src/problem_share.rs`).
 const LIST: &str = "Problems";

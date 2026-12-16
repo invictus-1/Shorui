@@ -3137,6 +3137,7 @@ dependencies = [
  "embed-resource",
  "miniz_oxide 0.9.1",
  "raw-window-handle",
+ "serde_json",
  "shorui-problems",
  "windows",
  "winreg",

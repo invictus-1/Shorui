@@ -73,6 +73,7 @@ struct Opts {
     dir: PathBuf,
     register: bool,
     desktop: bool,
+    remove_records: bool,
 }
 
 fn default_dir() -> PathBuf {
@@ -422,9 +423,15 @@ fn uninstall_as(o: &Opts, admin: bool, progress: &dyn Fn(&str, f32)) -> Result<S
     let _ = std::fs::remove_dir(licenses);
     if o.register {
         // The list of problems, text read from scans, the neural engine, and what WebView2 kept.
-        // Settings and the bookshelf stay, for a later install.
+        // Leave settings and the bookshelf by default, including for silent removal.
         if let Some(data) = data {
             left = forget::forget(&data, admin);
+        }
+        if o.remove_records {
+            let expected = known_folder(&windows::Win32::UI::Shell::FOLDERID_RoamingAppData).map(|p| p.join("Shorui"));
+            if !profile.as_ref().is_some_and(|p| Some(p) == expected.as_ref() && forget::records(p)) {
+                left.push_str(" Some records could not be verified or removed.");
+            }
         }
         progress("Removing shortcuts", 0.6);
         for link in [start_menu_link(), desktop_link()].into_iter().flatten() {
@@ -806,6 +813,11 @@ impl eframe::App for Setup {
                         ui.label(RichText::new(note).font(theme::caption()).color(muted));
                     } else {
                         heading(ui, "Remove Shorui?", 32.0);
+                        if self.opts.register {
+                            ui.checkbox(&mut self.opts.remove_records,
+                                RichText::new("Also delete settings and bookshelf records").font(theme::body()));
+                            ui.add_space(SPACE_2);
+                        }
                         ui.label(RichText::new("This removes the app, its shortcuts and its \"Open with\" entry. Your PDFs, books and notes stay.").font(theme::body()).color(muted));
                         ui.add_space(SPACE_4);
                         ui.horizontal(|ui| {
@@ -1022,7 +1034,7 @@ fn main() -> eframe::Result {
                 .flatten()
         })
         .unwrap_or_else(default_dir);
-    let opts = Opts { dir, register: !has("--no-register"), desktop: false };
+    let opts = Opts { dir, register: !has("--no-register"), desktop: false, remove_records: false };
 
     if has("--silent") || has("/S") {
         let result = match mode {
@@ -1096,7 +1108,7 @@ mod tests {
             }
             std::fs::write(real.join("licenses/ADDITIONAL-TERMS.md"), LICENSES[1].1).unwrap();
         };
-        let run = |dir: &Path, admin| uninstall_as(&Opts { dir: dir.into(), register: false, desktop: false }, admin, &|_, _| {});
+        let run = |dir: &Path, admin| uninstall_as(&Opts { dir: dir.into(), register: false, desktop: false, remove_records: false }, admin, &|_, _| {});
         fill();
         link(&at, &real);
         assert!(run(&at, true).unwrap_err().contains("nothing was removed"));
