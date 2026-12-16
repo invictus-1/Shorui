@@ -300,7 +300,10 @@ impl Library {
             let on: Vec<_> = books.iter().filter(|b| !b.hidden).filter_map(|b| b.path.parent()).collect();
             let lost: Vec<_> = all.into_iter().filter(|d| !on.contains(&d.as_path()) && !missing.contains(d)).collect();
             missing.extend(lost);
-            self.set_missing(&missing)?;
+            let current = std::fs::read(self.dir.join("missing.json")).ok().and_then(|b| serde_json::from_slice::<Vec<PathBuf>>(&b).ok());
+            if current.as_ref() != Some(&missing) && !missing.is_empty() {
+                self.set_missing(&missing)?;
+            }
         }
         self.sure.store(true, std::sync::atomic::Ordering::Relaxed);
         Ok(missing)
@@ -332,7 +335,7 @@ impl Library {
                 Some(file) if trouble.get(&file).is_none_or(|n| *n < 2) => {
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.back(file, now))).unwrap_or(false)
                 }
-                Some(_) => false,
+                Some(file) => self.restore_title(file, now),
                 None => matches!(dir.try_exists(), Ok(false)),
             };
             if back {
@@ -345,6 +348,25 @@ impl Library {
             }
         }
         news();
+    }
+
+    /// Android may have ended the process twice while reading the book. Avoid another
+    /// automatic parse. The cover can wait until the user adds the book by hand.
+    #[cfg(any(test, not(windows)))]
+    fn restore_title(&self, file: PathBuf, now: u64) -> bool {
+        let Some(format) = book::format(&file) else { return false };
+        let Some(id) = id(&file) else { return false };
+        let title = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        self.change(|s| {
+            if let Some(book) = s.books.iter_mut().find(|e| e.id == id) {
+                if book.hidden || !files::exists(&book.path) {
+                    book.path = file;
+                    book.hidden = false;
+                }
+            } else {
+                s.books.push(Entry { id, path: file, title, added: now, format: format.into(), ..Default::default() });
+            }
+        }).is_ok()
     }
 
     /// True if this book is on the shelf now.
@@ -789,6 +811,37 @@ pub(super) fn shrink(bytes: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn after_two_interruptions_show_the_title_without_parsing() {
+        use std::io::Write;
+        let stamp = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let base = std::env::temp_dir().join(format!("reader-resume-{stamp}"));
+        std::fs::create_dir(&base).unwrap();
+        let data = base.join("data");
+        let own = base.join("copies");
+        let folder = own.join("a");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("Evening.epub");
+        // Deliberately just a label. A parser cannot read a book from these bytes.
+        std::fs::File::create_new(&path).unwrap().write_all(b"sample").unwrap();
+        let lib = Library::new(data.clone());
+        lib.own.set(own.clone()).unwrap();
+        lib.set_trouble(&[(path.clone(), 2)].into());
+        // Leave a second unresolved folder on the recovery list.
+        let pending = own.join("b");
+        std::fs::create_dir(&pending).unwrap();
+        lib.set_missing(&[folder.clone(),pending.clone()]).unwrap();
+        std::fs::copy(data.join("missing.json"),base.join("initial.json")).unwrap();
+        lib.put_back(1, || ());
+        let shown = lib.shelf().books;
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].title, "Evening");
+        assert!(!shown[0].hidden && !shown[0].cover);
+        assert_eq!(shown[0].path, path);
+        assert_eq!(lib.missing().unwrap(), [pending]);
+        assert_eq!(std::fs::read(path).unwrap(), b"sample");
+    }
 
     #[test]
     fn each_damaged_list_is_kept() {
