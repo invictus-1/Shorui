@@ -17,12 +17,13 @@ pub fn now() -> u64 {
 pub fn write_safely(path: &Path, bytes: &[u8], _of: Option<&Path>) -> std::io::Result<()> {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(".{}.tmp", NEXT.fetch_add(1, Ordering::Relaxed)));
+    tmp.push(format!(".{}-{}-{}.tmp", std::process::id(), now(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let tmp = PathBuf::from(tmp);
+    let mut f = std::fs::File::create_new(&tmp)?;
     let write = || {
-        let mut f = std::fs::File::create(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
+        drop(f);
         std::fs::rename(&tmp, path)
     };
     write().inspect_err(|_| {

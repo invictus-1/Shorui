@@ -410,18 +410,23 @@ pub fn write_safely(path: &Path, bytes: &[u8], of: Option<&Path>) -> std::io::Re
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     tmp.push(format!(".{}-{}.shorui-tmp", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let tmp = PathBuf::from(tmp);
+    write_stage(path, tmp.as_path(), bytes, &mark)
+}
+
+fn write_stage(path: &Path, tmp: &Path, bytes: &[u8], mark: &[u8]) -> std::io::Result<()> {
+    // The temporary name may have survived an interrupted save with this process id.
+    let mut f = std::fs::File::create_new(tmp)?;
     let write = || {
-        let mut f = std::fs::File::create(&tmp)?;
         f.write_all(bytes)?;
         // On the disk before the old file goes, or a power cut could lose both.
         f.sync_all()?;
         drop(f);
         if !mark.is_empty() {
-            let _ = std::fs::write(web_mark(&tmp), &mark); // some drives can't keep it
+            let _ = std::fs::write(web_mark(tmp), mark); // some drives can't keep it
         }
         let mut tries = 0;
         loop {
-            match std::fs::rename(&tmp, path) {
+            match std::fs::rename(tmp, path) {
                 // A virus scanner or a sync program may be looking at the old file for a moment.
                 Err(e) if tries < 4 && matches!(e.raw_os_error(), Some(5 | 32)) => {
                     tries += 1;
@@ -432,7 +437,7 @@ pub fn write_safely(path: &Path, bytes: &[u8], of: Option<&Path>) -> std::io::Re
         }
     };
     write().inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(tmp);
     })
 }
 
@@ -464,6 +469,20 @@ mod tests {
         assert_eq!(after.recent.len(), 1);
         assert!(after.recent[0].pinned);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_occupied_save_name_is_left_alone() {
+        use std::io::Write;
+        let stamp = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("shorui-stages-{stamp}"));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("settings.txt");
+        let other = dir.join("staged");
+        std::fs::File::create_new(&other).unwrap().write_all(b"previous").unwrap();
+        assert!(write_stage(&path, &other, b"new", &[]).is_err());
+        assert_eq!(std::fs::read(&other).unwrap(), b"previous");
+        assert!(!path.exists());
     }
 
     #[test]
