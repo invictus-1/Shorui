@@ -102,21 +102,30 @@ impl Release {
     }
 }
 
-/// Picks the few values Shorui needs out of GitHub's JSON. Quotes inside JSON text always have a
-/// backslash before them, so release notes can never look like one of these.
-fn parse(json: &str) -> Option<Release> {
-    let json: String = json.chars().filter(|c| !c.is_whitespace()).collect();
-    let tag = json.split_once(r#""tag_name":"v"#)?.1.split('"').next()?;
-    let (a, b, c) = number(tag)?;
+/// A published release can still be waiting for its Windows files.
+fn published(json: &str) -> Option<Option<Release>> {
+    let data: serde_json::Value = serde_json::from_str(json).ok()?;
+    let tag = data.get("tag_name")?.as_str()?.strip_prefix('v')?;
+    let (a,b,c) = number(tag)?;
     let mut release = Release { version: format!("{a}.{b}.{c}"), sha256: String::new(), size: 0 };
-    // The address is ours, not GitHub's. A file's size and SHA-256 come shortly before it.
-    let before = json.split_once(&format!(r#""browser_download_url":"{}""#, release.url()))?.0;
-    let before = &before[before.rfind(r#""browser_download_url":"#).unwrap_or(0)..];
-    let value = |key: &str| before.rsplit_once(key).map(|v| v.1.split(['"', ',']).next().unwrap_or(""));
-    release.sha256 = value(r#""digest":"sha256:"#)?.to_lowercase();
-    release.size = value(r#""size":"#)?.parse().ok()?;
-    let sound = release.sha256.len() == 64 && (1..=MOST).contains(&release.size);
-    sound.then_some(release)
+    if release.version != tag { return None; }
+    let expected = format!("Shorui-Setup-{tag}.exe");
+    let mut found = false;
+    for asset in data.get("assets")?.as_array()? {
+        if asset.get("name")?.as_str()? != expected { continue; }
+        if found || asset.get("browser_download_url")?.as_str()? != release.url() { return None; }
+        found = true;
+        release.size = asset.get("size")?.as_u64()?;
+        release.sha256 = asset.get("digest")?.as_str()?.strip_prefix("sha256:")?.to_ascii_lowercase();
+        if release.sha256.len() != 64 || !release.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+            || !(1..=MOST).contains(&release.size) { return None; }
+    }
+    Some(found.then_some(release))
+}
+
+#[cfg(test)]
+fn parse(json: &str) -> Option<Release> {
+    published(json).flatten()
 }
 
 /// The newest release, or None when nothing is published. Only if someone `asked` is it noted that
@@ -133,12 +142,16 @@ fn latest(asked: bool) -> Result<Option<Release>, String> {
     };
     let text = String::from_utf8_lossy(&out.stdout);
     let answer = text.rsplit_once('\n');
-    let release = answer.filter(|a| a.1 == "200").and_then(|a| parse(a.0));
+    let release = answer.filter(|a| a.1 == "200").and_then(|a| published(a.0));
     if release.is_none() && answer.is_none_or(|a| a.1 != "404") {
         answered(answer.and_then(|a| a.1.parse().ok()).unwrap_or(0));
     }
     match answer {
-        Some((_, "200")) => release.map(Some).ok_or_else(|| "The newest release has no installer yet.".into()),
+        Some((_, "200")) => match release {
+            Some(Some(r)) => Ok(Some(r)),
+            Some(None) => Err("The Windows update isn't ready yet. Try again later.".into()),
+            None => Err("Shorui couldn't verify the release information.".into()),
+        },
         Some((_, "404")) => Ok(None),
         Some((_, "403" | "429")) => Err("GitHub is busy. Try again in an hour.".into()),
         _ => Err("GitHub gave no answer.".into()),
@@ -294,6 +307,15 @@ mod tests {
     fn unsigned_updates_are_refused() {
         assert!(!genuine(b"setup", b"", VERSION) && !genuine(b"setup", b"bm90IGEgc2lnbmF0dXJl", VERSION));
         assert!(minisign_verify::PublicKey::from_base64(KEY).is_ok());
+    }
+
+    #[test]
+    fn still_publishing() {
+        assert_eq!(published(r#"{"tag_name":"v1.4.2","assets":[]}"#), Some(None));
+        assert_eq!(published(r#"{"tag_name":"v1.4.2","assets":[{"name":"Android.apk"}]}"#), Some(None));
+        assert_eq!(published(&answer("v1.4.2", "").replace("sha256:A", "sha256:Z")), None);
+        assert_eq!(published(&answer("v1.4.2", "").replace(REPO_URL, "elsewhere")), None);
+        assert_eq!(published("{}"), None);
     }
 
     #[test]
