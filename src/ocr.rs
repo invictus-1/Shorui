@@ -360,6 +360,7 @@ pub fn cache_trim() {
     let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = entries
         .flatten()
         .filter_map(|e| {
+            if !crate::cache_guard::scan_name(&e.path()) { return None; }
             let m = e.metadata().ok()?;
             Some((m.modified().ok()?, m.len(), e.path()))
         })
@@ -370,7 +371,7 @@ pub fn cache_trim() {
         if total <= CACHE_LIMIT {
             break;
         }
-        if std::fs::remove_file(path).is_ok() {
+        if crate::cache_guard::remove_scan(&path) {
             total -= len;
         }
     }

@@ -13,7 +13,7 @@ pub const APP: &str = "Shorui";
 /// the folders in `SOURCES`. Those in `TELLING` never get that far.
 #[rustfmt::skip]
 pub const FILES: &[&str] = &[
-    "app.rs", "book.rs", "comic.rs", "css.rs", "doc.rs", "docx.rs", "edit.rs", "epub.rs", "files.rs", "flow.rs", "from_book.rs",
+    "app.rs", "book.rs", "cache_guard.rs", "comic.rs", "css.rs", "doc.rs", "docx.rs", "edit.rs", "epub.rs", "files.rs", "flow.rs", "from_book.rs",
     "from_office.rs", "from_text.rs", "html.rs", "kindle.rs", "kinds.rs", "layout.rs", "lib.rs", "library.rs", "main.rs", "markdown.rs",
     "menu.rs", "mobi.rs", "mod.rs", "neural.rs", "ocr.rs", "odf.rs", "ole.rs", "parts.rs", "pdf.rs", "pptx.rs", "print.rs",
     "problem_list.rs", "problem_page.rs", "problem_share.rs", "problems.rs", "problems_test.rs", "read.rs", "render.rs",
@@ -27,7 +27,7 @@ pub const SOURCES: &[&str] = &["src", "../src"];
 /// without its place, and none of them calls `note` (a test sees to that).
 #[rustfmt::skip]
 pub const TELLING: &[&str] = &[
-    "book.rs", "comic.rs", "css.rs", "doc.rs", "docx.rs", "edit.rs", "epub.rs", "flow.rs", "from_book.rs", "from_office.rs",
+    "book.rs", "cache_guard.rs", "comic.rs", "css.rs", "doc.rs", "docx.rs", "edit.rs", "epub.rs", "flow.rs", "from_book.rs", "from_office.rs",
     "from_text.rs", "html.rs", "kindle.rs", "kinds.rs", "layout.rs", "markdown.rs", "mobi.rs", "ocr.rs", "odf.rs", "ole.rs", "parts.rs",
     "pdf.rs", "pptx.rs", "print.rs", "read.rs", "render.rs", "render_pages.rs", "rtf.rs", "simple.rs", "soup.rs", "text.rs", "to_book.rs", "to_office.rs", "to_pdf.rs",
     "to_text.rs", "work.rs", "xls.rs", "xlsx.rs", "xml.rs", "zip.rs",
