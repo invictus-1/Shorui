@@ -187,10 +187,26 @@ impl Library {
     /// Held while something is read, changed and written back, because a second window has the same
     /// files. Let go of when dropped, and by Windows if Shorui ends. An error if the other window
     /// has it for ten seconds: going on without it could throw away what that one saves.
+    ///
+    /// Whoever wants it first takes the place at the front, waits there, and then gives that place up.
+    /// Without it, a window that saves one thing after the other always found the lock free again at
+    /// once, and the other one could miss it for the whole ten seconds.
     fn lock(&self) -> Result<std::fs::File, String> {
+        let mut how = std::fs::File::options();
+        alone(how.write(true).create(true).truncate(false), 0);
+        #[cfg(windows)]
+        let _front = {
+            use std::os::windows::fs::OpenOptionsExt;
+            // It may write (GENERIC_WRITE) and delete (DELETE), and the file goes with its handle.
+            self.one_at_a_time("lock-next", how.clone().access_mode(0x4001_0000).custom_flags(0x0400_0000))?
+        };
+        self.one_at_a_time("lock", &how)
+    }
+
+    fn one_at_a_time(&self, name: &str, how: &std::fs::OpenOptions) -> Result<std::fs::File, String> {
         let start = std::time::Instant::now();
         loop {
-            match alone(std::fs::File::options().write(true).create(true).truncate(false), 0).open(self.dir.join("lock")) {
+            match how.open(self.dir.join(name)) {
                 Ok(f) => return Ok(f),
                 // 5 and 32: someone has it, or is looking at it.
                 Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) && start.elapsed() < Duration::from_secs(10) => std::thread::sleep(Duration::from_millis(3)),
@@ -1332,6 +1348,37 @@ mod tests {
             std::fs::write(dir.join("data/trying-1-x"), c.to_str().unwrap()).unwrap();
         }
         let _ = lib.add_all(std::slice::from_ref(&c), true, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Counts turns, not time, so it says the same on a busy PC.
+    #[test]
+    #[cfg(windows)]
+    fn a_window_that_saves_and_saves_lets_others_in() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+        let dir = std::env::temp_dir().join(format!("shorui-turns-{}", std::process::id()));
+        let (busy, other) = (Library::new(dir.clone()), Library::new(dir.clone()));
+        let (turns, done) = (AtomicUsize::new(0), AtomicBool::new(false));
+        let mut most = 0;
+        std::thread::scope(|s| {
+            s.spawn(|| while !done.load(SeqCst) {
+                let _lock = busy.lock().unwrap();
+                turns.fetch_add(1, SeqCst);
+                std::thread::sleep(Duration::from_millis(5));
+            });
+            for _ in 0..20 {
+                // The other window has it, or had it just now.
+                let before = turns.load(SeqCst);
+                while turns.load(SeqCst) == before { std::thread::yield_now(); }
+                let got = other.lock();
+                most = most.max(turns.load(SeqCst) - before);
+                if got.is_err() { most = usize::MAX; break; }
+            }
+            done.store(true, SeqCst);
+        });
+        // The one that was waited for, one that was at the front already, and one between counting and asking.
+        assert!(most <= 4, "{most} turns of the other window while this one waited");
+        assert!(!dir.join("lock-next").exists(), "the place at the front leaves nothing behind");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
