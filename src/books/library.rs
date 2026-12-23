@@ -762,6 +762,12 @@ impl Library {
     }
 }
 
+/// When a file was written and how long it is, or nothing if it isn't there: whether another window changed it.
+pub(super) fn stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
 /// `mine`, made from `base`, put together with what someone else made from it. Lists are merged
 /// item by item; of anything else, the one that was changed wins, and mine if both were.
 fn merge(base: &Notes, mine: &Notes, theirs: &Notes) -> Notes {

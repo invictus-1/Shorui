@@ -17,7 +17,7 @@ use shorui_problems::{notes_damaged, notes_unread};
 
 use super::{
     book::{self, Book, File, Kind, Source},
-    xml,
+    library, xml,
     zip::Zip,
 };
 use crate::{
@@ -30,7 +30,7 @@ const MOVED: &str = "This part of the book can't be edited.";
 const MOST_STEPS: usize = 24 << 20;
 const MOST_BOXES: usize = 200;
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Work {
     /// Chapters that were changed, as they are now.
@@ -39,6 +39,39 @@ struct Work {
     order: Option<Vec<String>>,
     /// Text put over the pages of a comic.
     boxes: HashMap<String, Vec<Value>>,
+}
+
+impl Work {
+    /// `None` when there are changes that can't be read right now.
+    fn read(file: &Path) -> std::io::Result<Self> {
+        match std::fs::read(file) {
+            Ok(t) => Ok(serde_json::from_slice(&t).unwrap_or_else(|_| {
+                let _ = std::fs::rename(file, file.with_extension("damaged.json"));
+                notes_damaged();
+                Work::default()
+            })),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Work::default()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Takes over what another window made from `base`, wherever nothing was changed here.
+    fn join(&mut self, base: &Work, theirs: Work) {
+        fn each<T: PartialEq>(mine: &mut HashMap<String, T>, base: &HashMap<String, T>, mut theirs: HashMap<String, T>) {
+            let keys: Vec<_> = base.keys().chain(theirs.keys()).cloned().collect();
+            for k in keys.into_iter().filter(|k| mine.get(k) == base.get(k)).collect::<std::collections::HashSet<_>>() {
+                match theirs.remove(&k) {
+                    Some(v) => mine.insert(k, v),
+                    None => mine.remove(&k),
+                };
+            }
+        }
+        each(&mut self.files, &base.files, theirs.files);
+        each(&mut self.boxes, &base.boxes, theirs.boxes);
+        if self.order == base.order {
+            self.order = theirs.order;
+        }
+    }
 }
 
 /// How something was before a change.
@@ -61,6 +94,10 @@ impl Step {
 #[derive(Default)]
 struct State {
     work: Work,
+    /// What the file held when it was last read or written here, and what it looked like. A second
+    /// window can have the same book open.
+    base: Work,
+    stamp: Option<(std::time::SystemTime, u64)>,
     past: Vec<Step>,
     ahead: Vec<Step>,
 }
@@ -94,6 +131,11 @@ pub struct Edits {
     state: Mutex<State>,
 }
 
+/// Whether something was changed in the book these changes belong to.
+pub fn changed(file: &Path) -> bool {
+    file.is_file() && Work::read(file).is_ok_and(|w| w != Work::default())
+}
+
 /// A book with its changes laid over it.
 struct Over(Box<dyn Source>, Arc<Edits>);
 
@@ -111,19 +153,12 @@ impl Edits {
     /// Lays what was changed over a book that was just opened. An error if there are changes that
     /// can't be read right now: taking that for none would lose them.
     pub fn lay(file: PathBuf, b: &mut Book) -> Result<Arc<Self>, String> {
-        let work: Work = match std::fs::read(&file) {
-            Ok(t) => serde_json::from_slice(&t).unwrap_or_else(|_| {
-                let _ = std::fs::rename(&file, file.with_extension("damaged.json"));
-                notes_damaged();
-                Work::default()
-            }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Work::default(),
-            Err(e) => {
-                notes_unread();
-                return Err(format!("Your changes to this book can't be read: {e}"));
-            }
-        };
-        let me = Arc::new(Self { file, state: Mutex::new(State { work, ..Default::default() }) });
+        let stamp = library::stamp(&file);
+        let work = Work::read(&file).map_err(|e| {
+            notes_unread();
+            format!("Your changes to this book can't be read: {e}")
+        })?;
+        let me = Arc::new(Self { file, state: Mutex::new(State { base: work.clone(), work, stamp, ..Default::default() }) });
         struct Nothing;
         impl Source for Nothing {
             fn get(&self, _: &str) -> Option<File> {
@@ -151,12 +186,22 @@ impl Edits {
         })
     }
 
-    fn keep(&self, s: &State) -> Result<(), String> {
+    fn keep(&self, s: &mut State) -> Result<(), String> {
+        let bad = |e: std::io::Error| {
+            shorui_problems::not_saved(&e);
+            format!("Your change couldn't be saved: {e}")
+        };
         if let Some(d) = self.file.parent() {
             let _ = std::fs::create_dir_all(d);
         }
-        let t = serde_json::to_vec(&s.work).map_err(|e| e.to_string())?;
-        write_safely(&self.file, &t, None).inspect_err(shorui_problems::not_saved).map_err(|e| format!("Your change couldn't be saved: {e}"))
+        let mut work = s.work.clone();
+        if library::stamp(&self.file) != s.stamp {
+            work.join(&s.base, Work::read(&self.file).map_err(bad)?);
+        }
+        let t = serde_json::to_vec(&work).map_err(|e| e.to_string())?;
+        write_safely(&self.file, &t, None).map_err(bad)?;
+        (s.stamp, s.base, s.work) = (library::stamp(&self.file), work.clone(), work);
+        Ok(())
     }
 
     fn act(&self, step: Step) -> Result<(), String> {
@@ -188,9 +233,17 @@ impl Edits {
         Ok(json!(href))
     }
 
-    /// Back to the file itself.
+    /// Back to the file itself. What another window changed meanwhile isn't ours to throw away.
     pub fn forget(&self) -> Result<(), String> {
         let s = &mut *self.lock();
+        if library::stamp(&self.file) != s.stamp {
+            let mut left = Work::default();
+            left.join(&s.base, Work::read(&self.file).map_err(|e| e.to_string())?);
+            if left != Work::default() {
+                (s.work, s.past, s.ahead) = (left, Vec::new(), Vec::new());
+                return self.keep(s);
+            }
+        }
         match std::fs::remove_file(&self.file) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 shorui_problems::not_saved(&e);
@@ -468,11 +521,44 @@ mod tests {
         assert!(text(&b) == PAGE && !file.exists());
 
         let mut c = sample(Kind::Images);
-        let e = Edits::lay(file, &mut c).unwrap();
+        let e = Edits::lay(file.clone(), &mut c).unwrap();
         assert!(e.ask(&c, &p("", "One two&")).is_err() && e.ask(&c, &json!({"do": "order", "order": []})).is_err());
         assert_eq!(e.ask(&c, &json!({"do": "order", "order": [2, 0, 0, 9]})).unwrap()["order"], json!([2, 0]));
         assert_eq!(e.ask(&c, &json!({"do": "order", "order": [0, 1, 2]})).unwrap()["order"], Value::Null);
         assert_eq!(e.ask(&c, &json!({"do": "boxes", "href": "b", "boxes": [{"text": "Hm"}]})).unwrap()["boxes"]["b"][0]["text"], "Hm");
+        assert!(changed(&file));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The same book in two windows: neither writes over what the other one changed.
+    #[test]
+    fn two_windows_change_one_book() {
+        let dir = std::env::temp_dir().join(format!("shorui-edit-two-{}", std::process::id()));
+        let file = dir.join("x.json");
+        let text = |b: &Book, h: &str| String::from_utf8(b.source.get(h).unwrap().bytes).unwrap();
+        let put = |e: &Edits, b: &Book, h: &str, old: &str, new: &str| {
+            let n = if old == "Three" { 2 } else { 0 };
+            e.ask(b, &json!({"do": "text", "href": h, "tag": "p", "n": n, "old": old, "how": "", "new": new})).unwrap();
+        };
+        let (mut one, mut two) = (sample(Kind::Flow), sample(Kind::Flow));
+        let (a, b) = (Edits::lay(file.clone(), &mut one).unwrap(), Edits::lay(file.clone(), &mut two).unwrap());
+        put(&a, &one, "a", "One two&", "From one");
+        put(&b, &two, "b", "One two&", "From two");
+        put(&a, &one, "c", "Three", "And three");
+        let mut again = sample(Kind::Flow);
+        Edits::lay(file.clone(), &mut again).unwrap();
+        assert!(text(&again, "a").contains("From one") && text(&again, "b").contains("From two") && text(&again, "c").contains("And three"));
+        // Taken back in one window, it is gone for both. What the other one did stays.
+        a.ask(&one, &json!({"do": "undo"})).unwrap();
+        a.ask(&one, &json!({"do": "undo"})).unwrap();
+        put(&b, &two, "b", "From two", "Two again");
+        let mut again = sample(Kind::Flow);
+        let c = Edits::lay(file.clone(), &mut again).unwrap();
+        assert!(text(&again, "a") == PAGE && text(&again, "c") == PAGE && text(&again, "b").contains("Two again"));
+        // "Back to the original" in one window leaves what the other one did after that.
+        put(&b, &two, "c", "Three", "Later");
+        c.forget().unwrap();
+        assert!(text(&again, "b") == PAGE && text(&again, "c").contains("Later") && file.exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 }
