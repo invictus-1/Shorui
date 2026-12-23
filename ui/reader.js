@@ -1,7 +1,7 @@
 // The open book: its bars, contents, search, marks and reading settings.
 
-import { menu, api, askName, closePopup, decimal, droid, el, hush, icon, iconButton, bookUrl, pageName, percent, popup, refusal, say, t, tell, tn, trouble, withKey } from './lib.js';
-import { Sheets, inside } from './pdf.js';
+import { menu, api, askName, closePopup, decimal, droid, el, hush, icon, iconButton, bookUrl, pageName, percent, popup, refusal, say, sentences, t, tell, tn, trouble, withKey } from './lib.js';
+import { Frame, Sheets, inside } from './pdf.js';
 import { canSpeak, chapterDoc, COLORS, Flow, FONTS, INKS, INK_NAMES, inkOf, KINDS, Pages, PAPERS, plain, simple, textOf, written } from './view.js';
 import { BLOCKS, colours as around, editor, paragraph } from './write.js';
 
@@ -83,7 +83,8 @@ export async function open(id, onleave) {
   if (book.kind === 'images') { book.all = book.spine; lay(book.edits); }
   if (book.kind === 'pdf') {
     const n = b.spine.length, order = marks.order ? marks.order.split(',').map(Number) : null;
-    Object.assign(book, { pages: order?.length === n && b.pdf.changed ? order : count(n), past: [], next: [] });
+    Object.assign(book, { pages: order?.length === n && b.pdf.changed ? order : count(n), past: [], next: [], hidden: new Set(), known: new Set() });
+    book.states = new Map([[b.pdf.seen, book.pages]]);
     // Without changes it is the file itself again.
     if (order && !b.pdf.changed) { follow(order, book.pages); marks.order = null; }
   }
@@ -135,6 +136,7 @@ export async function close(anyway) {
 /** Esc: the innermost thing that is open. */
 export function back() {
   if (closePopup()) return;
+  if (ui.crop) return crop(null);
   if (ui.pen) return pen(false);
   if (ui.write) return writing(false);
   if (!ui.panel.hidden) return showPanel(null);
@@ -253,6 +255,7 @@ function moved(quiet) {
   }
   ui.mark.classList.toggle('on', !!bookmarkHere());
   for (const f of ui.fresh) f();
+  ui.crop?.fresh();
   for (const b of ui.panel.querySelectorAll('[data-toc]')) b.classList.toggle('on', book.toc[b.dataset.toc] === here);
   // Looking something up in the notes at the end doesn't move your place, or finish the book.
   if (!quiet && !view.aside) savePlace(!jumping);
@@ -367,6 +370,7 @@ export function key(e) {
     ArrowDown: scroll ? by(80) : on1(1, 120), ArrowUp: scroll ? by(-80) : on1(-1, 120),
     PageDown: on1(1), PageUp: on1(-1), ' ': on1(1),
     Home: () => jump(() => view.go({ chapter: 0, offset: 0 })), End: () => jump(() => view.goProgress(1)),
+    Enter: ui.crop && ui.crop.go, c: canCrop() && (() => crop(ui.crop ? null : [])),
     Escape: back, F11: toggleFull, Backspace: goBack,
     'Ctrl+w': close, 'Ctrl+d': toggleBookmark, 'Ctrl+b': () => showPanel('contents'), 'Ctrl+t': () => showSettings(),
     'Ctrl+f': () => canFind() && showPanel('search'), 'Ctrl+z': () => step('undo'), 'Ctrl+y': () => step('redo'), 'Ctrl+c': copySelection,
@@ -632,10 +636,15 @@ function reorder(was, now) {
   if ((order ?? null) !== marks.order || canon(bookmarks) !== canon(marks.bookmarks)) saveMarks();
 }
 
+/** A number for a page that is put in. Never one that was there before: bookmarks go by them. */
+const another = () => { book.more = Math.max(book.more ?? OTHERS, ...book.pages.map((p) => p + 1)); return book.more++; };
+
 /** What a change to the PDF did (src/books/pdf.rs, `state`). `how`: the pages after it, from those before. */
 function applied(v, quiet, how = (pages) => pages) {
   if (!v || !book) return;
-  Object.assign(book.pdf, { undo: v.undo, redo: v.redo, changed: v.changed });
+  // Nothing was changed, and why.
+  if (v.seen == null) { if (v.said) say(v.said); return; }
+  Object.assign(book.pdf, { undo: v.undo, redo: v.redo, changed: v.changed, seen: v.seen });
   const b = book, was = b.pages;
   if (how === 'undo' || how === 'redo') {
     const [from, to] = how === 'undo' ? [b.past, b.next] : [b.next, b.past];
@@ -646,6 +655,9 @@ function applied(v, quiet, how = (pages) => pages) {
     b.next = [];
     b.pages = how(was);
   }
+  b.states.set(v.seen, b.pages);
+  if (b.states.size > 100) b.states.delete(b.states.keys().next().value);
+  if (v.sizes) { b.hidden.clear(); b.known.clear(); b.laid = v.seen; }
   if (v.spine) {
     Object.assign(book, { spine: v.spine, toc: v.toc });
     book.places = new Map(v.spine.map((c, i) => [c.href, i]));
@@ -653,28 +665,58 @@ function applied(v, quiet, how = (pages) => pages) {
   view.changed(v);
   moved(true);
   if (v.spine && !ui.panel.hidden) showPanel(ui.panel.dataset.tab, true);
-  if (v.note && !quiet) say(v.note, v.undo && v.code !== 'undone' && { name: t('Undo'), do: () => step('undo') });
+  if (v.sizes && ui.crop) ui.crop.others(canon(was) !== canon(b.pages));
+  if (v.note && !quiet) say(v.said ?? v.note, v.undo && v.code !== 'undone' && { name: t('Undo'), do: () => step('undo') });
   if (v.spine && b.pages.length === v.spine.length) reorder(was, b.pages);
 }
 
 /** From the window: a PDF was put into this one. */
 export const pdfNow = (e) => {
   if (book?.entry.id !== e.id) return;
-  const first = Math.max(OTHERS, ...book.pages.map((p) => p + 1)), more = (e.now?.spine?.length ?? 0) - book.pages.length;
-  applied(e.now, false, (pages) => [...pages.slice(0, e.at), ...count(Math.max(0, more)).map((i) => first + i), ...pages.slice(e.at)]);
+  const more = (e.now?.spine?.length ?? 0) - book.pages.length;
+  applied(e.now, false, (pages) => [...pages.slice(0, e.at), ...count(Math.max(0, more)).map(another), ...pages.slice(e.at)]);
 };
 
 /** A PDF isn't left before this is done. */
 let working = Promise.resolve();
-/** Changes the PDF. False if it didn't work. */
-function editPdf(what, quiet) {
-  const b = book, gone = new Set(what.pages), rest = (pages, from, to) => pages.slice(from, to).filter((_, i) => !gone.has(from + i));
-  const how = { delete: (p) => rest(p, 0), move: (p) => [...rest(p, 0, what.before), ...what.pages.map((i) => p[i]), ...rest(p, what.before)] }[what.do];
-  const done = ask('pdf-edit', what).then((v) => { if (book === b) applied(v, quiet, how); return !!v; }, (e) => { say(e.message); return false; });
+/** One change after the other: each has to know what the one before did to the pages. */
+function inTurn(f) {
+  const done = working.then(f);
   working = done.catch(() => {});
   return done;
 }
-const step = (way) => (book.kind === 'pdf' ? ask(`pdf-${way}`).then((v) => applied(v, !!ui.pen, way), (e) => say(e.message)) : settings.editing && change({ do: way }));
+
+/** Changes the PDF. False if it didn't work. `seen`: the state of the pages it is for, if that isn't the one now. What
+ * is begun on a page goes to that page. The engine follows most of it (src/render.rs, `since`), but moving pages and
+ * marking words go by the numbers it gets. */
+function editPdf({ seen = book.pdf.seen, ...what }, quiet) {
+  const b = book, was = b.states.get(seen) ?? b.pages;
+  return inTurn(async () => {
+    if (book !== b) return false;
+    const now = (i) => (i === was.length ? b.pages.length : b.pages.indexOf(was[i])), gone = () => { say(t("It isn't there any more.")); return false; };
+    if (what.from && seen < (b.laid ?? 0)) return gone();
+    if (what.do === 'move') {
+      what = { ...what, pages: what.pages.map(now), before: now(what.before) };
+      if (what.before < 0 || what.pages.includes(-1)) return gone();
+    }
+    const out = new Set((what.pages ?? []).map((i) => (what.do === 'move' ? b.pages : was)[i])), rest = (pages) => pages.filter((p) => !out.has(p));
+    const how = {
+      delete: rest,
+      move: (p) => [...rest(p.slice(0, what.before)), ...what.pages.map((i) => p[i]), ...rest(p.slice(what.before))],
+      blank: (p) => { const at = p.indexOf(was[what.page]) + (what.after ? 1 : 0); return [...p.slice(0, at), another(), ...p.slice(at)]; },
+    }[what.do];
+    try {
+      const v = await ask('pdf-edit', { ...what, seen });
+      if (book === b) applied(v, quiet, how);
+      return v?.seen != null;
+    } catch (e) { say(e.message); return false; }
+  });
+}
+const step = (way) => {
+  if (book.kind !== 'pdf') return settings.editing && change({ do: way });
+  const b = book;
+  return inTurn(() => book === b && ask(`pdf-${way}`).then((v) => { if (book === b) applied(v, !!ui.pen, way); }, (e) => say(e.message)));
+};
 document.addEventListener('visibilitychange', () => { if (document.hidden && book?.kind === 'pdf') ask('pdf-keep').catch(() => {}); });
 
 function pen(on) {
@@ -682,6 +724,7 @@ function pen(on) {
   ui.pen = null;
   view.setTool(null);
   if (!on) return moved(true);
+  crop(null);
   closePopup();
   hush();
   if (!ui.panel.hidden) hidePanel();
@@ -689,8 +732,8 @@ function pen(on) {
   const pick = (how) => {
     const draws = how === 'pen';
     view.setTool(draws
-      ? { draws, color: PENS[penColor], width: penWidth, drawn: (ink) => editPdf({ do: 'ink', page: ink.page, points: ink.points, color: rgb(PENS[penColor]), width: penWidth }, true) }
-      : { draws, tap: (at) => editPdf({ do: 'erase', page: at.page, at: [at.x, at.y] }, true) });
+      ? { draws, color: PENS[penColor], width: penWidth, drawn: (ink) => editPdf({ do: 'ink', page: ink.page, points: ink.points, color: rgb(PENS[penColor]), width: penWidth, seen: ink.seen }, true) }
+      : { draws, tap: (at) => editPdf({ do: 'erase', page: at.page, at: [at.x, at.y], seen: at.seen }, true) });
     for (const b of ui.pen.querySelectorAll('[data-how]')) b.classList.toggle('on', b.dataset.how === how);
     for (const b of ui.pen.querySelectorAll('.swatch')) b.classList.toggle('on', draws && b.dataset.c === penColor);
     thick.textContent = t('{n} pt', { n: penWidth });
@@ -705,11 +748,115 @@ function pen(on) {
   pick('pen');
 }
 
+const canCrop = () => book.kind === 'pdf' && settings.editing;
+
+/** Finds out whether some of these pages have hidden edges, a few at a time: each has to be read for it. `go`: whether
+ * anyone still wants to know. */
+async function lookHidden(pages, go = () => true) {
+  const b = book, { seen } = b.pdf;
+  while (go() && !pages.some((p) => b.hidden.has(p))) {
+    const next = pages.filter((p) => !b.known.has(p)).slice(0, 12);
+    if (!next.length) return;
+    const some = await ask('pdf-cropped', { pages: next }).catch(() => []);
+    if (book !== b || b.pdf.seen !== seen) return;
+    next.forEach((p) => b.known.add(p));
+    some.forEach((p) => b.hidden.add(p));
+  }
+}
+/** The same for a menu, which doesn't wait long for it. */
+const anyHidden = async (pages) => {
+  await Promise.race([lookHidden(pages), new Promise((r) => { setTimeout(r, 300); })]);
+  return !!book && pages.some((p) => book.hidden?.has(p));
+};
+
+/** Cropping: a frame on the page, and below it what it is for. `chosen`: the pages picked in the list. Null ends it. */
+function crop(chosen) {
+  const was = ui.crop;
+  ui.crop = null;
+  if (was) { was.box.remove(); view.setTool(null); }
+  if (!chosen) return was && moved(true);
+  if (!canCrop()) return;
+  pen(false);
+  closePopup();
+  hush();
+  if (!ui.panel.hidden) hidePanel();
+  if (droid) bars(false);
+  let scope = chosen.length > 1 ? 'chosen' : 'this';
+  const b = book, frame = new Frame(view, () => fresh());
+  const here = () => (frame.sides ? frame.page : view.shown.includes(chosen[0]) ? chosen[0] : view.shown[0]);
+  // Not just the page that is meant anyway.
+  const some = () => chosen.some((i) => i !== here());
+  const meant = () => (scope === 'all' ? count(view.pages) : scope === 'chosen' && some() ? chosen : [here()]);
+  // After a click the keys belong to the page again: Enter crops.
+  const pick = (which) => (e) => { scope = which; fresh(); if (e.detail) box.focus(); };
+  const text = el('p', {}), choice = el('div', { className: 'choice', role: 'radiogroup', 'aria-label': t('Pages') });
+  const of = { this: el('button', { role: 'radio', onclick: pick('this') }), chosen: el('button', { role: 'radio', onclick: pick('chosen') }), all: el('button', { role: 'radio', onclick: pick('all') }) };
+  choice.append(of.this, of.chosen, of.all);
+  const go = () => {
+    if (!frame.sides || frame.held) return;
+    const what = { do: 'crop', page: frame.page, frame: frame.sides, pages: meant(), seen: book.pdf.seen };
+    crop(null);
+    editPdf(what);
+  };
+  const main = el('button', { className: 'main', onclick: go }, t('Crop||button'));
+  const whole = el('button', { hidden: true, onclick: () => { const pages = meant(); crop(null); editPdf({ do: 'uncrop', pages }); } }, t('Show the whole page again'));
+  const me = {
+    box: el('div', { className: 'crop', role: 'toolbar', 'aria-label': t('Crop pages') }, text, choice, whole, el('div', { className: 'row' }, el('button', { onclick: () => crop(null) }, t('Cancel')), main)),
+    go,
+    fresh,
+    // After a change the frame is gone, and with other pages the choice of pages too.
+    others: (moved) => { if (moved) chosen = []; fresh(); },
+  };
+  function fresh() {
+    if (ui.crop !== me) return;
+    if (scope === 'chosen' && !some()) scope = 'this';
+    text.textContent = sentences(!frame.sides && t('Drag a frame on the page.'), t('Cropping only hides the edges. They stay in the file.'));
+    of.this.textContent = t('This page ({n})', { n: String(here() + 1) });
+    of.chosen.textContent = tn('{n} chosen pages', chosen.length, { one: '{n} chosen page' });
+    of.all.textContent = tn('All {n} pages', view.pages, { one: 'All {n} page' });
+    of.chosen.hidden = !some();
+    of.all.hidden = view.pages < 2;
+    for (const [k, b] of Object.entries(of)) b.setAttribute('aria-checked', String(k === scope));
+    main.disabled = !frame.sides;
+    whole.hidden = !meant().some((i) => b.hidden.has(i));
+    look();
+  }
+  // One question at a time, as scrolling asks for a page after the other.
+  let looking = false;
+  async function look() {
+    if (looking || !whole.hidden || meant().every((i) => b.known.has(i))) return;
+    looking = true;
+    const { seen } = b.pdf, now = canon(meant()), before = b.known.size;
+    await lookHidden(meant(), () => ui.crop === me && canon(meant()) === now);
+    looking = false;
+    if (b.known.size !== before || b.pdf.seen !== seen) fresh();
+  }
+  ui.crop = me;
+  box.insertBefore(me.box, box.querySelector('footer'));
+  view.setTool({ crop: frame });
+  if (chosen.length && !chosen.includes(view.shown[0])) view.go({ chapter: chosen[0], quiet: true });
+  fresh();
+  // What it says gets shorter. The page would get larger under the frame.
+  text.style.minHeight = text.offsetHeight + 'px';
+  moved(true);
+  box.focus();
+}
+
+/** What can be done with a page while editing is on. */
+const pageItems = async (at) => (!canCrop() ? [] : [
+  '-',
+  { name: t('Crop||button'), key: droid ? '' : 'C', do: () => crop([at.page]) },
+  (await anyHidden([at.page])) && { name: t('Show the whole page again'), do: () => editPdf({ do: 'uncrop', pages: [at.page], seen: at.seen }) },
+  { name: t('Blank page before'), do: () => editPdf({ do: 'blank', page: at.page, after: false, seen: at.seen }) },
+  { name: t('Blank page after'), do: () => editPdf({ do: 'blank', page: at.page, after: true, seen: at.seen }) },
+  '-',
+]);
+
 /** A note to write on a page. */
 function writeNote(at, x, y) {
   const text = el('textarea', { placeholder: t('Write a note'), rows: 3 });
   let drop = false;
-  const done = () => { const t = text.value.trim(); if (t && !drop) editPdf({ do: 'note', page: at.page, at: [at.x, at.y], text: t }); };
+  const done = () => { const t = text.value.trim(); if (t && !drop) editPdf({ do: 'note', page: at.page, at: [at.x, at.y], text: t, seen: at.seen }); };
   popup(x, y, el('div', { className: 'edit' }, text, el('div', { className: 'bar' }, el('span', { className: 'gap' }), el('button', { onclick: () => { drop = true; closePopup(); } }, t('Cancel')), el('button', { className: 'main', onclick: closePopup }, t('Add')))), { above: true, kind: 'high', onclose: done });
   text.focus();
 }
@@ -717,7 +864,7 @@ function writeNote(at, x, y) {
 /** Something on a page was tapped. False if there is nothing. */
 function touched(on, at, x, y) {
   const r = ui.host.getBoundingClientRect(), X = x + r.left, Y = y + r.top, by = droid ? 5 : 1;
-  const remove = (hit) => iconButton('trash', t('Remove'), () => { closePopup(); editPdf({ do: 'erase', page: at.page, at: hit }); });
+  const remove = (hit) => iconButton('trash', t('Remove'), () => { closePopup(); editPdf({ do: 'erase', page: at.page, at: hit, seen: at.seen }); });
   const note = on.notes.find((n) => inside(n.at, at.x, at.y, by));
   if (note) {
     popup(X, Y, el('div', { className: 'edit' }, el('p', { className: 'said' }, note.text || t('An empty note.')), el('div', { className: 'bar' }, el('span', { className: 'gap' }), iconButton('copy', t('Copy'), () => { closePopup(); copy(note.text); }), remove([(note.at[0] + note.at[2]) / 2, (note.at[1] + note.at[3]) / 2]))), { above: true });
@@ -740,7 +887,7 @@ function touched(on, at, x, y) {
 
 /** Text was selected: what to do with it? */
 function chosen(sel, at) {
-  const mark = (how, color) => { closePopup(); editPdf({ do: how, from: sel.from, to: sel.to, color: rgb(color) }); };
+  const { seen } = book.pdf, mark = (how, color) => { closePopup(); editPdf({ do: how, from: sel.from, to: sel.to, color: rgb(color), seen }); };
   popup(at.x, at.y, el('div', { className: 'bar' },
     swatches('', (name) => { localColor = name; mark('highlight', COLORS[name]); }),
     iconButton('under', t('Underline'), () => mark('underline', PENS.red)),
@@ -780,10 +927,10 @@ function original(x, y) {
 const editItem = () => ({ name: t('Editing'), on: settings.editing, do: () => {
   const on = !settings.editing, { kind } = book;
   prefs.set('editing', on);
-  if (!on) writing(false);
+  if (!on) { writing(false); crop(null); }
   if (kind !== 'flow' && (on ? kind === 'pdf' || !ui.panel.hidden : !ui.panel.hidden)) showPanel(on ? 'pages' : ui.panel.dataset.tab, true);
   moved(true);
-  say(!on ? t('Editing is off.') : kind === 'pdf' ? t('Editing is on: pages can be moved, turned and deleted.') : t('Editing is on. The pen starts it. The file itself stays as it is.'));
+  say(!on ? t('Editing is off.') : kind === 'pdf' ? t('Editing is on: pages can be moved, turned, cropped and deleted.') : t('Editing is on. The pen starts it. The file itself stays as it is.'));
 } });
 
 /** What can be done with the whole PDF. */
@@ -795,11 +942,14 @@ const pdfItems = (x, y) => [
 ];
 
 /** A page was held where there are no words. */
-function held(at, x, y) {
-  const r = ui.host.getBoundingClientRect();
+async function held(at, x, y) {
+  const b = book, r = ui.host.getBoundingClientRect(), more = await pageItems(at);
+  if (book !== b) return;
+  hush();
   menu(x + r.left, y + r.top, [
     { name: t('Add a note here'), do: () => writeNote(at, x + r.left, y + r.top) },
     { name: t('Pen'), do: () => pen(true) },
+    ...more,
     { name: t('Save this page as a PDF'), do: () => saveCopy({ pages: [at.page] }) },
   ]);
 }
@@ -838,20 +988,30 @@ function pageList() {
 
   const tools = el('div', { className: 'pagetools' });
   function bar() {
-    const p = [...picked].sort((a, b) => a - b);
+    const p = [...picked].sort((a, b) => a - b), { seen } = pdf ? book.pdf : {};
+    const more = async (e) => {
+      const b = book, r = e.currentTarget.getBoundingClientRect(), hidden = await anyHidden(p), blank = (page, after) => () => { picked = new Set(); edit({ do: 'blank', page, after, seen }); };
+      if (book !== b || !tools.isConnected) return;
+      hush(); // it would lie over the menu
+      menu(r.left, r.bottom + 6, [
+        hidden && { name: t('Show the whole page again'), do: () => edit({ do: 'uncrop', pages: p, seen }) },
+        { name: t('Blank page before'), do: blank(p[0], false) }, { name: t('Blank page after'), do: blank(p[p.length - 1], true) },
+      ]);
+    };
     const move = (e) => {
       const r = e.currentTarget.getBoundingClientRect();
       askName(r.left, r.top, t('Before which page? 1 to {n}', { n: String(n + 1) }), '', (v) => {
         const to = parseInt(v, 10) - 1;
         if (!(to >= 0 && to <= n)) return say(t('There is no such page.'));
         picked = new Set();
-        edit({ do: 'move', pages: p, before: to });
+        edit({ do: 'move', pages: p, before: to, seen });
       });
     };
     tools.replaceChildren(...(p.length ? [
       el('span', {}, p.length === 1 ? pageName(p[0]) : tn('{n} pages', p.length, { one: '{n} page' })),
       pdf && iconButton('left', t('Turn left'), () => edit({ do: 'rotate', right: false, pages: p })),
       pdf && iconButton('right', t('Turn right'), () => edit({ do: 'rotate', right: true, pages: p })),
+      pdf && iconButton('crop', t('Crop||button'), () => crop(p)),
       iconButton('scroll', t('Move'), move),
       pdf && iconButton('export', t('Save as a new PDF'), () => saveCopy({ pages: p })),
       iconButton('trash', t('Delete'), () => {
@@ -859,7 +1019,7 @@ function pageList() {
         picked = new Set();
         edit({ do: 'delete', pages: p }).then((ok) => ok && say(t('Deleted.'), { name: t('Undo'), do: () => step('undo') }));
       }),
-    ] : [el('span', {}, droid ? t('Tap pages to change them') : t('Click pages to change them'))]).concat(!pdf ? [] : iconButton('plus', p.length ? t('Insert a PDF before page {n}', { n: String(p[0] + 1) }) : t('Insert a PDF at the end'), () => tell('insert', { at: p.length ? p[0] : n }))).filter(Boolean));
+    ] : [el('span', {}, droid ? t('Tap pages to change them') : t('Click pages to change them'))]).concat(!pdf ? [] : iconButton('plus', p.length ? t('Insert a PDF before page {n}', { n: String(p[0] + 1) }) : t('Insert a PDF at the end'), () => tell('insert', { at: p.length ? p[0] : n })), pdf && p.length > 0 && iconButton('more', t('More'), more)).filter(Boolean));
   }
   bar();
   return el('div', { className: 'find' }, list, tools);
@@ -1242,8 +1402,10 @@ function hotbar() {
   const more = quick('more', t('More'), (e) => { const at = below(e); menu(...at, bookItems(...at)); });
   ui.fresh.push(() => { pair.hidden = flow && view.vertical; });
   if (book.kind === 'pdf') {
+    const cut = quick('crop', withKey(t('Crop pages'), 'C'), () => crop(ui.crop ? null : []), () => !!ui.crop);
+    ui.fresh.push(() => { cut.hidden = !settings.editing; });
     return [...size, ...(droid ? [] : FITS.slice(0, 2).map(([v, name, pic]) => quick(pic, name, () => fit(v), () => (settings.fit === 'page') === (v === 'page')))),
-      pair, gap(), quick('pen', t('Pen'), () => pen(!ui.pen), () => !!ui.pen), can('undo'), can('redo'), gap(),
+      pair, gap(), quick('pen', t('Pen'), () => pen(!ui.pen), () => !!ui.pen), cut, can('undo'), can('redo'), gap(),
       quick('paper', t('Brightness'), (e) => menu(...below(e), lights())),
       quick('more', t('Save, print and edit'), (e) => { const at = below(e); menu(...at, pdfItems(...at)); })];
   }
@@ -1263,9 +1425,10 @@ function hotbar() {
   ])];
 }
 
-function pdfMenu(x, y, sel) {
-  const r = ui.host.getBoundingClientRect(), at = view.spot(x - r.left, y - r.top);
-  const mark = (name, how, color) => ({ name, do: () => editPdf({ do: how, from: sel.from, to: sel.to, color: rgb(color) }) });
+async function pdfMenu(x, y, sel) {
+  const b = book, r = ui.host.getBoundingClientRect(), at = view.spot(x - r.left, y - r.top), more = await pageItems(at);
+  if (book !== b) return;
+  const mark = (name, how, color) => ({ name, do: () => editPdf({ do: how, from: sel.from, to: sel.to, color: rgb(color), seen: at.seen }) });
   menu(x, y, [
     ...(sel ? [{ name: t('Copy'), key: 'Ctrl+C', do: copySelection }, mark(t('Highlight||verb'), 'highlight', COLORS[localColor]), mark(t('Underline'), 'underline', PENS.red), mark(t('Strike out'), 'strike', PENS.red), '-'] : []),
     { name: t('Add a note here'), do: () => writeNote(at, x, y) },
@@ -1273,7 +1436,7 @@ function pdfMenu(x, y, sel) {
     { name: t('Bookmark'), on: !!bookmarkHere(), do: toggleBookmark, key: 'Ctrl+D' },
     { name: t('Find'), do: () => showPanel('search'), key: 'Ctrl+F' },
     { name: t('All pages'), do: () => showPanel('pages') },
-    '-',
+    ...(more.length ? more : ['-']),
     ...FITS.slice(0, 2).map(([v, name]) => ({ name, on: (settings.fit === 'page') === (v === 'page'), do: () => fit(v) })),
     { name: t('Two pages side by side'), on: isTwo(), do: two },
     ...lights(),

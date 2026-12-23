@@ -157,6 +157,11 @@
 .touch .host.near { overflow: hidden; }
 .touch .pens { bottom: calc(12px + var(--bottom)); max-width: calc(100vw - 8px); padding: 2px; }
 .touch .pens .ib, .touch .pens .swatch { width: 36px; }
+/* What can be grabbed is larger than what is seen: 24 pixels each way (ui/pdf.js, touch). */
+.touch .frame b { width: 16px; height: 16px; margin: -9px; border-radius: 50%; }
+.touch .crop { padding: 6px calc(8px + var(--right)) calc(6px + var(--bottom)) calc(8px + var(--left)); }
+.touch .crop p { flex: 1 0 100%; justify-content: center; text-align: center; font-size: 13px; }
+.touch .crop .choice button, .touch .crop .choice button:hover { height: 44px; }
 .touch .thumbs > button { padding: 8px; }
 .over { position: absolute; overflow: hidden; pointer-events: none; }
 .over i { position: absolute; }
@@ -218,6 +223,7 @@
 
 /* ---- browsers without gaps between things in a row (before 2020) ---- */
 .no-gap button > * + *, .no-gap .row > * + *, .no-gap .naming > * + *, .no-gap .ticks label > * + *, .no-gap .say > * + * { margin-left: 8px; }
+.no-gap .crop > *, .no-gap .crop .row > * { margin: 3px 4px; }
 .no-gap .paper-dots > * + * { margin-left: 8px; }
 .no-gap button > svg { margin-right: 6px; }
 .no-gap .ib > svg { margin: 0; }

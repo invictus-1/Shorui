@@ -124,7 +124,8 @@ export class Sheets {
   lay() {
     const { host, sizes } = this, W = (this.W = host.clientWidth), H = (this.H = host.clientHeight);
     if (!W || !H) return;
-    const two = this.settings.columns === '2', whole = this.settings.fit === 'page' && !droid, k = this.zoomed;
+    // By touch a page is cropped as a whole: one finger is for the frame then.
+    const two = this.settings.columns === '2', whole = droid ? !!this.tool?.crop : this.settings.fit === 'page', k = this.zoomed;
     this.places = [];
     let y = GAP / 2, wide = W;
     for (let i = 0; i < sizes.length;) {
@@ -148,6 +149,7 @@ export class Sheets {
     this.sheet.style.width = wide + 'px';
     this.sheet.style.height = Math.max(H, y - GAP / 2) + 'px';
     for (const [i, l] of this.live) this.put(i, l);
+    this.tool?.crop?.show();
   }
 
   /** Lays the pages out again, with what is at (x, y) in the window staying there. */
@@ -163,7 +165,8 @@ export class Sheets {
     this.scrolled(true);
   }
 
-  /** The page nearest to a place in the window, and where on it, in points. */
+  /** The page nearest to a place in the window, and where on it, in points. `seen`: the state of the pages it is
+   * for. What is begun there stays on that page, whatever happens to the pages meanwhile. */
   spot(x, y) {
     const X = x + this.host.scrollLeft, Y = y + this.host.scrollTop;
     let best = 0, far = Infinity;
@@ -173,7 +176,7 @@ export class Sheets {
       if (p.y > Y && d > far) break;
     }
     const p = this.places[best];
-    return { page: best, x: (X - p.x) / p.s, y: (Y - p.y) / p.s, on: far === 0 };
+    return { page: best, x: (X - p.x) / p.s, y: (Y - p.y) / p.s, on: far === 0, seen: this.book.pdf.seen };
   }
 
   /** The first page that ends below this height. */
@@ -304,6 +307,7 @@ export class Sheets {
     this.hit = null;
     if (v.sizes) {
       this.sizes = v.sizes;
+      this.tool?.crop?.forget();
       for (const l of this.live.values()) l.box.remove();
       this.live.clear();
       this.refresh();
@@ -448,6 +452,7 @@ export class Sheets {
       if (e.touches.length === 2) {
         mode = 'pinch';
         if (this.ink) { this.ink = null; this.drawAll(); } // it was meant as a pinch
+        this.tool?.crop?.drop(true);
         pinch = { ...two(e), k: 1 };
         this.pinching = true;
         return;
@@ -456,6 +461,7 @@ export class Sheets {
       const [x, y] = this.local(e.touches[0]);
       start = { x, y, at: now(), closed: closePopup() };
       mode = '';
+      if (this.tool?.crop) { mode = 'crop'; return this.tool.crop.grab(x, y, 24); }
       if (this.tool?.draws) { mode = 'ink'; return this.inkDown(x, y); }
       const s = start;
       if (this.sel) this.grip(x, y).then((end) => {
@@ -486,6 +492,7 @@ export class Sheets {
       }
       if (!start || e.touches.length !== 1) return;
       const [x, y] = this.local(e.touches[0]);
+      if (mode === 'crop') { if (e.cancelable) e.preventDefault(); return this.tool?.crop?.drag(x, y); }
       if (mode === 'ink') { if (e.cancelable) e.preventDefault(); return this.inkMove(x, y); }
       if (mode === 'select') { if (e.cancelable) e.preventDefault(); start.far = true; return void this.reach(fixed, this.spot(x, y - (start.grip ? 24 : 0))); }
       if (Math.hypot(x - start.x, y - start.y) > 10) { clearTimeout(this.hold); start.far = true; }
@@ -503,6 +510,7 @@ export class Sheets {
       const s = start;
       start = null;
       if (!s) return;
+      if (mode === 'crop') { if (e.cancelable) e.preventDefault(); return this.tool?.crop?.drop(e.type === 'touchcancel'); }
       if (mode === 'ink') return this.inkUp();
       if (mode === 'select') return this.chosen();
       if (mode === 'held' || e.type === 'touchcancel' || s.far || now() - s.at > 360) return;
@@ -563,6 +571,7 @@ export class Sheets {
       const me = (from = { x, y, closed, left: host.scrollLeft, top: host.scrollTop });
       fixed = null;
       mode = '';
+      if (this.tool?.crop) { mode = 'crop'; return this.tool.crop.grab(x, y, 8); }
       if (this.tool?.draws) { mode = 'ink'; return this.inkDown(x, y); }
       const at = this.spot(x, y), t = await this.text(at.page).catch(() => null);
       if (from !== me) return;
@@ -571,7 +580,9 @@ export class Sheets {
     });
     this.on(window, 'mousemove', (e) => {
       const [x, y] = this.local(e);
+      if (this.tool?.crop && (mode === 'crop' || !from)) this.tool.crop.point(x, y);
       if (!from) return;
+      if (mode === 'crop') return this.tool?.crop?.drag(x, y);
       if (mode === 'ink') return this.inkMove(x, y);
       if (!from.far && Math.hypot(x - from.x, y - from.y) < 4) return;
       from.far = true;
@@ -582,6 +593,7 @@ export class Sheets {
       const f = from;
       from = null;
       if (!f) return;
+      if (mode === 'crop') return this.tool?.crop?.drop();
       if (mode === 'ink') return this.inkUp();
       if (f.far) return mode === 'text' && this.chosen();
       if (now() - last < 350 && !this.tool) {
@@ -598,14 +610,24 @@ export class Sheets {
   // ---- the pen
 
   setTool(t) {
+    const was = this.tool;
     this.tool = t;
     this.unselect();
-    this.host.classList.toggle('drawing', !!t?.draws);
+    this.host.classList.toggle('drawing', !!t?.draws || !!t?.crop);
+    was?.crop?.end();
+    this.host.style.cursor = '';
+    // Laid out differently while a page is cropped.
+    if (droid && (was?.crop || t?.crop)) {
+      const { chapter, shown } = this;
+      this.zoomed = 1;
+      this.lay();
+      this.go({ chapter: t?.crop ? shown[0] : chapter, quiet: true });
+    }
   }
 
   inkDown(x, y) {
     const at = this.spot(x, y);
-    this.ink = at.on ? { page: at.page, points: [[at.x, at.y]] } : null;
+    this.ink = at.on ? { page: at.page, points: [[at.x, at.y]], seen: at.seen } : null;
   }
 
   inkMove(x, y) {
@@ -626,6 +648,110 @@ export class Sheets {
     await this.tool?.drawn(ink);
     const l = this.live.get(ink.page), wait = () => { if (this.ink !== ink) return; if (l && (l.busy || l.stale)) setTimeout(wait, 60); else { this.ink = null; this.draw(ink.page); } };
     wait();
+  }
+}
+
+/** Cropping leaves at least this much of a page each way: about 1 cm (LEAST in src/render.rs). */
+const LEAST = 28.35;
+const ALL = [true, true, true, true];
+
+/** The frame for cropping, over a page. The same rules as in src/crop.rs. */
+export class Frame {
+  /** `changed`: another page, or a frame where there was none, or none any more. */
+  constructor(view, changed) {
+    Object.assign(this, { view, changed, page: -1, sides: null, held: null });
+    this.dim = el('i');
+    this.edge = el('div', { className: 'frame' }, Array.from({ length: 8 }, () => el('b')));
+    this.box = el('div', { className: 'cropping', hidden: true }, el('div', {}, this.dim), this.edge);
+    view.sheet.append(this.box);
+  }
+
+  end() { this.box.remove(); }
+
+  /** The pages are others now, or lie another way. */
+  forget() {
+    this.held = null;
+    this.set(-1, null);
+  }
+
+  set(page, sides) {
+    const same = this.held || (page === this.page && !sides === !this.sides);
+    this.page = page;
+    this.sides = sides;
+    this.show();
+    if (!same) this.changed();
+  }
+
+  show() {
+    const p = this.sides && this.view.places[this.page];
+    this.box.hidden = !p;
+    if (!p) return;
+    const [l, t, r, b] = this.sides.map((n) => n * p.s);
+    this.box.style.cssText = `left:${p.x}px;top:${p.y}px;width:${p.w}px;height:${p.h}px`;
+    this.dim.style.cssText = this.edge.style.cssText = `left:${l}px;top:${t}px;width:${r - l}px;height:${b - t}px`;
+  }
+
+  /** What of the frame is at this place in the window: left, top, right, bottom, or all of them. Null: nothing. */
+  at(x, y, reach) {
+    const p = this.sides && this.view.places[this.page];
+    if (!p) return null;
+    const X = x + this.view.host.scrollLeft - p.x, Y = y + this.view.host.scrollTop - p.y, [l, t, r, b] = this.sides.map((n) => n * p.s);
+    if (X < l - reach || X > r + reach || Y < t - reach || Y > b + reach) return null;
+    // Of two that are close, the closer one. The middle of a small frame still moves all of it.
+    const near = (a, z, v) => {
+      const most = Math.min(reach, (z - a) / 3), from = Math.abs(v - a), to = Math.abs(v - z);
+      return [from <= to && (v < a || from <= most), to < from && (v > z || to <= most)];
+    };
+    const [L, R] = near(l, r, X), [T, B] = near(t, b, Y);
+    return L || T || R || B ? [L, T, R, B] : ALL;
+  }
+
+  grab(x, y, reach) {
+    const parts = this.at(x, y, reach), before = this.sides && { page: this.page, sides: this.sides };
+    if (parts) {
+      this.held = { parts, x, y, sides: this.sides, before };
+      return;
+    }
+    const at = this.view.spot(x, y);
+    // From beside the page too: from its edge then.
+    if (!at.on && !this.near(at, reach)) return;
+    const [w, h] = this.view.sizes[at.page], X = clamp(at.x, 0, w), Y = clamp(at.y, 0, h);
+    this.held = { parts: [false, false, true, true], x, y, sides: [X, Y, X, Y], page: at.page, before };
+  }
+
+  near(at, reach) {
+    const [w, h] = this.view.sizes[at.page], by = reach / this.view.places[at.page].s;
+    return at.x > -by && at.y > -by && at.x < w + by && at.y < h + by;
+  }
+
+  drag(x, y) {
+    const d = this.held;
+    if (!d) return;
+    const page = d.page ?? this.page, { s } = this.view.places[page], [w, h] = this.view.sizes[page], f = d.sides, most = [w, h];
+    let by = [(x - d.x) / s, (y - d.y) / s];
+    // A finger that only trembles draws nothing.
+    if (!d.moved && Math.hypot(x - d.x, y - d.y) < 4) return;
+    d.moved = true;
+    if (d.parts === ALL) by = [clamp(by[0], -f[0], w - f[2]), clamp(by[1], -f[1], h - f[3])];
+    const n = f.map((v, k) => (d.parts[k] ? clamp(v + by[k % 2], 0, most[k % 2]) : v));
+    this.set(page, [Math.min(n[0], n[2]), Math.min(n[1], n[3]), Math.max(n[0], n[2]), Math.max(n[1], n[3])]);
+  }
+
+  /** Lets go. A frame too small to crop to is none, and with `undo` nothing was meant. */
+  drop(undo) {
+    const d = this.held;
+    if (!d?.moved) { this.held = null; return; }
+    const [l, t, r, b] = this.sides;
+    if (undo || r - l < LEAST || b - t < LEAST) this.set(d.before?.page ?? -1, d.before?.sides ?? null);
+    this.held = null;
+    // Only now: the bar must not change under a finger that is still drawing.
+    this.changed();
+  }
+
+  /** The mouse is here. */
+  point(x, y) {
+    const [l, t, r, b] = this.held?.parts ?? this.at(x, y, 8) ?? [];
+    this.view.host.style.cursor = l == null ? 'crosshair' : l && r ? 'move' : (l && t) || (r && b) ? 'nwse-resize' : (l && b) || (r && t) ? 'nesw-resize' : l || r ? 'ew-resize' : 'ns-resize';
   }
 }
 

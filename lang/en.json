@@ -1,4 +1,8 @@
 {
+  "All {n} pages": [
+    "All {n} page",
+    "All {n} pages"
+  ],
   "Convert {n} files": [
     "Convert {n} file",
     "Convert {n} files"
@@ -18,6 +22,10 @@
   "{n} books are on your Kindle. Eject it in Windows before you unplug it.": [
     "The book is on your Kindle. Eject it in Windows before you unplug it.",
     "{n} books are on your Kindle. Eject it in Windows before you unplug it."
+  ],
+  "{n} chosen pages": [
+    "{n} chosen page",
+    "{n} chosen pages"
   ],
   "{n} files converted, {bad} not. Ctrl+E shows why.": [
     "{n} file converted, {bad} not. Ctrl+E shows why.",
