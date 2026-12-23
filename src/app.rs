@@ -272,6 +272,12 @@ impl DocView {
         self.dirty || self.waiting > 0
     }
 
+    /// Sends a change to the worker. Until its answer is here, the tab counts as changed.
+    fn change(&mut self, to: &Sender<Req>, req: Req) {
+        self.waiting += 1;
+        let _ = to.send(req);
+    }
+
     fn set_sizes(&mut self, sizes: Vec<[f32; 2]>, epoch: u64) {
         self.prefix = Vec::with_capacity(sizes.len() + 1);
         self.side_prefix = Vec::with_capacity(sizes.len() + 1);
@@ -1301,12 +1307,11 @@ impl App {
         self.docs.iter_mut().find(|d| d.id == id)
     }
 
-    /// Sends a change to the worker. Until its answer is here, the tab counts as changed.
+    /// The same for a document that may be in another tab.
     fn change(&mut self, id: DocId, req: Req) {
-        if let Some(d) = self.doc_by_id(id) {
-            d.waiting += 1;
+        if let Some(d) = self.docs.iter_mut().find(|d| d.id == id) {
+            d.change(&self.req, req);
         }
-        let _ = self.req.send(req);
     }
 
     /// Sends a save, an extract or a print. Closing waits until it is done.
@@ -1385,6 +1390,10 @@ impl App {
 
     /// Closing waits for what would be lost. Runs while the window is minimized too, where `ui` doesn't.
     fn closing(&mut self, ctx: &egui::Context) {
+        // The self-test has nobody to ask.
+        if self.selftest.is_some() {
+            return;
+        }
         let unsaved = self.unsaved() > 0;
         let busy = self.jobs.load(Ordering::Relaxed) > 0;
         if self.quit_after_save && !unsaved {
@@ -3693,9 +3702,7 @@ impl App {
             if let Some((page, points)) = d.stroke.take() {
                 if points.len() > 1 {
                     let edit = Edit::Ink { page, points, color: [124, 58, 237], width: 2.0 };
-                    // As `change`.
-                    d.waiting += 1;
-                    let _ = req.send(Req::Edit { id: d.id, edit });
+                    d.change(req, Req::Edit { id: d.id, edit });
                 }
             }
         }
@@ -4583,6 +4590,11 @@ impl App {
                 shots.fetch_add(1, Ordering::Relaxed);
             })));
         };
+        // As `App::job`.
+        let job = |req| {
+            self.jobs.fetch_add(1, Ordering::Relaxed);
+            let _ = self.req.send(req);
+        };
         // Mode switches wait until the borrows of the test state and document end.
         let mut todo = 0;
         match t.phase {
@@ -4658,9 +4670,9 @@ impl App {
                 self.side_tab = SideTab::Pages;
                 // Highlight a selection that spans the title and three lines, plus one on page 2.
                 let yellow = [255, 216, 77];
-                let _ = self.req.send(Req::Edit { id: d.id, edit: Edit::Markup { kind: Markup::Highlight, from: (0, 0), to: (0, 260), color: yellow } });
-                let _ = self.req.send(Req::Edit { id: d.id, edit: Edit::Markup { kind: Markup::Highlight, from: (1, 30), to: (1, 120), color: yellow } });
-                let _ = self.req.send(Req::Edit { id: d.id, edit: Edit::RemoveAnnot { page: 1, at: [200.0, 90.0] } });
+                d.change(&self.req, Req::Edit { id: d.id, edit: Edit::Markup { kind: Markup::Highlight, from: (0, 0), to: (0, 260), color: yellow } });
+                d.change(&self.req, Req::Edit { id: d.id, edit: Edit::Markup { kind: Markup::Highlight, from: (1, 30), to: (1, 120), color: yellow } });
+                d.change(&self.req, Req::Edit { id: d.id, edit: Edit::RemoveAnnot { page: 1, at: [200.0, 90.0] } });
                 d.search_open = false;
                 d.hits.clear();
                 d.fit = Fit::Page;
@@ -4698,7 +4710,7 @@ impl App {
                 self.settings_open = false;
                 // Move page 1 to third place and read it back from there.
                 self.last_copied = None;
-                let _ = self.req.send(Req::Edit { id: d.id, edit: Edit::Move { pages: vec![0], before: 3 } });
+                d.change(&self.req, Req::Edit { id: d.id, edit: Edit::Move { pages: vec![0], before: 3 } });
                 let _ = self.req.send(Req::Copy { id: d.id, from: (2, 0), to: (2, 23) });
                 t.phase = 70;
             }
@@ -4707,7 +4719,7 @@ impl App {
                     "move page 1 before page 4: the third page now reads {:?}\n",
                     self.last_copied.take().unwrap_or_default()
                 );
-                let _ = self.req.send(Req::Undo { id: d.id });
+                d.change(&self.req, Req::Undo { id: d.id });
                 let _ = self.req.send(Req::Copy { id: d.id, from: (0, 0), to: (0, 23) });
                 t.phase = 71;
             }
@@ -4721,17 +4733,17 @@ impl App {
                     Edit::Note { page: 0, at: [470.0, 60.0], text: "Check this figure against the source.".into() },
                     Edit::Ink { page: 0, points: zigzag, color: [124, 58, 237], width: 2.0 },
                 ] {
-                    let _ = self.req.send(Req::Edit { id, edit });
+                    d.change(&self.req, Req::Edit { id, edit });
                 }
                 let extract = t.dir.join("extract.pdf");
-                let _ = self.req.send(Req::Extract { id, pages: vec![0, 1, 2], path: extract.clone() });
-                let job = crate::print::Job::File {
+                job(Req::Extract { id, pages: vec![0, 1, 2], path: extract.clone() });
+                let paper = crate::print::Job::File {
                     printer: "Microsoft Print to PDF".into(),
                     output: t.dir.join("printed.pdf"),
                     pages: 2,
                 };
-                let _ = self.req.send(Req::Print { id, job });
-                let _ = self.req.send(Req::Edit { id, edit: Edit::Insert { path: extract, at: 1 } });
+                job(Req::Print { id, job: paper });
+                d.change(&self.req, Req::Edit { id, edit: Edit::Insert { path: extract, at: 1 } });
                 d.fit = Fit::Page;
                 d.go_to(0);
                 t.phase = 72;
@@ -4770,15 +4782,15 @@ impl App {
                 d.two_page = false;
                 d.relayout();
                 d.fit = Fit::Page;
-                let _ = self.req.send(Req::Undo { id: d.id });
+                d.change(&self.req, Req::Undo { id: d.id });
                 t.phase = 76;
             }
             76 if d.n() == 300 => {
                 t.log += &format!("undo the insert: back to {} pages\n", d.n());
                 // Edit round trip: rotate page 1, delete page 2, save a copy.
-                let _ = self.req.send(Req::Edit { id: d.id, edit: Edit::Rotate { pages: vec![0], clockwise: true } });
-                let _ = self.req.send(Req::Edit { id: d.id, edit: Edit::Delete { pages: vec![1] } });
-                let _ = self.req.send(Req::Save { id: d.id, path: t.dir.join("edited.pdf"), over: false });
+                d.change(&self.req, Req::Edit { id: d.id, edit: Edit::Rotate { pages: vec![0], clockwise: true } });
+                d.change(&self.req, Req::Edit { id: d.id, edit: Edit::Delete { pages: vec![1] } });
+                job(Req::Save { id: d.id, path: t.dir.join("edited.pdf"), over: false });
                 d.go_to(0);
                 t.zoom_started = Some(Instant::now());
                 t.phase = 7;
@@ -5519,6 +5531,31 @@ mod tests {
         b.app.settings.update_found = None;
         b.app.settings.update_later = None;
         b.app.settings.save();
+    }
+
+    /// What the self-test sends is counted like everything else, or the answers would count below zero.
+    #[test]
+    fn the_self_test_counts_what_it_sends() {
+        let mut b = Bench::new(&["a.pdf"]);
+        let test = |phase| SelfTest { dir: testing::folder(), phase, frames: 0, log: String::new(), zoom_started: None, max_ui: Duration::ZERO, sum_ui: Duration::ZERO, shots: Default::default() };
+        // Its marks, an extract, a print and an insert.
+        b.app.selftest = Some(test(71));
+        b.app.last_copied = Some("made up".into());
+        b.app.docs[0].can_redo = true;
+        b.step(Vec::new());
+        assert_eq!((b.app.jobs.load(Ordering::Relaxed), b.app.docs[0].waiting), (2, 5));
+        // Its rotate, delete and save.
+        b.app.selftest = Some(test(76));
+        b.app.docs[0].set_sizes(vec![[400.0, 600.0]; 300], 0);
+        b.step(Vec::new());
+        assert_eq!((b.app.jobs.load(Ordering::Relaxed), b.app.docs[0].waiting), (3, 7));
+        // With changes and jobs under way, nothing is asked.
+        assert!(b.cross() && b.app.confirm.is_none());
+        (0..7).for_each(|_| b.say(Resp::EditDone { id: 1 }));
+        (0..3).for_each(|_| b.say(Resp::JobDone));
+        b.step(Vec::new());
+        assert_eq!((b.app.jobs.load(Ordering::Relaxed), b.app.docs[0].waiting), (0, 0));
+        assert!(b.cross());
     }
 
     /// Waits for a thread of the window's own.
