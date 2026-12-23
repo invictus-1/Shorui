@@ -14,6 +14,8 @@ pub struct Doc {
     pub cover: Option<usize>,
     /// Meant for vertical lines (Japanese).
     pub vertical: bool,
+    /// Rows, columns and sheets that have something in them but aren't shown, and so aren't here.
+    pub hidden: [usize; 3],
 }
 
 /// JPEG, PNG, GIF, WebP, BMP or SVG, exactly as it was in the file.

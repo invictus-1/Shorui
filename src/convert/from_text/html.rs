@@ -84,13 +84,29 @@ struct Web<'a> {
     all: bool,
     /// Pictures in a web archive.
     files: &'a HashMap<String, Vec<u8>>,
+    /// The document's own file. Its pictures may lie beside it.
+    path: &'a Path,
 }
 
 pub fn page(text: &str, files: &HashMap<String, Vec<u8>>, path: &Path) -> Result<Doc, String> {
     let root = soup::parse(text)?;
-    let doc = read(&root, files, false);
-    let doc = if letters(&doc.blocks) > 0 || !doc.pictures.is_empty() { doc } else { read(&root, files, true) };
+    let doc = read(&root, files, path, false);
+    let doc = if letters(&doc.blocks) > 0 || !doc.pictures.is_empty() { doc } else { read(&root, files, path, true) };
     parts::finish(doc, path)
+}
+
+/// A picture that lies in the folder of the document, or below it. A document gets none from anywhere
+/// else, wherever its addresses point.
+fn beside(path: &Path, src: &str) -> Option<Vec<u8>> {
+    let src = unquote(src.split(['?', '#']).next()?);
+    let near = Path::new(&src);
+    if src.is_empty() || src.contains(':') || !near.components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
+        return None;
+    }
+    // Not through a link that leads out of it, either.
+    let dir = path.parent()?.canonicalize().ok()?;
+    let file = dir.join(near).canonicalize().ok().filter(|f| f.starts_with(&dir) && f.is_file())?;
+    parts::read(&file, 64 << 20).ok()
 }
 
 fn letters(b: &[Block]) -> usize {
@@ -106,7 +122,7 @@ fn letters(b: &[Block]) -> usize {
         .sum()
 }
 
-fn read(root: &El, files: &HashMap<String, Vec<u8>>, all: bool) -> Doc {
+fn read(root: &El, files: &HashMap<String, Vec<u8>>, path: &Path, all: bool) -> Doc {
     let mut sheet = Sheet::default();
     for s in root.all("style") {
         if let Some(Node::Text(t)) = s.kids.first() {
@@ -142,7 +158,7 @@ fn read(root: &El, files: &HashMap<String, Vec<u8>>, all: bool) -> Doc {
     }
     let size = if let Some(Size::Points(n)) = body.size { n } else { 12.0 };
     let now = Now { style: Style::default(), align: body.align.unwrap_or_default(), space: Space::Normal, size, upper: false, link: None };
-    let mut w = Web { sheet, doc, open: Vec::new(), base: now.clone(), now, ended: 0, out: Vec::new(), line: Line::default(), last: None, held: false, head: None, mark: None, cells: 0, targets, notes: HashMap::new(), skipped: HashSet::new(), in_note: false, noted: 0, all, files };
+    let mut w = Web { sheet, doc, open: Vec::new(), base: now.clone(), now, ended: 0, out: Vec::new(), line: Line::default(), last: None, held: false, head: None, mark: None, cells: 0, targets, notes: HashMap::new(), skipped: HashSet::new(), in_note: false, noted: 0, all, files, path };
     w.find_notes(root);
     match main(root).filter(|_| !all) {
         Some(m) => {
@@ -702,6 +718,9 @@ impl<'a> Web<'a> {
             if let Some(b) = files.get(src).or_else(|| files.get(src.strip_prefix("cid:")?)).or_else(|| files.get(&unquote(src))) {
                 return self.show(b, alt, width);
             }
+            if let Some(b) = beside(self.path, src) {
+                return self.show(&b, alt, width);
+            }
         }
     }
 
@@ -987,6 +1006,32 @@ mod tests {
     }
 
     const DOT: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAD0lEQVR4nGNgGAWjYBRAAQAQAAGq";
+
+    /// Pictures come from the document's own folder and below, never from elsewhere.
+    #[test]
+    fn pictures_beside_the_file() {
+        let dir = std::env::temp_dir().join(format!("shorui-beside-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("own/a-pictures")).unwrap();
+        let dot = |n: u8| {
+            let mut b = data(DOT).unwrap();
+            b.push(n);
+            b
+        };
+        std::fs::write(dir.join("own/a-pictures/p 1.png"), dot(1)).unwrap();
+        std::fs::write(dir.join("own/b.png"), dot(2)).unwrap();
+        std::fs::write(dir.join("secret.png"), dot(3)).unwrap();
+        let from = |src: &str| page(&format!("<p>x</p><img src=\"{src}\">"), &HashMap::new(), &dir.join("own/a.html")).unwrap().pictures.len();
+        for good in ["a-pictures/p%201.png", "./b.png", "b.png?v=2"] {
+            assert_eq!(from(good), 1, "{good}");
+        }
+        let full = dir.join("secret.png").display().to_string();
+        for bad in ["../secret.png", "a-pictures/../../secret.png", "..\\secret.png", "%2e%2e/secret.png", &full, &format!("file:///{full}"), "/secret.png", "//host/x.png", "a.html", ""] {
+            assert_eq!(from(bad), 0, "{bad}");
+        }
+        std::fs::write(dir.join("own/a.md"), "Text\n\n![](<a-pictures/p 1.png>)\n").unwrap();
+        assert_eq!(super::super::markdown(&dir.join("own/a.md")).unwrap().pictures.len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn pages() {

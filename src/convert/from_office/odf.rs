@@ -682,12 +682,13 @@ impl Odf<'_> {
             let cut = s.find('>').map_or(s.len(), |i| i + 1);
             let head = piece(&s[..cut]);
             if self.named("table", head.attr("style-name")).gone {
+                self.doc.hidden[2] += 1;
                 return Ok(true);
             }
             let mut g = Grid::default();
             let (mut y, mut x) = (0u32, 0u32);
             self.sheet_rows(s, "table", &mut g, &mut y, &mut x)?;
-            let table = g.done();
+            let table = g.done(&mut self.doc.hidden);
             if table.is_some() || !self.after.is_empty() {
                 self.doc.blocks.push(Block::Heading(1, vec![Inline::Text(head.attr("name").unwrap_or("").into(), Style::default())]));
             }
@@ -720,6 +721,9 @@ impl Odf<'_> {
                     let from = *y;
                     *y = y.saturating_add(again);
                     if matches!(r.attr("visibility"), Some("collapse" | "filter")) {
+                        if r.els().any(|c| c.name == "table-cell" && (!c.kids.is_empty() || c.attr("value").is_some())) {
+                            g.hidden_rows.extend(from..*y);
+                        }
                         return Ok(true);
                     }
                     let mut x = 0u32;

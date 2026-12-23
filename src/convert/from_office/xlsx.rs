@@ -18,6 +18,8 @@ pub(super) struct Grid {
     /// First row and column, last row and column.
     pub merges: Vec<(u32, u32, u32, u32)>,
     pub hidden_columns: HashSet<u32>,
+    /// Those with something in them.
+    pub hidden_rows: HashSet<u32>,
 }
 
 impl Grid {
@@ -43,8 +45,11 @@ impl Grid {
         Ok(())
     }
 
-    /// The table, without empty edges. Several empty rows become one, empty columns go.
-    pub fn done(mut self) -> Option<Block> {
+    /// The table, without empty edges. Several empty rows become one, empty columns go. `hidden` counts
+    /// what isn't shown.
+    pub fn done(mut self, hidden: &mut [usize; 3]) -> Option<Block> {
+        hidden[0] += self.hidden_rows.len();
+        hidden[1] += self.cells.keys().map(|k| k.1).filter(|c| self.hidden_columns.contains(c)).collect::<HashSet<_>>().len();
         // What is covered isn't shown.
         let mut spans: HashMap<(u32, u32), (u32, u32)> = HashMap::new();
         for (r, c, r2, c2) in self.merges.iter().take(200_000).copied() {
@@ -134,11 +139,12 @@ pub fn read(zip: &Zip, main: &str) -> Result<Doc, String> {
     let (mut cells, mut seen) = (0, Seen::new());
     for s in x.all("sheet").into_iter().take(5000) {
         if s.attr("state").is_some_and(|s| s != "visible") {
+            doc.hidden[2] += 1;
             continue;
         }
         let Some(r) = s.attrs.iter().filter(|a| a.0 == "id").find_map(|a| links.get(&a.1)).filter(|r| r.kind == "worksheet") else { continue };
         let at = doc.blocks.len();
-        let table = sheet(&text(zip, &r.target)?, &rels(zip, &r.target), &shared, &formats, late, &mut cells)?;
+        let table = sheet(&text(zip, &r.target)?, &rels(zip, &r.target), &shared, &formats, late, &mut cells, &mut doc.hidden)?;
         doc.blocks.extend(table);
         drawings(zip, &r.target, &mut doc, &mut seen);
         // Excel used to give everyone two empty ones.
@@ -281,7 +287,7 @@ fn area(s: &str) -> Option<(u32, u32, u32, u32)> {
     Some((r, c, r2, c2))
 }
 
-fn sheet(xml: &str, links: &HashMap<String, Rel>, shared: &[String], formats: &[Format], late: bool, cells: &mut usize) -> Result<Option<Block>, String> {
+fn sheet(xml: &str, links: &HashMap<String, Rel>, shared: &[String], formats: &[Format], late: bool, cells: &mut usize, hidden: &mut [usize; 3]) -> Result<Option<Block>, String> {
     let mut g = Grid::default();
     let mut web: HashMap<(u32, u32), String> = HashMap::new();
     // Hidden rows, merged cells and links come before or after the cells.
@@ -311,6 +317,9 @@ fn sheet(xml: &str, links: &HashMap<String, Rel>, shared: &[String], formats: &[
         let row = r.attr("r").and_then(|n| n.parse::<u32>().ok()).and_then(|n| n.checked_sub(1)).unwrap_or(next);
         next = row.saturating_add(1);
         if r.attr("hidden").is_some_and(|h| h == "1" || h == "true") {
+            if r.els().any(|c| c.child("v").or(c.child("is")).is_some()) {
+                g.hidden_rows.insert(row);
+            }
             return Ok(true);
         }
         let mut column = 0;
@@ -340,7 +349,7 @@ fn sheet(xml: &str, links: &HashMap<String, Rel>, shared: &[String], formats: &[
         }
         Ok(true)
     })?;
-    Ok(g.done())
+    Ok(g.done(hidden))
 }
 
 // ---- numbers -------------------------------------------------------------------------------------
@@ -777,7 +786,7 @@ mod tests {
         let Block::Table(t) = &d.blocks[1] else { panic!() };
         let row = |r: &Vec<Cell>| r.iter().map(|c| c.blocks.first().map_or(String::new(), |b| if let Block::Para(t, _) = b { plain(t) } else { String::new() })).collect::<Vec<_>>();
         assert_eq!(t.rows.iter().map(row).collect::<Vec<_>>(), [vec!["Day", "Amount"], vec!["2023-03-15", "3.0"], vec!["", ""], vec!["both"]]);
-        assert_eq!((t.head, t.rows[3][0].across), (1, 2));
+        assert_eq!((t.head, t.rows[3][0].across, d.hidden), (1, 2, [1, 1, 1]));
     }
 
     #[test]

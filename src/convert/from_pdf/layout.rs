@@ -240,8 +240,8 @@ pub fn lay(page: &mut Page, faces: &[Face]) -> Laid {
         if v { down.push(l) } else { flat.push(l) }
     }
     let turn = (0..4).max_by_key(|t| (flat.iter().filter(|l| l.turn == *t).count(), 4 - t)).unwrap_or(0);
-    // The others are stamps along the edge and watermarks.
-    flat.retain(|l| l.turn == turn);
+    let (mut flat, side): (Vec<_>, Vec<_>) = flat.into_iter().partition(|l| l.turn == turn);
+    let side = sideways(page, side, common(flat.iter().map(|l| (l.size, 1))));
     for l in &mut down {
         // Upright letters have no common foot line: take their middle.
         l.base = page.w - (l.b[0] + l.b[2]) / 2.0 + 0.35 * l.size;
@@ -256,6 +256,7 @@ pub fn lay(page: &mut Page, faces: &[Face]) -> Laid {
         if !down.is_empty() {
             areas.extend(sheet(page, down, faces, 1, false));
         }
+        areas.extend(aside(page, side, faces, &areas));
         return Laid { areas, vertical: false, turn };
     }
     let heads = sheet(page, flat, faces, 0, false);
@@ -265,7 +266,33 @@ pub fn lay(page: &mut Page, faces: &[Face]) -> Laid {
     let (above, below): (Vec<_>, Vec<_>) = heads.into_iter().partition(|a| top(a) < start + 1.0);
     areas.splice(0..0, above);
     areas.extend(below);
+    areas.extend(aside(page, side, faces, &areas));
     Laid { areas, vertical: true, turn: 0 }
+}
+
+/// Letters in another direction than the page's, such as the heads of narrow columns, without the
+/// stamps along the edge and the watermarks.
+fn sideways(page: &Page, mut l: Vec<Letter>, body: f32) -> Vec<Letter> {
+    let (x, y) = (page.w * 0.07, page.h * 0.07);
+    l.retain(|l| l.turn < 4 && l.size < body * 2.5 && inside([x, y, page.w - x, page.h - y], middle(l.b)));
+    l
+}
+
+/// These on their own, behind the rest. What is written on a picture is part of it.
+fn aside(page: &Page, l: Vec<Letter>, faces: &[Face], rest: &[Area]) -> Vec<Area> {
+    let pictures: Vec<Rect> = rest.iter().flat_map(|a| &a.items).filter_map(|i| if let Item::Picture(r, _) = i { Some(*r) } else { None }).collect();
+    let mut out = Vec::new();
+    for turn in 0..4 {
+        let mut some: Vec<Letter> = l.iter().filter(|l| l.turn == turn && !pictures.iter().any(|p| inside(grown(*p, l.size * 2.0), middle(l.b)))).cloned().collect();
+        for l in &mut some {
+            l.base = turned([l.at[0], l.at[1], l.at[0], l.at[1]], page.w, page.h, turn)[1];
+            l.b = turned(l.b, page.w, page.h, turn);
+        }
+        if !some.is_empty() {
+            out.extend(sheet(page, some, faces, turn, false));
+        }
+    }
+    out
 }
 
 struct Sheet<'a> {

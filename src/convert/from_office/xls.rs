@@ -101,7 +101,7 @@ impl Book<'_> {
         encoding(self.page).decode_without_bom_handling(&b[..b.len().min(n)]).0.into_owned()
     }
 
-    fn sheet(&self, at: usize, end: usize, cells: &mut usize) -> Result<Option<Block>, String> {
+    fn sheet(&self, at: usize, end: usize, cells: &mut usize, left: &mut [usize; 3]) -> Result<Option<Block>, String> {
         let b = &self.b[..end];
         let mut g = Grid::default();
         let (mut hidden, mut web) = (HashSet::new(), HashMap::new());
@@ -139,6 +139,9 @@ impl Book<'_> {
             }
             let mut put = |(row, column, x): (u16, u16, u16), shown: &str, number: bool| {
                 if hidden.contains(&row) {
+                    if !shown.trim().is_empty() {
+                        g.hidden_rows.insert(row as u32);
+                    }
                     return Ok(());
                 }
                 let at = (row as u32, column as u32);
@@ -176,7 +179,7 @@ impl Book<'_> {
                 _ => {}
             }
         }
-        Ok(g.done())
+        Ok(g.done(left))
     }
 }
 
@@ -276,7 +279,7 @@ pub fn read(ole: &Ole) -> Result<Doc, String> {
     let mut seen = HashSet::new();
     for (at, name) in sheets.into_iter().filter(|s| seen.insert(s.0)).take(5000) {
         let end = starts.get(starts.partition_point(|s| *s <= at)).map_or(b.len(), |e| b.len().min(*e));
-        if let Some(t) = book.sheet(at, end, &mut cells)? {
+        if let Some(t) = book.sheet(at, end, &mut cells, &mut doc.hidden)? {
             doc.blocks.extend([Block::Heading(1, vec![Inline::Text(name, Style::default())]), t]);
         }
     }
@@ -329,6 +332,9 @@ pub fn xml(b: &[u8]) -> Result<Option<Doc>, String> {
                 let r = piece(s);
                 let n = |e: &crate::books::xml::El, k: &str| e.attr(k).and_then(|n| n.parse::<u32>().ok()).filter(|n| *n < 2_000_000);
                 row = n(&r, "Index").map_or(row, |i| i.saturating_sub(1));
+                if r.attr("Hidden") == Some("1") && r.all("Data").iter().any(|d| !d.text().trim().is_empty()) {
+                    g.hidden_rows.insert(row);
+                }
                 let mut column = 0;
                 for c in r.els().filter(|c| c.name == "Cell" && r.attr("Hidden") != Some("1")) {
                     column = n(c, "Index").map_or(column, |i| i.saturating_sub(1));
@@ -355,7 +361,8 @@ pub fn xml(b: &[u8]) -> Result<Option<Doc>, String> {
             })?;
             Ok(true)
         })?;
-        if let Some(t) = g.done().filter(|_| !gone) {
+        doc.hidden[2] += gone as usize;
+        if let Some(t) = if gone { None } else { g.done(&mut doc.hidden) } {
             doc.blocks.extend([Block::Heading(1, vec![Inline::Text(top.attr("Name").unwrap_or("").into(), Style::default())]), t]);
         }
         Ok(true)

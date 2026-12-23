@@ -1,10 +1,11 @@
 //! One conversion, in a process of its own: `shorui --convert <from>... <to>`.
 //!
-//! It answers in lines: "step 0.5", then "made <path>" or "failed <why>". The first line it is
-//! given is the password of a PDF, or empty.
+//! It answers in lines: "step 0.5", then "made <path>" or "failed <why>", and before "made" a "note
+//! <what>" if something isn't in the new file. The first line it is given is the password of a PDF,
+//! or empty.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     ffi::OsString,
     fs::File,
     io::{BufWriter, Write},
@@ -33,6 +34,11 @@ fn tell(line: &str) {
     let mut out = std::io::stdout();
     let _ = writeln!(out, "{}", line.replace(['\r', '\n'], " "));
     let _ = out.flush();
+}
+
+/// Something that isn't in the new file, for the person.
+fn note(what: &str) {
+    tell(&format!("note {what}"));
 }
 
 /// The folder for what is only needed on the way, gone when this ends.
@@ -110,7 +116,7 @@ fn convert(from: &[PathBuf], to: &Path, password: Option<&str>, paper: to_pdf::P
         }
     };
     let temp = Temp::new()?;
-    let job = Job { first, from, title: title(first), password, paper, temp: &temp.0, step: &step };
+    let job = Job { first, from, title: title(first), password, paper, temp: &temp.0, step: &step, of: Default::default() };
     let half = part(to);
     let done = match end.as_str() {
         "jpg" | "png" => return job.to_pictures(to, end == "jpg"),
@@ -145,6 +151,8 @@ struct Job<'a> {
     paper: to_pdf::Paper,
     temp: &'a Path,
     step: &'a dyn Fn(f32),
+    /// Which of the files each picture so far is from. Some hold several.
+    of: RefCell<Vec<usize>>,
 }
 
 impl Job<'_> {
@@ -163,7 +171,7 @@ impl Job<'_> {
             (_, Kind::Picture) => {
                 // As a scan: the PDF reader finds the words in it.
                 let pdf = self.temp.join("scan.pdf");
-                to_pdf::pictures(self.pictures(), &self.title, &pdf)?;
+                self.pictures_to_pdf(&pdf)?;
                 from_pdf::doc(&from_pdf::open(&pdf, None)?, &work)?
             }
             _ => read::doc(f)?,
@@ -171,8 +179,24 @@ impl Job<'_> {
         if doc.meta.title.trim().is_empty() {
             doc.meta.title = self.title.clone();
         }
+        let [rows, columns, sheets] = doc.hidden;
+        if rows + columns + sheets > 0 {
+            note(&format!("What is hidden in the file was left out (rows: {rows}, columns: {columns}, sheets: {sheets})"));
+        }
         (self.step)(share);
         Ok(doc)
+    }
+
+    fn pictures_to_pdf(&self, out: &Path) -> Result<(), String> {
+        let empty = to_pdf::pictures(self.pictures(), &self.title, out)?;
+        if !empty.is_empty() {
+            let of = self.of.borrow();
+            let mut names: Vec<_> = empty.iter().filter_map(|n| self.from[*of.get(*n)?].file_name()).map(|n| n.to_string_lossy()).collect();
+            names.dedup();
+            names.truncate(20);
+            note(&format!("Some pictures couldn't be read, and their pages are empty: {}", names.join(", ")));
+        }
+        Ok(())
     }
 
     /// The files themselves, when they are pictures.
@@ -181,7 +205,10 @@ impl Job<'_> {
         self.from.iter().enumerate().flat_map(move |(i, f)| {
             (self.step)(i as f32 / n);
             match look(f) {
-                Ok(all) => all.into_iter().map(Ok).collect(),
+                Ok(all) => {
+                    self.of.borrow_mut().extend(all.iter().map(|_| i));
+                    all.into_iter().map(Ok).collect()
+                }
                 Err(e) => vec![Err(if self.from.len() > 1 { format!("{}: {e}", title(f)) } else { e })],
             }
         })
@@ -211,7 +238,7 @@ impl Job<'_> {
     fn to_pdf(&self, out: &Path) -> Result<(), String> {
         let (_, kind) = self.kind();
         if kind == Kind::Picture {
-            return to_pdf::pictures(self.pictures(), &self.title, out);
+            return self.pictures_to_pdf(out);
         }
         if matches!(kind, Kind::Book | Kind::Comic) {
             let b = book::open(self.first)?;
@@ -225,7 +252,12 @@ impl Job<'_> {
                     Ok(())
                 })?;
                 let all = files.iter().map(|(f, mime)| Ok(Picture { bytes: std::fs::read(f).map_err(|e| e.to_string())?.into(), mime }));
-                return to_pdf::pictures(all, &b.meta.title, out);
+                let empty = to_pdf::pictures(all, &b.meta.title, out)?;
+                if !empty.is_empty() {
+                    let pages: Vec<_> = empty.iter().take(20).map(|n| (n + 1).to_string()).collect();
+                    note(&format!("Some pages couldn't be read and are empty: {}", pages.join(", ")));
+                }
+                return Ok(());
             }
         }
         let mut doc = self.doc(0.3)?;
@@ -269,9 +301,8 @@ impl Job<'_> {
             "odt" => to_office::odt(&doc)?,
             "rtf" => to_office::rtf(&doc)?,
             "html" => to_text::html(&doc).into_bytes(),
-            "txt" => to_text::text(&doc).replace('\n', "\r\n").into_bytes(),
-            // With its mark, or Excel reads it in the old code page.
-            "csv" => format!("\u{feff}{}", to_text::csv(&doc).ok_or("There is no table in this file.")?).into_bytes(),
+            "txt" => to_text::text(&doc).into_bytes(),
+            "csv" => to_text::csv(&doc).ok_or("There is no table in this file.")?.into_bytes(),
             "md" => {
                 let (mut text, pictures) = to_text::markdown(&doc);
                 if let Some((first, _)) = pictures.first() {
@@ -361,6 +392,32 @@ fn look(path: &Path) -> Result<Vec<Picture>, String> {
         _ => return windows_reads(&bytes).map_err(|_| "Windows can't read this picture. For HEIC and AVIF it needs Microsoft's extension from the Store.".into()),
     };
     Ok(vec![Picture { bytes: bytes.into(), mime }])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Turns a made-up file into another kind, as the process does.
+    fn made(name: &str, from: &[u8], end: &str) -> Vec<u8> {
+        let dir = std::env::temp_dir().join(format!("shorui-work-{}-{name}-{end}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(name), from).unwrap();
+        let to = dir.join(format!("out.{end}"));
+        convert(&[dir.join(name)], &to, None, to_pdf::Paper::A4).unwrap();
+        let bytes = std::fs::read(&to).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        bytes
+    }
+
+    #[test]
+    fn lines_end_once_and_a_table_starts_with_one_mark() {
+        let text = made("a.md", b"One\n\nTwo\n", "txt");
+        assert_eq!(String::from_utf8(text).unwrap(), "One\r\n\r\nTwo\r\n");
+        let table = String::from_utf8(made("a.html", b"<table><tr><td>Name<td>Town<tr><td>Mara<td>Oslo</table>", "csv")).unwrap();
+        assert!(table.starts_with("\u{feff}Name,") && table.matches('\u{feff}').count() == 1, "{table:?}");
+    }
 }
 
 fn windows_reads(bytes: &[u8]) -> Result<Vec<Picture>, Box<dyn std::error::Error>> {

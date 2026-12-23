@@ -668,6 +668,12 @@ mod tests {
         let body = long.join(" ").replace("extraordi- nary", "extraordinary");
         assert_eq!(all, ["The Wall", &body, "The Boats", &body, "The Storm", &body]);
         assert!(matches!(made.blocks[2], Block::Heading(..)));
+        // Words that stand sideways come along. A stamp along the edge and a watermark don't.
+        let side = dir.join("side.pdf");
+        let turned = |x: i32, y: i32, size: i32, t: &str| format!("BT /F {size} Tf 0 1 -1 0 {x} {y} Tm ({t}) Tj ET\n");
+        std::fs::write(&side, self::made(&[page(1, "The Wall", &long) + &turned(200, 300, 11, "Total") + &turned(12, 200, 11, "Stamped") + &turned(300, 100, 60, "DRAFT")])).unwrap();
+        let all = format!("{:?}", doc(&open(&side, None).unwrap(), &work).unwrap().blocks);
+        assert!(all.contains("Total") && all.contains("The boats lay still") && !all.contains("Stamped") && !all.contains("DRAFT"), "{all}");
         let mut sizes = Vec::new();
         for jpeg in [true, false] {
             pages(&pdf, 72.0, jpeg, &mut |p| Ok(sizes.push(image::load_from_memory(&p.bytes).unwrap().to_rgb8().dimensions())), &work).unwrap();

@@ -26,7 +26,8 @@ use crate::{
 enum State {
     Waiting,
     Working(f32),
-    Made(PathBuf),
+    /// With what isn't in it, if something is missing.
+    Made(PathBuf, String),
     /// It has a password. What is typed so far, and whether one was wrong.
     Locked(String, bool),
     Failed(String),
@@ -40,6 +41,7 @@ struct File {
 
 enum News {
     Step(f32),
+    Note(String),
     Made(PathBuf),
     Failed(String),
 }
@@ -52,6 +54,8 @@ struct Job {
     to: PathBuf,
     /// With a password.
     tried: bool,
+    /// What it said that isn't in the new file.
+    notes: Vec<String>,
     child: Arc<Mutex<Option<Child>>>,
 }
 
@@ -97,7 +101,8 @@ impl Window {
 
     /// Opens the window with these files in it. What was there and is done goes.
     pub fn show(&mut self, files: Vec<PathBuf>) {
-        if !self.going && !self.open {
+        // A job knows its files by their numbers, so they stay while one is running.
+        if !self.busy() && !self.open {
             self.files.clear();
         }
         self.open = true;
@@ -110,9 +115,14 @@ impl Window {
             self.files.push(File { path, name, state: State::Waiting });
         }
         // What people most likely want from this.
-        if !self.going && !self.files.iter().any(|f| kinds::can(&f.path, self.to)) {
+        if !self.busy() && !self.files.iter().any(|f| kinds::can(&f.path, self.to)) {
             self.to = ["epub", "pdf"].into_iter().find(|t| self.files.iter().any(|f| kinds::can(&f.path, t))).unwrap_or("pdf");
         }
+    }
+
+    /// Something is being converted. One file whose password was typed runs without `going`.
+    fn busy(&self) -> bool {
+        self.going || self.job.is_some()
     }
 
     fn pictures(&self) -> Vec<usize> {
@@ -158,11 +168,12 @@ impl Window {
                     for line in out.into_iter().flat_map(|o| BufReader::new(o).lines()).map_while(Result::ok) {
                         let news = match line.split_once(' ') {
                             Some(("step", v)) => News::Step(v.parse().unwrap_or(0.0)),
+                            Some(("note", what)) => News::Note(what.into()),
                             Some(("made", p)) => News::Made(p.into()),
                             Some(("failed", why)) => News::Failed(why.into()),
                             _ => continue,
                         };
-                        if let News::Step(_) = news {
+                        if let News::Step(_) | News::Note(_) = news {
                             let _ = tell.send((id, news));
                             ctx.request_repaint();
                         } else {
@@ -192,7 +203,7 @@ impl Window {
                 ctx.request_repaint();
             }
         }
-        self.job = Some(Job { files, id, to, tried: !password.is_empty(), child });
+        self.job = Some(Job { files, id, to, tried: !password.is_empty(), notes: Vec::new(), child });
     }
 
     /// Ends the conversion that is running. Also for when Shorui closes.
@@ -212,10 +223,14 @@ impl Window {
     /// Once per frame, also while the window is closed. Says something when all are done.
     pub fn poll(&mut self, ctx: &egui::Context) -> Option<String> {
         while let Ok((id, news)) = self.news.1.try_recv() {
-            let Some(job) = self.job.as_ref().filter(|j| j.id == id) else { continue };
+            let Some(job) = self.job.as_mut().filter(|j| j.id == id) else { continue };
             let state = match news {
                 News::Step(v) => State::Working(v),
-                News::Made(p) => State::Made(p),
+                News::Note(what) => {
+                    job.notes.push(what);
+                    continue;
+                }
+                News::Made(p) => State::Made(p, job.notes.join(". ")),
                 News::Failed(why) if why == "password" => State::Locked(String::new(), job.tried),
                 News::Failed(why) => {
                     if is_problem(&why) {
@@ -229,7 +244,7 @@ impl Window {
                 self.files[*i].state = state.clone();
             }
             if !matches!(state, State::Working(_)) {
-                self.made += usize::from(matches!(state, State::Made(_)));
+                self.made += usize::from(matches!(state, State::Made(..)));
                 self.job = None;
             }
         }
@@ -239,7 +254,12 @@ impl Window {
                 let made = std::mem::take(&mut self.made);
                 let bad = self.files.iter().filter(|f| matches!(f.state, State::Failed(_) | State::Locked(..))).count();
                 let good = if made == 1 { "1 file converted".to_string() } else { format!("{made} files converted") };
-                return Some(if bad == 0 { format!("{good}.") } else { format!("{good}, {bad} not. Ctrl+E shows why.") });
+                let less = self.files.iter().any(|f| matches!(&f.state, State::Made(_, less) if !less.is_empty()));
+                return Some(match bad {
+                    0 if less => format!("{good}. Something was left out: Ctrl+E shows what."),
+                    0 => format!("{good}."),
+                    _ => format!("{good}, {bad} not. Ctrl+E shows why."),
+                });
             }
         }
         None
@@ -280,7 +300,7 @@ impl Window {
             self.targets(ui);
             ui.add_space(SPACE_3);
             ui.horizontal(|ui| {
-                if self.going || self.job.is_some() {
+                if self.busy() {
                     if ui.add(plain("Stop")).clicked() {
                         self.stop();
                     }
@@ -293,7 +313,7 @@ impl Window {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    close |= ui.add(plain(if self.going { "Hide" } else { "Close" })).clicked();
+                    close |= ui.add(plain(if self.busy() { "Hide" } else { "Close" })).clicked();
                 });
             });
         });
@@ -327,6 +347,7 @@ impl Window {
             let tall = match f.state {
                 State::Locked(..) => 74.0,
                 State::Failed(_) => 62.0,
+                State::Made(_, ref less) if !less.is_empty() => 62.0,
                 _ => 40.0,
             };
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
@@ -363,7 +384,13 @@ impl Window {
                     ui.painter().rect_filled(bar, 1, LINE);
                     ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * v, 2.0)), 1, ACCENT_BRIGHT);
                 }
-                State::Made(p) => {
+                State::Made(p, less) => {
+                    if !less.is_empty() {
+                        let row = Rect::from_min_max(pos2(rect.min.x, rect.min.y + 34.0), rect.max);
+                        let g = cut(ui, less, theme::caption(), INK_MUTED, rect.width() - 2.0 * SPACE_3);
+                        ui.painter().galley(pos2(rect.min.x + SPACE_3, rect.min.y + 36.0), g, INK_MUTED);
+                        ui.interact(row, Id::unique(("convert-less", i)), Sense::hover()).on_hover_text(less.as_str());
+                    }
                     let show = Rect::from_min_max(pos2(right - 96.0, mid - 13.0), pos2(right, mid + 13.0));
                     let resp = ui.interact(show, Id::unique(("convert-show", i)), Sense::click()).on_hover_text(p.display().to_string());
                     ui.painter().text(show.right_center(), Align2::RIGHT_CENTER, "Show in folder", theme::label(), if resp.hovered() { INK } else { ACCENT_BRIGHT });
@@ -399,7 +426,7 @@ impl Window {
     }
 
     fn targets(&mut self, ui: &mut Ui) {
-        ui.add_enabled_ui(!self.going && self.job.is_none(), |ui| {
+        ui.add_enabled_ui(!self.busy(), |ui| {
             for (group, range) in GROUPS {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
@@ -545,6 +572,26 @@ fn begin(from: &[PathBuf], to: &Path, paper: &str, password: &str, temp: &Path) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file whose password was typed is converted while the window is closed, and opened again.
+    #[test]
+    fn a_job_keeps_its_files() {
+        let mut w = Window::default();
+        w.show(vec!["C:/made up/a.pdf".into(), "C:/made up/b.pdf".into()]);
+        w.job = Some(Job { files: vec![1], id: 1, to: "C:/made up/b.txt".into(), tried: true, notes: Vec::new(), child: Default::default() });
+        w.open = false;
+        w.show(vec!["C:/made up/c.pdf".into()]);
+        for news in [News::Step(0.5), News::Note("Something".into()), News::Made("C:/made up/b.txt".into())] {
+            w.news.0.send((1, news)).unwrap();
+        }
+        w.poll(&egui::Context::default());
+        assert_eq!(w.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["a.pdf", "b.pdf", "c.pdf"]);
+        assert!(w.files[1].state == State::Made("C:/made up/b.txt".into(), "Something".into()) && w.files[0].state == State::Waiting);
+        // Done, so the next time starts afresh.
+        w.open = false;
+        w.show(vec!["C:/made up/d.pdf".into()]);
+        assert_eq!(w.files.len(), 1);
+    }
 
     #[test]
     fn only_problems_are_noted() {

@@ -533,16 +533,22 @@ fn finish(out: &Path) -> Option<()> {
 }
 
 /// A PDF with a page for each picture, as large as the picture. JPEGs go in as they are, the others
-/// without loss. A picture that can't be read leaves an empty page.
-pub fn pictures(pages: impl Iterator<Item = Result<Picture, String>>, title: &str, out: &Path) -> Result<(), String> {
+/// without loss. A picture that can't be read leaves an empty page. Gives which those are, from 0.
+pub fn pictures(pages: impl Iterator<Item = Result<Picture, String>>, title: &str, out: &Path) -> Result<Vec<usize>, String> {
     let mut pdf = Pdf::new(out).map_err(|_| WRITE)?;
-    let done = pages.into_iter().try_for_each(|p| pdf.add(&p?.bytes).map_err(|_| WRITE.into()));
+    let mut empty = Vec::new();
+    let done = pages.into_iter().enumerate().try_for_each(|(n, p)| {
+        if !pdf.add(&p?.bytes).map_err(|_| WRITE)? {
+            empty.push(n);
+        }
+        Ok(())
+    });
     let done = done.and_then(|_| if pdf.some { pdf.end(title).map_err(|_| WRITE.into()) } else { Err("There are no pictures in it.".into()) });
     if done.is_err() {
         drop(pdf);
         let _ = std::fs::remove_file(out);
     }
-    done
+    done.map(|()| empty)
 }
 
 /// A picture the way a PDF takes it.
@@ -616,16 +622,17 @@ impl Pdf {
         Ok(id)
     }
 
-    fn add(&mut self, b: &[u8]) -> std::io::Result<()> {
+    /// Whether the picture could be read.
+    fn add(&mut self, b: &[u8]) -> std::io::Result<bool> {
         if let Some(i) = jpeg(b).or_else(|| flat(b)) {
-            return self.page(Some(&i), None);
+            return self.page(Some(&i), None).map(|()| true);
         }
-        let Some(d) = Drawn::new(b) else { return self.page(None, None) };
+        let Some(d) = Drawn::new(b) else { return self.page(None, None).map(|()| false) };
         let mut i = flat(&d.colors);
         if let Some(i) = &mut i {
             (i.turn, i.profile, i.dpi) = (d.turn, d.profile, flat_dpi(b));
         }
-        self.page(i.as_ref(), d.alpha.as_deref().and_then(flat).as_ref())
+        self.page(i.as_ref(), d.alpha.as_deref().and_then(flat).as_ref()).map(|()| i.is_some())
     }
 
     fn page(&mut self, image: Option<&Image>, alpha: Option<&Image>) -> std::io::Result<()> {
@@ -938,7 +945,7 @@ mod tests {
         let mut jpg = Vec::new();
         image::codecs::jpeg::JpegEncoder::new(&mut jpg).encode_image(&image::RgbImage::new(960, 96)).unwrap();
         let all = [&jpg, &grey, &clear, &b"junk".to_vec(), &jpg[..9].to_vec(), &grey[..40].to_vec()].map(|b| Ok(Picture { bytes: b.as_slice().into(), mime: "" }));
-        pictures(all.into_iter(), "本", &out).unwrap();
+        assert_eq!(pictures(all.into_iter(), "本", &out).unwrap(), [3, 4, 5]);
         let b = std::fs::read(&out).unwrap();
         assert!(b.windows(jpg.len()).any(|w| w == jpg));
         let text = String::from_utf8_lossy(&b);
@@ -972,7 +979,7 @@ mod tests {
         let r = if Path::new(from).is_dir() {
             let mut all: Vec<_> = std::fs::read_dir(from).unwrap().map(|e| e.unwrap().path()).collect();
             all.sort();
-            pictures(all.iter().map(|p| Ok(Picture { bytes: std::fs::read(p).unwrap().into(), mime: "" })), "絵 & (pictures)", Path::new(to))
+            pictures(all.iter().map(|p| Ok(Picture { bytes: std::fs::read(p).unwrap().into(), mime: "" })), "絵 & (pictures)", Path::new(to)).map(drop)
         } else {
             let html = std::fs::read_to_string(from).unwrap();
             let paper = [Paper::A4, Paper::A5, Paper::Letter].into_iter().find(|p| format!("{p:?}") == paper).unwrap();
