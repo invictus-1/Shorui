@@ -35,7 +35,7 @@ Still to do:
 - Edit and move existing notes.
 - Fill in PDF forms.
 - Redaction that removes the content, not just covers it.
-- Crop pages; add blank pages.
+- Add blank pages.
 - Undo for delete, insert and remove-annotation without a whole-document snapshot.
 
 ## Reading
