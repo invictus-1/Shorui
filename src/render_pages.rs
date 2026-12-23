@@ -212,6 +212,7 @@ pub fn extract(id: DocId, mut pages: Vec<u32>) -> Result<Vec<u8>, String> {
     pages.dedup();
     call(move |w| {
         let d = w.docs.get(&id).ok_or(CLOSED)?;
+        d.whole().map_err(|e| format!("Can't extract. {}", explain(&e)))?;
         let list = pages.iter().map(|p| (p + 1).to_string()).collect::<Vec<_>>().join(",");
         let make = || {
             let mut new = w.pdfium.create_new_pdf()?;

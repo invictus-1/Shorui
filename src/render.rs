@@ -93,7 +93,8 @@ pub enum Req {
     Close { id: DocId },
     Tile { id: DocId, page: u32, scale: f32, tx: u32, ty: u32, stamp: u64 },
     Thumb { id: DocId, page: u32, width: u32, stamp: u64 },
-    Save { id: DocId, path: PathBuf },
+    /// `over`: also when that breaks the signature in the file.
+    Save { id: DocId, path: PathBuf, over: bool },
     /// Text, links and annotation areas of one page.
     Text { id: DocId, page: u32 },
     /// Search of the whole document. A newer search stamp cancels this one.
@@ -253,6 +254,8 @@ pub enum Resp {
     JobDone,
     Saved { id: DocId, path: PathBuf },
     SaveFailed { id: DocId, error: String },
+    /// Not saved: the file has a signature that wouldn't count any more. Asks for `Save` again.
+    Signed { id: DocId },
     Text { id: DocId, epoch: u64, page: u32, text: Arc<PageText> },
     Hits { id: DocId, stamp: u64, page: u32, hits: Vec<Found> },
     /// The search is waiting for OCR to read this page.
@@ -409,6 +412,8 @@ struct Doc {
     stamp: Stamp,
     /// For a big file read from disk as needed: the file, and its stamp then.
     file: Option<(File, Stamp)>,
+    /// The file has a digital signature.
+    signed: bool,
     _held: Option<Held>,
     undo: Vec<Step>,
     redo: Vec<Step>,
@@ -419,6 +424,28 @@ struct Doc {
     cache_loaded: bool,
     /// Identifies the file's contents in the disk cache; worked out on first use.
     key: Option<String>,
+}
+
+impl Doc {
+    /// Most of a big file is still only on the disk: it has to be there, and be the same.
+    fn whole(&self) -> Result<(), PdfiumError> {
+        let Some((mut f, stamp)) = self.file.as_ref().and_then(|(f, s)| Some((f.try_clone().ok()?, *s))) else { return Ok(()) };
+        let same = f.metadata().is_ok_and(|m| stamp_of(&m) == stamp)
+            && f.seek(SeekFrom::End(-1)).is_ok()
+            && f.read_exact(&mut [0]).is_ok();
+        if !same {
+            shorui_problems::not_made();
+            return Err(PdfiumError::IoError(std::io::Error::other("The file you opened has changed or can't be reached, so a copy would have holes.")));
+        }
+        Ok(())
+    }
+
+    /// What its recognised text goes by in the disk cache. Nothing once another program has changed the file: the
+    /// pages here are still the old ones.
+    fn cache_key(&self) -> Option<String> {
+        let key = ocr::file_key(&self.path)?;
+        std::fs::metadata(&self.path).is_ok_and(|m| stamp_of(&m) == self.stamp).then_some(key)
+    }
 }
 
 /// Renders a page for OCR at about 180 dpi, white behind it, annotations left out.
@@ -1053,7 +1080,7 @@ impl Worker {
         // Text from a file with a password isn't left readable on the disk.
         if d.pristine && d.password.is_none() && !r.0.is_empty() {
             if d.key.is_none() {
-                d.key = ocr::file_key(&d.path);
+                d.key = d.cache_key();
             }
             if let Some(key) = &d.key {
                 ocr::cache_store(key, kind, page, &r);
@@ -1077,7 +1104,7 @@ impl Worker {
             return;
         }
         d.cache_loaded = true;
-        d.key = ocr::file_key(&d.path);
+        d.key = d.cache_key();
         let Some(key) = &d.key else { return };
         for (page, r) in ocr::cache_load(key, kind) {
             d.ocr.entry(page).or_insert_with(|| Arc::new(r));
@@ -1187,6 +1214,8 @@ impl Worker {
                 match result {
                     Ok(doc) => {
                         let (sizes, outline) = (sizes_of(&doc), outline_of(&doc));
+                        // A field that is still to be signed has nothing in it.
+                        let signed = doc.signatures().iter().any(|s| !s.bytes().is_empty());
                         let d = Doc {
                             doc,
                             path,
@@ -1195,6 +1224,7 @@ impl Worker {
                             password,
                             stamp,
                             file,
+                            signed,
                             _held: held,
                             undo: Vec::new(),
                             redo: Vec::new(),
@@ -1224,9 +1254,10 @@ impl Worker {
                 self.ocr_queue.retain(|k| k.0 != id);
                 self.text_waiters.retain(|k| k.0 != id);
             }
-            Req::Save { id, path } => {
-                match self.save(id, &path) {
-                    Ok(()) => self.send(Resp::Saved { id, path }),
+            Req::Save { id, path, over } => {
+                match self.save(id, &path, over) {
+                    Ok(true) => self.send(Resp::Saved { id, path }),
+                    Ok(false) => self.send(Resp::Signed { id }),
                     Err(error) => self.send(Resp::SaveFailed { id, error }),
                 }
                 self.send(Resp::JobDone);
@@ -1249,6 +1280,7 @@ impl Worker {
                 pages.dedup();
                 let result = (|| -> Result<(), PdfiumError> {
                     let Some(d) = self.docs.get(&id) else { return Ok(()) };
+                    d.whole()?;
                     let failed = |_: &PdfiumError| shorui_problems::not_made();
                     let mut new = self.pdfium.create_new_pdf().inspect_err(failed)?;
                     let list = pages.iter().map(|p| (p + 1).to_string()).collect::<Vec<_>>().join(",");
@@ -1321,23 +1353,17 @@ impl Worker {
     }
 
     /// Writes the document to a file. The whole PDF is made first and then swapped in, so a
-    /// failed save never leaves half of one.
-    fn save(&mut self, id: DocId, path: &Path) -> Result<(), String> {
+    /// failed save never leaves half of one. False if it would break a signature and wasn't done (see `over`).
+    fn save(&mut self, id: DocId, path: &Path, over: bool) -> Result<bool, String> {
         let d = self.docs.get(&id).ok_or("It isn't open any more.")?;
         let own = path == d.path;
         if own && std::fs::metadata(path).is_ok_and(|m| stamp_of(&m) != d.stamp) {
             return Err("Another program changed this file after you opened it. Save as keeps both.".into());
         }
-        if let Some((mut f, stamp)) = d.file.as_ref().and_then(|(f, s)| Some((f.try_clone().ok()?, *s))) {
-            // Most of a big file is still only on the disk: it has to be there, and be the same.
-            let same = f.metadata().is_ok_and(|m| stamp_of(&m) == stamp)
-                && f.seek(SeekFrom::End(-1)).is_ok()
-                && f.read_exact(&mut [0]).is_ok();
-            if !same {
-                shorui_problems::not_made();
-                return Err("The file you opened has changed or can't be reached, so a copy would have holes.".into());
-            }
+        if own && d.signed && !over {
+            return Ok(false);
         }
+        d.whole().map_err(|e| explain(&e))?;
         let failed = |_: &PdfiumError| shorui_problems::not_made();
         let bytes = d.doc.save_to_bytes().inspect_err(failed).map_err(|e| explain(&e))?;
         let from = d.path.clone();
@@ -1356,8 +1382,10 @@ impl Worker {
         if let Some(d) = self.docs.get_mut(&id) {
             d.path = path.to_path_buf();
             d.stamp = std::fs::metadata(path).map(|m| stamp_of(&m)).unwrap_or_default();
+            // Its signature doesn't count any more, so there is nothing left to ask about.
+            d.signed = false;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Opens a document's own saved bytes.
@@ -1387,7 +1415,9 @@ impl Worker {
 
     /// The whole document as bytes, for an undo point.
     fn snapshot(&self, id: DocId) -> Result<Vec<u8>, PdfiumError> {
-        self.docs.get(&id).ok_or(PdfiumError::PageIndexOutOfBounds)?.doc.save_to_bytes()
+        let d = self.docs.get(&id).ok_or(PdfiumError::PageIndexOutOfBounds)?;
+        d.whole()?;
+        d.doc.save_to_bytes()
     }
 
     /// Applies a user edit and records how to undo it.
@@ -1844,12 +1874,103 @@ mod tests {
     }
 
     #[test]
+    fn a_signed_pdf_is_saved_over_only_when_asked() {
+        let file = testing::file("signed.pdf", &[Page::Text("agreed")], true, 0);
+        let before = std::fs::read(&file).unwrap();
+        let d = Desk::open(&file);
+        let save = |path: &Path, over| {
+            d.ask(Req::Save { id: d.id, path: path.into(), over });
+            d.until(|r| matches!(r, Resp::JobDone)).swap_remove(0)
+        };
+        d.edit(Edit::Note { page: 0, at: [10.0, 10.0], text: "mine".into() });
+        assert!(matches!(save(&file, false), Resp::Signed { .. }));
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        // Another file isn't the signed one, and is asked about no more than an unsigned one.
+        let copy = testing::folder().join("signed-copy.pdf");
+        assert!(matches!(save(&copy, false), Resp::Saved { .. }));
+        assert!(matches!(save(&copy, false), Resp::Saved { .. }));
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+
+        drop(d);
+        let d = Desk::open(&file);
+        d.ask(Req::Save { id: d.id, path: file.clone(), over: true });
+        assert!(d.until(|r| matches!(r, Resp::JobDone)).iter().any(|r| matches!(r, Resp::Saved { .. })));
+    }
+
+    /// Row 34 of known-faults.md: another program saved over it.
+    #[test]
+    fn a_file_changed_meanwhile_isn_t_written_over() {
+        let file = testing::file("meanwhile.pdf", &[Page::Text("old")], false, 0);
+        let d = Desk::open(&file);
+        d.edit(Edit::Rotate { pages: vec![0], clockwise: true });
+        let theirs = testing::pdf(&[Page::Text("theirs")], false, 100);
+        std::fs::write(&file, &theirs).unwrap();
+        d.ask(Req::Save { id: d.id, path: file.clone(), over: false });
+        let all = d.until(|r| matches!(r, Resp::JobDone));
+        assert!(failure(&all).is_some_and(|e| e.contains("Another program changed this file")));
+        assert_eq!(std::fs::read(&file).unwrap(), theirs);
+    }
+
+    /// Row 71: a big PDF is read from the disk as needed, so it has to be there and be the same.
+    #[test]
+    fn a_big_file_that_changed_makes_no_copy_with_holes() {
+        let pages = [Page::Text("one"), Page::Text("two"), Page::Text("three")];
+        let file = testing::file("big.pdf", &pages, false, IN_MEMORY as usize + 1);
+        let d = Desk::open(&file);
+        d.edit(Edit::Note { page: 0, at: [10.0, 10.0], text: "mine".into() });
+        let to = testing::folder().join("big-part.pdf");
+        let extract = || {
+            d.ask(Req::Extract { id: d.id, pages: vec![0], path: to.clone() });
+            failure(&d.until(|r| matches!(r, Resp::JobDone))).map(str::to_string)
+        };
+        assert_eq!(extract(), None);
+        std::fs::write(&to, b"before").unwrap();
+        // Cut short, as when the drive is pulled out while it is read.
+        std::fs::File::options().write(true).open(&file).unwrap().set_len(1 << 20).unwrap();
+        let holes = |e: Option<&str>| e.is_some_and(|e| e.contains("would have holes"));
+        assert!(holes(extract().as_deref()));
+        assert_eq!(std::fs::read(&to).unwrap(), b"before");
+        d.ask(Req::Save { id: d.id, path: to.clone(), over: false });
+        assert!(holes(failure(&d.until(|r| matches!(r, Resp::JobDone)))));
+        assert_eq!(std::fs::read(&to).unwrap(), b"before");
+        // Edits that keep the whole file for their undo.
+        for edit in [Edit::Delete { pages: vec![1] }, Edit::RemoveAnnot { page: 0, at: [15.0, 15.0] }] {
+            assert!(holes(failure(&d.edit(edit))));
+        }
+        assert!(pages::extract(d.id, vec![0]).is_err_and(|e| e.contains("would have holes")));
+        assert!(pages::bytes(d.id).is_err_and(|e| e.contains("would have holes")));
+        d.ask(Req::Close { id: d.id });
+    }
+
+    /// The text of a scan is kept for the file it was read from, not for the one another program put there.
+    #[test]
+    fn a_changed_file_gets_no_kept_text() {
+        let file = testing::file("scan.pdf", &[Page::Scan(64)], false, 0);
+        let kept = |path: &Path| ocr::cache_load(&ocr::file_key(path).unwrap(), Kind::Windows).len();
+        let read = |d: &Desk| {
+            // As the OCR thread says it.
+            let result = Some((vec!['o', 'l', 'd'], vec![[0.0, 0.0, 5.0, 5.0]; 3]));
+            d.ask(Req::Ocr { id: d.id, page: 0, epoch: 0, kind: Kind::Windows, result });
+            d.ask(Req::Copy { id: d.id, from: (0, 0), to: (0, 2) });
+            d.until(|r| matches!(r, Resp::Copied(_)));
+        };
+        let d = Desk::open(&file);
+        std::fs::write(&file, testing::pdf(&[Page::Scan(80)], false, 0)).unwrap();
+        read(&d);
+        assert_eq!(kept(&file), 0);
+        drop(d);
+        let d = Desk::open(&file);
+        read(&d);
+        assert_eq!(kept(&file), 1);
+    }
+
+    #[test]
     fn every_job_is_answered_once() {
         let file = testing::file("jobs.pdf", &[Page::Text("one"), Page::Text("two")], false, 0);
         let d = Desk::open(&file);
         let to = |name: &str| testing::folder().join(name);
-        d.ask(Req::Save { id: d.id, path: to("jobs-copy.pdf") });
-        d.ask(Req::Save { id: d.id, path: to("no-such-folder").join("copy.pdf") });
+        d.ask(Req::Save { id: d.id, path: to("jobs-copy.pdf"), over: false });
+        d.ask(Req::Save { id: d.id, path: to("no-such-folder").join("copy.pdf"), over: false });
         d.ask(Req::Extract { id: d.id, pages: vec![1], path: to("jobs-pages.pdf") });
         d.ask(Req::Print { id: d.id + 1000, job: crate::print::Job::File { printer: "none".into(), output: to("none"), pages: 1 } });
         d.ask(Req::Copy { id: d.id, from: (0, 0), to: (0, 2) });

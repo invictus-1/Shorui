@@ -873,6 +873,8 @@ enum Confirm {
     Quit,
     /// Something is still being printed or written. Closes by itself after that.
     Wait,
+    /// Saving would break the signature in this file.
+    Signed(DocId),
 }
 
 /// How Shorui was started.
@@ -963,6 +965,8 @@ pub struct App {
     confirm: Option<Confirm>,
     /// Tabs with changes still to be asked about, after "Close others".
     to_close: VecDeque<DocId>,
+    /// Signed files still to be asked about before they are saved over.
+    signed: VecDeque<DocId>,
     password_prompt: Option<(DocId, String, bool)>,
     /// Locked files waiting for their turn to ask, and whether a password was tried.
     locked: VecDeque<(DocId, bool)>,
@@ -1126,6 +1130,7 @@ impl App {
             fatal: None,
             confirm: None,
             to_close: VecDeque::new(),
+            signed: VecDeque::new(),
             password_prompt: None,
             locked: VecDeque::new(),
             jobs: Default::default(),
@@ -1262,6 +1267,26 @@ impl App {
         let _ = self.req.send(req);
     }
 
+    /// Asks for a place and saves there. False if none was chosen.
+    fn save_as(&self, id: DocId) -> bool {
+        let Some(d) = self.docs.iter().find(|d| d.id == id) else { return false };
+        let mut dialog = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(&d.title);
+        if let Some(dir) = d.path.parent() {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(path) = dialog.save_file() else { return false };
+        self.job(Req::Save { id, path, over: false });
+        true
+    }
+
+    /// The save was called off: what waited for it doesn't happen.
+    fn not_saved(&mut self, id: DocId) {
+        if let Some(d) = self.doc_by_id(id) {
+            d.close_after_save = false;
+        }
+        self.stay();
+    }
+
     /// The document a note is being typed for.
     fn note_typed(&self) -> Option<DocId> {
         self.note_prompt.as_ref().filter(|n| !n.3.trim().is_empty()).map(|n| n.0)
@@ -1296,7 +1321,7 @@ impl App {
             self.quit_after_save = false;
             self.quit_confirmed = true;
             Self::quit(ctx);
-        } else if self.quit_after_save && !busy && self.confirm.is_none() {
+        } else if self.quit_after_save && !busy && self.confirm.is_none() && self.signed.is_empty() {
             // Changed again while it was being saved.
             self.quit_after_save = false;
             self.confirm = Some(Confirm::Quit);
@@ -1876,11 +1901,9 @@ impl App {
                         self.close(i);
                     }
                 }
+                Resp::Signed { id } => self.signed.push_back(id),
                 Resp::SaveFailed { id, error } => {
-                    if let Some(d) = self.doc_by_id(id) {
-                        d.close_after_save = false;
-                    }
-                    self.stay();
+                    self.not_saved(id);
                     self.say(format!("Can't save. {error}"), true, now);
                 }
             }
@@ -2161,23 +2184,15 @@ impl App {
                 Action::Save => {
                     if let Some(d) = self.docs.get(self.active) {
                         if d.unsaved() {
-                            self.job(Req::Save { id: d.id, path: d.path.clone() });
+                            self.job(Req::Save { id: d.id, path: d.path.clone(), over: false });
                         } else if !d.loading && d.error.is_none() {
                             self.say("Nothing to save.", false, now);
                         }
                     }
                 }
                 Action::SaveAs => {
-                    let Some(d) = self.docs.get(self.active) else { continue };
-                    if d.loading || d.error.is_some() {
-                        continue;
-                    }
-                    let mut dialog = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(&d.title);
-                    if let Some(dir) = d.path.parent() {
-                        dialog = dialog.set_directory(dir);
-                    }
-                    if let Some(path) = dialog.save_file() {
-                        self.job(Req::Save { id: d.id, path });
+                    if let Some(id) = self.docs.get(self.active).filter(|d| !d.loading && d.error.is_none()).map(|d| d.id) {
+                        self.save_as(id);
                     }
                 }
                 Action::Close(i) => {
@@ -4143,7 +4158,49 @@ impl App {
                 self.confirm = Some(Confirm::CloseTab(id));
             }
         }
-        if self.confirm == Some(Confirm::Wait) {
+        if self.confirm.is_none()
+            && let Some(id) = self.signed.pop_front()
+        {
+            self.confirm = Some(Confirm::Signed(id));
+        }
+        if let Some(Confirm::Signed(id)) = self.confirm {
+            let mut choice = 0;
+            let name = self.docs.iter().find(|d| d.id == id).map(|d| d.title.clone()).unwrap_or_default();
+            let modal = egui::Modal::new(Id::unique("signed")).frame(theme::modal_frame()).show(ctx, |ui| {
+                ui.set_width(380.0);
+                ui.label(RichText::new("This PDF is signed").font(theme::title()));
+                let body = format!("If you save over {name}, its digital signature is no longer valid. \"Save as\" keeps the signed file as it is.");
+                ui.label(RichText::new(body).font(theme::body()).color(INK_MUTED));
+                ui.add_space(SPACE_3);
+                ui.horizontal(|ui| {
+                    if ui.add(primary("Save as")).clicked() {
+                        choice = 1;
+                    }
+                    if ui.add(plain("Save over it")).clicked() {
+                        choice = 2;
+                    }
+                    if ui.add(plain("Cancel")).clicked() {
+                        choice = 3;
+                    }
+                });
+            });
+            if modal.should_close() {
+                choice = 3;
+            }
+            if choice != 0 {
+                self.confirm = None;
+            }
+            match choice {
+                1 if self.save_as(id) => {}
+                2 => {
+                    if let Some(path) = self.docs.iter().find(|d| d.id == id).map(|d| d.path.clone()) {
+                        self.job(Req::Save { id, path, over: true });
+                    }
+                }
+                1 | 3 => self.not_saved(id),
+                _ => {}
+            }
+        } else if self.confirm == Some(Confirm::Wait) {
             let mut choice = 0;
             let modal = egui::Modal::new(Id::unique("wait")).frame(theme::modal_frame()).show(ctx, |ui| {
                 ui.set_width(340.0);
@@ -4173,7 +4230,7 @@ impl App {
                     let name = self.docs.iter().find(|d| d.id == *id).map(|d| d.title.clone()).unwrap_or_default();
                     ("Save changes?".to_string(), format!("{name} has changes that aren't saved."), true)
                 }
-                Confirm::Quit | Confirm::Wait => {
+                Confirm::Quit | Confirm::Wait | Confirm::Signed(_) => {
                     let k = self.unsaved();
                     let body = if k == 1 {
                         "1 document has changes that aren't saved.".to_string()
@@ -4213,7 +4270,7 @@ impl App {
                         if let Some(d) = self.doc_by_id(id) {
                             d.close_after_save = true;
                             let (id, path) = (d.id, d.path.clone());
-                            self.job(Req::Save { id, path });
+                            self.job(Req::Save { id, path, over: false });
                         }
                     }
                     (Confirm::CloseTab(id), 2) => {
@@ -4225,7 +4282,7 @@ impl App {
                         self.add_note();
                         self.quit_after_save = true;
                         for d in self.docs.iter().filter(|d| d.unsaved()) {
-                            self.job(Req::Save { id: d.id, path: d.path.clone() });
+                            self.job(Req::Save { id: d.id, path: d.path.clone(), over: false });
                         }
                     }
                     (Confirm::Quit, 2) => {
@@ -4607,7 +4664,7 @@ impl App {
                 // Edit round trip: rotate page 1, delete page 2, save a copy.
                 let _ = self.req.send(Req::Edit { id: d.id, edit: Edit::Rotate { pages: vec![0], clockwise: true } });
                 let _ = self.req.send(Req::Edit { id: d.id, edit: Edit::Delete { pages: vec![1] } });
-                let _ = self.req.send(Req::Save { id: d.id, path: t.dir.join("edited.pdf") });
+                let _ = self.req.send(Req::Save { id: d.id, path: t.dir.join("edited.pdf"), over: false });
                 d.go_to(0);
                 t.zoom_started = Some(Instant::now());
                 t.phase = 7;
@@ -5109,6 +5166,38 @@ mod tests {
         b.say(Resp::JobDone);
         assert!(b.step(Vec::new()).contains(&Cmd::Close));
         assert!(b.cross());
+    }
+
+    /// Saving over a signed PDF asks first, and what waited for the save waits on.
+    #[test]
+    fn a_signed_pdf_asks_before_it_is_saved_over() {
+        let mut b = Bench::new(&["a.pdf"]);
+        b.act(Action::Undo);
+        b.edited(1);
+        assert!(!b.cross());
+        b.click("Save");
+        assert!(matches!(b.asks()[..], [Req::Undo { .. }, Req::Save { over: false, .. }]));
+        b.say(Resp::Signed { id: 1 });
+        b.say(Resp::JobDone);
+        assert!(!b.step(Vec::new()).contains(&Cmd::Close));
+        assert_eq!(b.app.confirm, Some(Confirm::Signed(1)));
+        b.click("Save over it");
+        assert!(matches!(b.asks()[..], [Req::Save { over: true, .. }]));
+        b.say(Resp::Saved { id: 1, path: b.app.docs[0].path.clone() });
+        b.say(Resp::JobDone);
+        assert!(b.step(Vec::new()).contains(&Cmd::Close));
+        drop(b);
+        // Called off: Shorui stays open with the change.
+        let mut b = Bench::new(&["a.pdf"]);
+        b.act(Action::Undo);
+        b.edited(1);
+        b.cross();
+        b.click("Save");
+        b.say(Resp::Signed { id: 1 });
+        b.say(Resp::JobDone);
+        b.step(Vec::new());
+        assert!(!b.click("Cancel").contains(&Cmd::Close));
+        assert!(b.app.confirm.is_none() && b.app.docs[0].dirty && !b.app.quit_after_save);
     }
 
     /// Closed from the taskbar, a minimized window isn't drawn, only asked.
