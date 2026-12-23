@@ -13,6 +13,7 @@ import android.webkit.MimeTypeMap
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.util.Locale
 import java.util.UUID
 
 /** Numbers of the problem log (problems/src/problem_list.rs) for what only this side knows of. They are all
@@ -56,6 +57,8 @@ object Native {
     @JvmStatic external fun addFolder(folder: String)
     @JvmStatic external fun insert(file: String, at: Int)
     @JvmStatic external fun problem(code: Int, answer: Int)
+    /** The words as the page gets them ({"lang", "table", "en"}), for a phone that speaks `tag` ("de-AT"). */
+    @JvmStatic external fun words(tag: String): String?
 
     /** Passes on what the page and the engine want, for as long as the app lives. */
     fun listen(tell: (JSONObject) -> Unit) {
@@ -80,6 +83,38 @@ object Native {
     @JvmStatic fun list(folder: String): String = try { Files.list(folder) } catch (e: Exception) { "" }
 }
 
+/** The words in the chosen language (lang/). The engine knows the setting, and only asks for the phone's language. */
+object Words {
+    private var tag = ""
+    private var said: String? = null
+    private var table: JSONObject? = null
+
+    private fun phone() = Locale.getDefault().toLanguageTag()
+
+    /** Whether the phone speaks another language than when they were loaded. */
+    fun old() = tag != phone()
+
+    @Synchronized fun load() {
+        tag = phone()
+        table = null
+        said = try { Native.words(tag) } catch (e: LinkageError) { null }
+    }
+
+    @Synchronized fun of(key: String): String? {
+        if (table == null) table = try { JSONObject(said ?: "{}").optJSONObject("table") } catch (e: Exception) { null }
+        return table?.opt(key) as? String
+    }
+}
+
+private val hole = Regex("\\{(\\w+)\\}")
+
+/** A text in the chosen language, as in ui/lib.js: the English one is the key, `with` goes where {name} stands, and
+ * what comes after || only tells two meanings apart. What isn't translated stays English. */
+fun t(text: String, vararg with: Pair<String, Any>): String {
+    val values = with.toMap()
+    return hole.replace(Words.of(text) ?: text.substringBefore("||")) { values[it.groupValues[1]]?.toString() ?: it.value }
+}
+
 /** Files of other apps. A folder you picked is read where it is; single books are copied, because
  * Android only lets an app keep a limited number of them. */
 object Files {
@@ -90,7 +125,7 @@ object Files {
 
     fun uri(address: String): Uri = Uri.parse(address.substringBefore('#'))
 
-    /** The address of a folder, with the name to show behind it. */
+    /** The address of a folder, with the name to show behind it. The shelf keeps it, so it is the same in every language. */
     fun folder(tree: Uri): String {
         val id = DocumentsContract.getTreeDocumentId(tree)
         // Old Android calls all of its storage "0".
@@ -142,23 +177,23 @@ object Files {
     private fun ending(type: String?): String? =
         type?.let { kinds[it.lowercase()] ?: MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }?.takeIf { known.containsMatchIn(".$it") }
 
-    private fun full() = Stop("There is no room for the book.", Problem.SAVE)
+    private fun full() = Stop(t("There is no room for the book."), Problem.SAVE)
 
     /** `said` is the kind the other app gave, for files Android itself knows nothing about. */
     fun copy(c: Context, u: Uri, said: String? = null): File {
         // Never one of our own files, which another app could name to have a look at it.
-        if (u.scheme != "content" || u.authority?.startsWith(c.packageName) == true) throw Stop("Open this book from a file manager, or with \"Add books\".")
-        var name = clean(name(u) ?: u.lastPathSegment?.substringAfterLast('/') ?: "Book").takeLast(120)
+        if (u.scheme != "content" || u.authority?.startsWith(c.packageName) == true) throw Stop(t("Open this book from a file manager, or with \"Add books\"."))
+        var name = clean(name(u) ?: u.lastPathSegment?.substringAfterLast('/') ?: t("Book||file name")).takeLast(120)
         if (!known.containsMatchIn(name)) {
-            val end = ending(c.contentResolver.getType(u)) ?: ending(said) ?: throw Stop("$name: Shorui doesn't know this kind of file.")
+            val end = ending(c.contentResolver.getType(u)) ?: ending(said) ?: throw Stop(t("{name}: Shorui doesn't know this kind of file.", "name" to name))
             name += ".$end"
         }
-        name = name.trimStart('.').ifEmpty { "Book" }
+        name = name.trimStart('.').ifEmpty { t("Book||file name") }
         val dir = File(own(c), UUID.randomUUID().toString())
         if (!dir.mkdirs()) throw full()
         val to = File(dir, name)
         try {
-            val input = c.contentResolver.openInputStream(u) ?: throw Exception("$name can't be read.")
+            val input = c.contentResolver.openInputStream(u) ?: throw Exception(t("{name} can't be read.", "name" to name))
             input.use { i ->
                 to.outputStream().use { o ->
                     val b = ByteArray(1 shl 16)
@@ -167,7 +202,7 @@ object Files {
                         val n = i.read(b)
                         if (n < 0) break
                         all += n
-                        if (all > MOST) throw Stop("$name is too large.")
+                        if (all > MOST) throw Stop(t("{name} is too large.", "name" to name))
                         try { o.write(b, 0, n) } catch (_: IOException) { throw full() }
                     }
                 }

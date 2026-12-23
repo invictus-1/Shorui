@@ -1,6 +1,6 @@
 // Starts the page, and switches between the shelf and the open book.
 
-import { LOCK, api, backFromPopup, closePopup, droid, insets, say, tell, trouble } from './lib.js';
+import { LOCK, api, backFromPopup, closePopup, droid, insets, say, t, tell, trouble } from './lib.js';
 import * as reader from './reader.js';
 import * as shelf from './shelf.js';
 
@@ -15,6 +15,7 @@ async function read(id) {
       show('shelf');
       await shelf.refresh();
       shelf.focus();
+      renew();
     });
   } catch (e) {
     if (!reader.isOpen()) show('shelf');
@@ -28,6 +29,14 @@ const back = () => {
   else if (!backFromPopup() && droid && !shelf.back()) tell('leave');
 };
 
+/** The phone speaks another language now. The page follows once no book and nothing else is open. */
+let stale = false;
+async function renew() {
+  if (!stale || reader.prefs.get('lang') !== 'auto' || places.shelf.hidden || document.querySelector('.popup')) return;
+  await reader.saveSettings().catch(() => {});
+  if (!places.shelf.hidden && !document.querySelector('.popup')) shelf.renew();
+}
+
 // What Shorui's window has to say.
 window.shorui = (e) => {
   if (e.type === 'shelf') shelf.news(e);
@@ -38,6 +47,7 @@ window.shorui = (e) => {
   else if (e.type === 'back') back();
   else if (e.type === 'turn') reader.turn(e.by);
   else if (e.type === 'update') shelf.update(e);
+  else if (e.type === 'language') { stale = true; renew(); }
   else if (e.type === 'insets') {
     Object.assign(insets, { top: e.top, bottom: e.bottom });
     for (const k of ['top', 'bottom', 'left', 'right', 'cut']) document.documentElement.style.setProperty('--' + k, e[k] + 'px');
@@ -61,18 +71,20 @@ function key(e) {
 
 addEventListener('keydown', key);
 // Whatever couldn't be done says so.
-addEventListener('unhandledrejection', (e) => { say(e.reason?.message ?? 'Something went wrong.'); trouble(e.reason); });
+addEventListener('unhandledrejection', (e) => { say(e.reason?.message ?? t('Something went wrong.')); trouble(e.reason); });
 // Without an error in it, it's only the browser that was late with a layout.
 addEventListener('error', (e) => { if (e.error) trouble(e.error); });
 if (!droid) addEventListener('pointermove', (e) => reader.nearEdge(e.clientY));
 addEventListener('contextmenu', (e) => { if (!e.target.matches('input, textarea')) e.preventDefault(); });
 
 async function start() {
+  if (!droid) document.title = t('Books');
   if (LOCK.includes('scripts')) await api('loose');
   reader.onKey(windowKey);
   await reader.loadSettings();
   shelf.start(read, reader.prefs, reader.allSettings);
   await shelf.refresh();
+  shelf.resume();
   tell('ready');
   shelf.look();
 }

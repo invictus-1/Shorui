@@ -1,7 +1,7 @@
 // Shows a PDF: its pages below each other, as pictures from src/books/pdf.rs, with their text beside
 // them for selecting. Places on a page are in points from its top left corner.
 
-import { api, closePopup, droid, el } from './lib.js';
+import { api, closePopup, droid, el, pageName } from './lib.js';
 
 const GAP = 10;
 /** Dots per point of the first picture of a page. Closer up, what is in sight gets a sharper one. */
@@ -90,6 +90,7 @@ export class Sheets {
   goProgress(p) { const at = p * this.pages, i = Math.min(this.pages - 1, Math.floor(at)); return this.go({ chapter: i, offset: p >= 1 ? 1000 : Math.round((at - i) * 1000) }); }
   mark() {}
   idPage() { return 0; }
+  /** Kept with a bookmark, so always English. */
   snippet() { return `Page ${this.shown[0] + 1}`; }
 
   /** offset: how far down the page, in thousandths. */
@@ -221,7 +222,7 @@ export class Sheets {
       if (this.live.has(i)) continue;
       const over = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       over.setAttribute('preserveAspectRatio', 'none');
-      const l = { box: el('div', { className: 'leaf', role: 'img', 'aria-label': `Page ${i + 1}` }), over, has: 0 };
+      const l = { box: el('div', { className: 'leaf', role: 'img', 'aria-label': pageName(i) }), over, has: 0 };
       l.box.append(over);
       this.live.set(i, l);
       this.put(i, l);

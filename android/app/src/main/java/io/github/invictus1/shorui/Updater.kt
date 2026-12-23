@@ -57,7 +57,7 @@ class Updater(private val activity: Activity, private val page: (JSONObject) -> 
     private fun ask(i: Intent) = try { activity.startActivity(i) } catch (e: Exception) {
         busy = false
         Native.problem(Problem.UPDATE_START, 0)
-        notify("error", e.message ?: "not installed")
+        notify("error", e.message ?: t("not installed"))
     }
 
     @Volatile private var busy = false
@@ -123,7 +123,7 @@ class Updater(private val activity: Activity, private val page: (JSONObject) -> 
             }
             val save = JSONObject().put("checked", System.currentTimeMillis() / 1000).put("latest", version).put("apk", apk)
             data.mkdirs()
-            try { state.writeText(save.toString()) } catch (e: IOException) { throw Stop(e.message ?: "can't save", Problem.SAVE) }
+            try { state.writeText(save.toString()) } catch (e: IOException) { throw Stop(e.message ?: t("can't save"), Problem.SAVE) }
             when {
                 newer(version, current) && apk.isNotEmpty() -> notify("available", version)
                 !quiet -> notify("current", current)
@@ -140,7 +140,7 @@ class Updater(private val activity: Activity, private val page: (JSONObject) -> 
         val saved = saved()
         val version = saved.optString("latest")
         val url = saved.optString("apk")
-        if (url.isEmpty() || !allowed(url)) { notify("error", "no update to install"); return }
+        if (url.isEmpty() || !allowed(url)) { notify("error", t("no update to install")); return }
         busy = true
         thread {
             val apk = File(activity.cacheDir, "Shorui.apk")
@@ -168,17 +168,17 @@ class Updater(private val activity: Activity, private val page: (JSONObject) -> 
 
     /** Shorui, the version GitHub named, signed by the key this install was signed with. */
     private fun verify(apk: File, version: String) {
-        val theirs = archiveInfo(apk.path, 0) ?: throw Exception("the download is not an APK")
-        if (theirs.packageName != activity.packageName) throw Exception("the download is not Shorui")
-        if (theirs.versionName != version) throw Exception("the download is version ${theirs.versionName}, not $version")
+        val theirs = archiveInfo(apk.path, 0) ?: throw Exception(t("the download is not an APK"))
+        if (theirs.packageName != activity.packageName) throw Exception(t("the download is not Shorui"))
+        if (theirs.versionName != version) throw Exception(t("the download is version {got}, not {version}", "got" to theirs.versionName.toString(), "version" to version))
         // Before Android 9 there is no safe way to read the download's signature here. Android
         // itself refuses an update that isn't signed with this install's key, on every version.
         if (Build.VERSION.SDK_INT < 28) return
         val flags = PackageManager.GET_SIGNING_CERTIFICATES
-        val mine = packageInfo(activity.packageName, flags)?.signingInfo ?: throw Exception("can't read this install's signature")
-        val got = archiveInfo(apk.path, flags)?.signingInfo ?: throw Exception("the download is not signed")
+        val mine = packageInfo(activity.packageName, flags)?.signingInfo ?: throw Exception(t("can't read this install's signature"))
+        val got = archiveInfo(apk.path, flags)?.signingInfo ?: throw Exception(t("the download is not signed"))
         fun certs(s: android.content.pm.SigningInfo) = s.apkContentsSigners.map { it.toByteArray().toList() }.toSet()
-        if (certs(got) != certs(mine)) throw Exception("the download is not signed with Shorui's key")
+        if (certs(got) != certs(mine)) throw Exception(t("the download is not signed with Shorui's key"))
     }
 
     private fun commit(apk: File) {
@@ -222,7 +222,7 @@ class Updater(private val activity: Activity, private val page: (JSONObject) -> 
                         else -> Native.problem(Problem.UPDATE_START, 0)
                     }
                     val why = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
-                    notify("error", if (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, 0) == PackageInstaller.STATUS_FAILURE_ABORTED) "cancelled" else (why ?: "not installed"))
+                    notify("error", if (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, 0) == PackageInstaller.STATUS_FAILURE_ABORTED) "cancelled" else (why ?: t("not installed")))
                 }
             }
         }
@@ -235,12 +235,12 @@ class Updater(private val activity: Activity, private val page: (JSONObject) -> 
     private fun notify(what: String, about: String, more: String = "") {
         val e = JSONObject().put("type", "update")
         when (what) {
-            "available" -> e.put("found", about).put("offer", true).put("text", "Shorui $about is out.")
-            "current" -> e.put("text", "This is the newest version.")
-            "downloading" -> e.put("text", "Downloading, $more%")
-            "verifying" -> e.put("text", "Checking the download")
+            "available" -> e.put("found", about).put("offer", true).put("text", t("Shorui {version} is out.", "version" to about))
+            "current" -> e.put("text", t("This is the newest version."))
+            "downloading" -> e.put("text", t("Downloading, {n}%", "n" to more))
+            "verifying" -> e.put("text", t("Checking the download"))
             else -> {
-                val why = if (about == "cancelled") "Not updated." else "No luck: $about"
+                val why = if (about == "cancelled") t("Not updated.") else t("No luck: {why}", "why" to about)
                 e.put("text", why)
                 page(JSONObject().put("type", "say").put("text", why))
             }
@@ -276,7 +276,7 @@ class Updater(private val activity: Activity, private val page: (JSONObject) -> 
     private fun get(url: String): ByteArray {
         val c = connect(url)
         try {
-            if (c.responseCode != 200) throw Stop("GitHub answered ${c.responseCode}", Problem.ANSWER, c.responseCode)
+            if (c.responseCode != 200) throw Stop(t("GitHub answered {code}", "code" to c.responseCode), Problem.ANSWER, c.responseCode)
             return c.inputStream.use { it.readBytes() }
         } finally { c.disconnect() }
     }
@@ -284,7 +284,7 @@ class Updater(private val activity: Activity, private val page: (JSONObject) -> 
     private fun download(url: String, to: File, progress: (Int) -> Unit) {
         val c = connect(url)
         try {
-            if (c.responseCode != 200) throw Stop("download failed (${c.responseCode})", Problem.UPDATE_DOWNLOAD, c.responseCode)
+            if (c.responseCode != 200) throw Stop(t("download failed ({code})", "code" to c.responseCode), Problem.UPDATE_DOWNLOAD, c.responseCode)
             val total = c.contentLengthLong
             var got = 0L
             var shown = -1
@@ -295,15 +295,15 @@ class Updater(private val activity: Activity, private val page: (JSONObject) -> 
                     while (true) {
                         val n = input.read(buf)
                         if (n < 0) break
-                        try { out.write(buf, 0, n) } catch (e: IOException) { throw Stop(e.message ?: "can't save the download", Problem.UPDATE_SAVE) }
+                        try { out.write(buf, 0, n) } catch (e: IOException) { throw Stop(e.message ?: t("can't save the download"), Problem.UPDATE_SAVE) }
                         got += n
                         val pct = if (total > 0) (got * 100 / total).toInt() else 0
                         if (pct != shown) { shown = pct; progress(pct) }
                     }
                 }
             }
-            if (total > 0 && got != total) throw Exception("download cut off")
-            if (!part.renameTo(to)) throw Stop("can't save the download", Problem.UPDATE_SAVE)
+            if (total > 0 && got != total) throw Exception(t("download cut off"))
+            if (!part.renameTo(to)) throw Stop(t("can't save the download"), Problem.UPDATE_SAVE)
         } finally { c.disconnect() }
     }
 

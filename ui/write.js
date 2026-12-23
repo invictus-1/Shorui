@@ -1,6 +1,6 @@
 // Changing the words of a book, and text over the pages of a comic (src/books/edit.rs).
 
-import { el } from './lib.js';
+import { el, t } from './lib.js';
 
 /** Paragraphs and the like: what can be edited at once. */
 export const BLOCKS = 'p, h1, h2, h3, h4, h5, h6, li, dt, dd, blockquote, td, th, figcaption, caption, pre, div, section, article';
@@ -42,7 +42,7 @@ export function editor(inside, isXml) {
     if (n.nodeType === 3 || n.nodeType === 4) return document.createTextNode(n.data.replace(/\s*\n\s*/g, ' '));
     if (n.nodeType !== 1) return null;
     if (!KEPT.has(n.localName)) {
-      const chip = el('span', { className: 'chip', contentEditable: 'false' }, n.localName === 'img' ? 'picture' : n.textContent.trim().slice(0, 24) || n.localName);
+      const chip = el('span', { className: 'chip', contentEditable: 'false' }, n.localName === 'img' ? t('picture') : n.textContent.trim().slice(0, 24) || n.localName);
       from.set(chip, n);
       return chip;
     }
@@ -51,7 +51,7 @@ export function editor(inside, isXml) {
     e.append(...[...n.childNodes].map(copy).filter(Boolean));
     return e;
   };
-  const box = el('div', { className: 'write', contentEditable: 'true', role: 'textbox', 'aria-multiline': 'true', 'aria-label': 'Paragraph', spellcheck: false }, [...parse(inside, isXml).childNodes].map(copy).filter(Boolean));
+  const box = el('div', { className: 'write', contentEditable: 'true', role: 'textbox', 'aria-multiline': 'true', 'aria-label': t('Paragraph'), spellcheck: false }, [...parse(inside, isXml).childNodes].map(copy).filter(Boolean));
   box.addEventListener('paste', (e) => { e.preventDefault(); document.execCommand('insertText', false, e.clipboardData.getData('text/plain').replace(/\s*\n\s*/g, ' ')); });
   box.addEventListener('drop', (e) => e.preventDefault());
   box.addEventListener('click', (e) => e.preventDefault());
@@ -86,9 +86,9 @@ const font = (size) => `600 ${size}px ${FACE}`;
 const WIDE = /[⺀-鿿가-힯豈-﫿＀-｠]/;
 
 /** Breaks a text into lines of this width. Null if a word is too long for it. */
-function lines(c, t, width) {
+function lines(c, words, width) {
   const out = [];
-  for (const part of t.split('\n')) {
+  for (const part of words.split('\n')) {
     let line = '';
     for (const w of part.match(/[⺀-鿿가-힯豈-﫿＀-｠]|\s+|[^\s⺀-鿿가-힯豈-﫿＀-｠]+/g) ?? ['']) {
       if (line && c.measureText((line + w).trim()).width > width) {
@@ -132,7 +132,7 @@ export function paint(c, width, height, boxes) {
     c.fillStyle = b.ink;
     c.textAlign = 'center';
     c.textBaseline = 'middle';
-    l.forEach((t, i) => c.fillText(t, x + w / 2, y + h / 2 + (i - (l.length - 1) / 2) * size * 1.18));
+    l.forEach((line, i) => c.fillText(line, x + w / 2, y + h / 2 + (i - (l.length - 1) / 2) * size * 1.18));
     c.restore();
   }
 }
