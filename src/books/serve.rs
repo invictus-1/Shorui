@@ -117,7 +117,10 @@ impl Shared {
     /// Puts a PDF into the one that is open, before page `at`.
     pub fn insert(&self, file: &std::path::Path, at: u32) {
         let pdf = self.pdf.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let Some(pdf) = pdf else { return };
+        let Some(pdf) = pdf else {
+            // On a phone Shorui may have been ended meanwhile.
+            return self.wish(Wish::Event(json!({"type": "say", "text": "Nothing was inserted, because the PDF isn't open any more."})));
+        };
         self.wish(Wish::Event(match pdf.insert(file, at) {
             Ok(v) => json!({"type": "pdf", "id": pdf.id, "at": at, "now": v}),
             Err(e) => json!({"type": "say", "text": e}),

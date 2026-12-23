@@ -66,6 +66,7 @@ class MainActivity : Activity() {
     private var notes = ""
     private var out = ""
     private var insertAt = 0
+    private val keptNotes by lazy { File(cacheDir, "notes to save") }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -85,7 +86,19 @@ class MainActivity : Activity() {
         startWeb()
         // After a turn of the screen the same intent comes again.
         if (state == null) open(intent)
+        else {
+            out = state.getString("out", "")
+            notes = try { keptNotes.readText() } catch (e: Exception) { "" }
+        }
         updater.daily()
+    }
+
+    /** Android may end Shorui while the window for saving is open. The answer then comes to a new one. */
+    override fun onSaveInstanceState(state: Bundle) {
+        super.onSaveInstanceState(state)
+        state.putString("out", out)
+        // Too long for the state itself.
+        if (notes.isNotEmpty()) try { keptNotes.writeText(notes) } catch (e: Exception) { keptNotes.delete() }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -354,6 +367,11 @@ class MainActivity : Activity() {
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(code, result, data)
+        val text = notes
+        if (code == NOTES) {
+            notes = ""
+            keptNotes.delete()
+        }
         if (result != RESULT_OK || data == null) return
         when (code) {
             FILES -> {
@@ -372,7 +390,8 @@ class MainActivity : Activity() {
                 val from = File(out)
                 work.execute {
                     try {
-                        contentResolver.openOutputStream(to, "w")!!.use { o -> from.inputStream().use { it.copyTo(o) } }
+                        // "t": what is longer in an older file there goes. So first see that there is a copy.
+                        from.inputStream().use { i -> contentResolver.openOutputStream(to, "wt")!!.use { i.copyTo(it) } }
                         say("Saved.")
                     } catch (e: Exception) {
                         Native.problem(Problem.SAVE, 0)
@@ -395,10 +414,10 @@ class MainActivity : Activity() {
                 }
             }
             NOTES -> data.data?.let { to ->
-                val text = notes
                 work.execute {
                     try {
-                        contentResolver.openOutputStream(to, "w")!!.use { it.write(text.toByteArray()) }
+                        if (text.isEmpty()) throw java.io.IOException()
+                        contentResolver.openOutputStream(to, "wt")!!.use { it.write(text.toByteArray()) }
                         say("Saved.")
                     } catch (e: Exception) {
                         Native.problem(Problem.SAVE, 0)
