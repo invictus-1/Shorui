@@ -6,7 +6,7 @@ use std::{
 };
 
 use super::{
-    doc::{Align, Block, Cell, Doc, Inline, Picture, Shown, Style, Table, plain},
+    doc::{Align, Block, Cell, Doc, Inline, LONGEST_LINK, Picture, Shown, Style, Table, plain},
     to_book::{drawn, safe_svg, sniff},
     to_text::{blank, web, words},
 };
@@ -405,6 +405,9 @@ impl<'a> Reader<'a> {
     /// What a link on a page means: a web address, or "#" and the name of a place in the book.
     fn target(&self, page: &str, href: &str) -> Option<String> {
         let href = href.trim();
+        if href.len() > LONGEST_LINK {
+            return None;
+        }
         if let Some(w) = web(href) {
             return Some(w);
         }

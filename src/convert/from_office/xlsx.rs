@@ -789,6 +789,29 @@ mod tests {
         assert_eq!((t.head, t.rows[3][0].across, d.hidden), (1, 2, [1, 1, 1]));
     }
 
+    /// One long address isn't copied for every cell that has it.
+    #[test]
+    fn a_long_address_stays_away() {
+        let text = |n: usize| {
+            let rels = format!(r#"<Relationships><Relationship Id="h" Type="x/hyperlink" Target="https://a.b/{}" TargetMode="External"/></Relationships>"#, "x".repeat(n));
+            let rows: String = (1..=1000).map(|r| format!(r#"<row r="{r}"><c r="A{r}"><v>7</v></c></row>"#)).collect();
+            let links: String = (1..=1000).map(|r| format!(r#"<hyperlink ref="A{r}" r:id="h"/>"#)).collect();
+            let d = made(
+                "a.xlsx",
+                &[
+                    ("xl/workbook.xml", r#"<workbook><sheets><sheet name="One" sheetId="1" r:id="a"/></sheets></workbook>"#),
+                    ("xl/_rels/workbook.xml.rels", r#"<Relationships><Relationship Id="a" Type="x/worksheet" Target="s1.xml"/></Relationships>"#),
+                    ("xl/s1.xml", &format!("<worksheet><sheetData>{rows}</sheetData><hyperlinks>{links}</hyperlinks></worksheet>")),
+                    ("xl/_rels/s1.xml.rels", &rels),
+                ],
+            );
+            format!("{:?}", d.unwrap().blocks)
+        };
+        assert!(text(10).contains("https://a.b/x"));
+        let long = text(100_000);
+        assert!(long.len() < 10 << 20 && !long.contains("https://"));
+    }
+
     #[test]
     fn places() {
         assert_eq!((place("A1"), place("$AB$12"), place("A0"), place("12"), place("ZZZZZZZZZ1")), (Some((0, 0)), Some((11, 27)), None, None, None));

@@ -542,7 +542,7 @@ impl<'a> Web<'a> {
                 if self.in_note && href.starts_with('#') && e.text().chars().count() < 8 {
                     return;
                 }
-                let link = Some(href).filter(|h| !h.is_empty() && *h != "#").map(Rc::from);
+                let link = Some(href).filter(|h| !h.is_empty() && *h != "#" && h.len() <= LONGEST_LINK).map(Rc::from);
                 let look = Look { under: None, ..look };
                 self.with(e, look, link, |w, e| w.kids(e));
             }
@@ -1031,6 +1031,15 @@ mod tests {
         std::fs::write(dir.join("own/a.md"), "Text\n\n![](<a-pictures/p 1.png>)\n").unwrap();
         assert_eq!(super::super::markdown(&dir.join("own/a.md")).unwrap().pictures.len(), 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One long address isn't copied for every paragraph under it.
+    #[test]
+    fn a_long_address_stays_away() {
+        let page = |n: usize| format!("{:?}", doc(&format!("<a href=\"https://example.com/{}\">{}</a>", "x".repeat(n), "<p>words</p>".repeat(2000))));
+        let long = page(100_000);
+        assert!(long.len() < 10 << 20 && long.matches("words").count() == 2000);
+        assert!(page(100).contains("https://example.com/"));
     }
 
     #[test]

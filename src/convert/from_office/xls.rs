@@ -217,7 +217,7 @@ fn link(r: &[u8]) -> Option<String> {
         return None;
     }
     let len = n32(r, at + 16)? as usize;
-    Some(wide(r.get(at + 20..)?, len / 2).split('\0').next()?.to_string())
+    Some(wide(r.get(at + 20..)?, len / 2).split('\0').next()?.to_string()).filter(|t| t.len() <= LONGEST_LINK)
 }
 
 pub fn read(ole: &Ole) -> Result<Doc, String> {

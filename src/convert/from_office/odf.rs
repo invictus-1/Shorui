@@ -516,7 +516,7 @@ impl Odf<'_> {
                     n.upper = s.upper.unwrap_or(n.upper);
                     if k.name == "a" {
                         // Links to headings look like "#Name|outline" and lead nowhere else.
-                        n.link = k.attr("href").map(|h| h.split("|outline").next().unwrap_or(h).into());
+                        n.link = k.attr("href").filter(|h| h.len() <= LONGEST_LINK).map(|h| h.split("|outline").next().unwrap_or(h).into());
                     }
                     self.line(k, &n)?;
                 }

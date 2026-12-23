@@ -18,6 +18,10 @@ pub struct Doc {
     pub hidden: [usize; 3],
 }
 
+/// The longest address of a link. A document can have one link around thousands of paragraphs, and
+/// each gets its own copy. Of a longer one, only the words stay.
+pub const LONGEST_LINK: usize = 4000;
+
 /// JPEG, PNG, GIF, WebP, BMP or SVG, exactly as it was in the file.
 #[derive(Clone, Debug)]
 pub struct Picture {

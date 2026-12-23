@@ -144,6 +144,9 @@ fn rels(zip: &Zip, of: &str) -> HashMap<String, Rel> {
     for r in zip.read_xml(&file).iter().flat_map(|x| x.all("Relationship")) {
         let (Some(id), Some(target)) = (r.attr("Id"), r.attr("Target")) else { continue };
         let outside = r.attr("TargetMode").is_some_and(|m| m.eq_ignore_ascii_case("external"));
+        if outside && target.len() > super::doc::LONGEST_LINK {
+            continue;
+        }
         let kind = r.attr("Type").and_then(|t| t.rsplit('/').next()).unwrap_or("").to_string();
         let target = if outside { target.to_string() } else { resolve(of, &unquote(target)) };
         out.insert(id.to_string(), Rel { kind, target, outside });

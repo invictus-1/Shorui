@@ -1232,7 +1232,7 @@ pub fn field_link(code: &str) -> Option<String> {
         rest = r.trim_start();
     }
     let has = |s: &str| words.iter().position(|w| w.0.eq_ignore_ascii_case(s));
-    match words.first()?.0.to_uppercase().as_str() {
+    let to = match words.first()?.0.to_uppercase().as_str() {
         "HYPERLINK" => {
             let place = has("\\l").and_then(|i| words.get(i + 1)).map(|w| w.0);
             let to = words.get(1).filter(|w| w.1 || !w.0.starts_with('\\')).map(|w| w.0).filter(|w| !w.is_empty());
@@ -1244,7 +1244,8 @@ pub fn field_link(code: &str) -> Option<String> {
         }
         "REF" if has("\\h").is_some() => words.get(1).map(|w| format!("#{}", w.0)),
         _ => None,
-    }
+    };
+    to.filter(|t| t.len() <= LONGEST_LINK)
 }
 
 /// Letters of Windows' picture fonts. Those without a twin elsewhere are left out.
@@ -1322,6 +1323,7 @@ mod tests {
         assert_eq!(field_link(" HYPERLINK \"https://a.b/c d\" \\o \"tip\" "), Some("https://a.b/c d".into()));
         assert_eq!(field_link("HYPERLINK \\l \"_Toc1\""), Some("#_Toc1".into()));
         assert_eq!(field_link("PAGE"), None);
+        assert_eq!(field_link(&format!("HYPERLINK \"https://a.b/{}\"", "x".repeat(LONGEST_LINK))), None);
         assert_eq!((symbol("Symbol", 0xf061), symbol("Symbol", 0xb7), symbol("Wingdings", 0xfc), symbol("Symbol", 0xae), symbol("Symbol", 0xfe)), (Some('α'), Some('•'), Some('✓'), Some('→'), Some('⎭')));
     }
 
