@@ -1,6 +1,9 @@
 //! For tests: a folder of their own in place of the user's, and made-up PDFs.
 
-use std::{path::PathBuf, sync::OnceLock};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard, OnceLock},
+};
 
 /// Settings, kept scans and made-up files go here, in the build folder. Call it before anything looks for them.
 pub fn folder() -> PathBuf {
@@ -18,12 +21,14 @@ pub fn folder() -> PathBuf {
     .clone()
 }
 
-/// A PDFium for the worker alone: another test uses the usual one on its own thread, and it can't do two things
-/// at once.
+/// PDFium is there once, and can't do two things at once: tests that use it take turns.
+pub fn turn() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn pdfium() -> PathBuf {
-    let own = folder().join("pdfium-worker.dll");
-    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/pdfium/pdfium.dll"), &own).unwrap();
-    own
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/pdfium/pdfium.dll")
 }
 
 /// What a page of a made-up PDF shows.

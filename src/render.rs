@@ -890,8 +890,10 @@ fn run(
     };
     #[cfg(all(test, windows))]
     let lib = { drop(lib); crate::testing::pdfium() };
-    let bindings = match Pdfium::bind_to_library(&lib) {
-        Ok(b) => b,
+    let pdfium = match Pdfium::bind_to_library(&lib) {
+        Ok(b) => Pdfium::new(b),
+        // Only in the tests: another one has loaded it. This takes the same one.
+        Err(PdfiumError::PdfiumLibraryBindingsAlreadyInitialized) => Pdfium::default(),
         Err(e) => {
             shorui_problems::no_engine();
             let _ = out.send(Resp::Fatal(format!("Can't load {}. {e}", lib.file_name().unwrap_or_default().to_string_lossy())));
@@ -900,7 +902,7 @@ fn run(
         }
     };
     // Leaked on purpose: documents borrow the library for the life of the process.
-    let pdfium: &'static Pdfium = Box::leak(Box::new(Pdfium::new(bindings)));
+    let pdfium: &'static Pdfium = Box::leak(Box::new(pdfium));
     let mut w = Worker {
         pdfium,
         docs: HashMap::new(),
@@ -1849,6 +1851,16 @@ mod tests {
     struct Desk {
         turn: MutexGuard<'static, (Sender<Req>, Receiver<Resp>, Arc<Gens>)>,
         id: DocId,
+        _pdfium: MutexGuard<'static, ()>,
+    }
+
+    /// The next one may use PDFium when the worker is done with it.
+    impl Drop for Desk {
+        fn drop(&mut self) {
+            let _ = self.turn.0.send(Req::Close { id: self.id });
+            let _ = self.turn.0.send(Req::Undo { id: self.id });
+            while self.turn.1.recv_timeout(Duration::from_secs(60)).is_ok_and(|r| !matches!(r, Resp::EditDone { .. })) {}
+        }
     }
 
     impl Desk {
@@ -1858,12 +1870,13 @@ mod tests {
             static WORKER: OnceLock<Mutex<Worker>> = OnceLock::new();
             static ID: AtomicU64 = AtomicU64::new(1);
             testing::folder();
+            let pdfium = testing::turn();
             let worker = WORKER.get_or_init(|| {
                 let gens = Arc::new(Gens::default());
                 let (req, resp) = spawn(egui::Context::default(), gens.clone(), Kind::Windows);
                 Mutex::new((req, resp, gens))
             });
-            let desk = Self { turn: worker.lock().unwrap_or_else(|e| e.into_inner()), id: ID.fetch_add(1, Ordering::Relaxed) };
+            let desk = Self { turn: worker.lock().unwrap_or_else(|e| e.into_inner()), id: ID.fetch_add(1, Ordering::Relaxed), _pdfium: pdfium };
             desk.turn.1.try_iter().for_each(drop);
             desk.turn.2.ocr.store(false, Ordering::Relaxed);
             desk.ask(Req::Open { id: desk.id, path: path.into(), password: None });

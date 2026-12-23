@@ -193,6 +193,36 @@ pub fn check(asked: bool, tx: Sender<Update>, ctx: egui::Context) {
 
 const FOLDER: &str = "Shorui-update-";
 
+/// Takes away the setups that earlier updates left in `temp`: they were still running when Shorui closed. A name
+/// and an age alone don't make a folder ours: only those filled exactly as `download` does it, and older than an
+/// hour.
+pub fn sweep(temp: &Path) {
+    use std::os::windows::fs::MetadataExt;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let real = |m: &std::fs::Metadata| m.file_attributes() & 0x400 == 0;
+    let aged = |m: &std::fs::Metadata| m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|age| age.as_secs() > 3600));
+    for old in std::fs::read_dir(temp).into_iter().flatten().flatten() {
+        let name = old.file_name().to_string_lossy().into_owned();
+        let ours = name.strip_prefix(FOLDER).and_then(|n| n.split_once('-')).is_some_and(|(pid, stamp)| digits(pid) && digits(stamp));
+        if !ours || !old.path().symlink_metadata().is_ok_and(|m| m.is_dir() && real(&m) && aged(&m)) {
+            continue;
+        }
+        let inside: Vec<_> = std::fs::read_dir(old.path()).into_iter().flatten().flatten().collect();
+        let setup = |f: &std::fs::DirEntry| {
+            let name = f.file_name().to_string_lossy().into_owned();
+            let version = name.strip_prefix("Shorui-Setup-").and_then(|v| v.strip_suffix(".exe")).and_then(number);
+            version.is_some() && f.path().symlink_metadata().is_ok_and(|m| m.is_file() && real(&m))
+        };
+        if inside.len() > 1 || !inside.iter().all(setup) {
+            continue;
+        }
+        for f in inside {
+            let _ = std::fs::remove_file(f.path());
+        }
+        let _ = std::fs::remove_dir(old.path());
+    }
+}
+
 /// Downloads the newest setup to a new folder in TEMP and checks it.
 pub fn download(tx: Sender<Update>, ctx: egui::Context) {
     std::thread::spawn(move || {
@@ -201,7 +231,7 @@ pub fn download(tx: Sender<Update>, ctx: egui::Context) {
         let mut made = Vec::new();
         let result = fetch(&folder, &mut made);
         // A failed download leaves nothing behind: only what this run made goes, the newest first. (A good one
-        // stays until the setup has run; Windows clears %TEMP% in time.)
+        // stays until the setup has run; see `sweep`.)
         if result.is_err() {
             for path in made.iter().rev() {
                 let _ = if *path == folder { std::fs::remove_dir(path) } else { std::fs::remove_file(path) };
@@ -212,7 +242,6 @@ pub fn download(tx: Sender<Update>, ctx: egui::Context) {
     });
 }
 
-// A directory prefix and its age do not establish ownership of the files inside it.
 /// `made`: the folder and file this run made, for `download` to take away if it fails.
 fn fetch(folder: &Path, made: &mut Vec<PathBuf>) -> Result<(String, Verified), String> {
     let release = latest(true)?.filter(|r| is_newer(&r.version)).ok_or("There is nothing newer to install.")?;
@@ -310,6 +339,36 @@ mod tests {
         assert!(genuine(&setup, &sig, VERSION));
         assert!(!genuine(&setup, &sig, "99.0.0"), "another version");
         assert!(!genuine(&setup[1..], &sig, VERSION), "another file");
+    }
+
+    #[test]
+    fn only_old_setups_of_our_own_are_swept() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let temp = std::env::temp_dir().join(format!("reader-sweep-{}", std::process::id()));
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        let make = |name: &str, files: &[&str], aged: bool| {
+            let dir = temp.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in files {
+                std::fs::write(dir.join(f), "sample").unwrap();
+            }
+            if aged {
+                std::fs::File::options().write(true).custom_flags(0x0200_0000).open(&dir).unwrap().set_modified(old).unwrap();
+            }
+            dir
+        };
+        let goes = [make("Shorui-update-12-345", &["Shorui-Setup-1.5.1.exe"], true), make("Shorui-update-12-346", &[], true)];
+        let stays = [
+            make("Shorui-update-12-347", &["Shorui-Setup-1.5.1.exe"], false),
+            make("Shorui-update-12-348", &["Shorui-Setup-1.5.1.exe", "mine.txt"], true),
+            make("Shorui-update-12-349", &["mine.txt"], true),
+            make("Shorui-update-notes", &["Shorui-Setup-1.5.1.exe"], true),
+        ];
+        sweep(&temp);
+        assert!(goes.iter().all(|d| !d.exists()));
+        assert!(stays.iter().all(|d| d.exists()));
+        assert!(stays[1].join("mine.txt").exists() && stays[1].join("Shorui-Setup-1.5.1.exe").exists());
+        std::fs::remove_dir_all(&temp).unwrap();
     }
 
     #[test]

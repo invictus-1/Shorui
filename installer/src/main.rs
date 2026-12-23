@@ -36,7 +36,7 @@ use windows::{
             SHCNF_IDLIST, SHChangeNotify, SHGetKnownFolderPath, SetWindowSubclass, ShellLink,
         },
         UI::WindowsAndMessaging::{
-            IDYES, MB_OK, MB_YESNO, MESSAGEBOX_STYLE, MessageBoxW, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+            IDYES, MB_ICONINFORMATION, MB_OK, MB_YESNO, MESSAGEBOX_STYLE, MessageBoxW, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
             SetWindowPos, WM_NCCALCSIZE,
         },
     },
@@ -539,23 +539,49 @@ fn uninstall_as(o: &Opts, admin: bool, progress: &dyn Fn(&str, f32)) -> Result<S
     Ok(left)
 }
 
-/// A running exe can't be deleted, but it can be moved. The uninstaller steps aside into Windows'
-/// folder for temporary files, where Seikatsu or Windows' own cleaning takes it. Its folder goes if
+/// A running exe can't be deleted, but it can be moved, on the same drive. The uninstaller steps aside into
+/// Windows' folder for temporary files, where Seikatsu or Windows' own cleaning takes it. Its folder goes if
 /// (and only if) nothing else is left in it.
 fn step_aside(dir: &Path) {
+    // The second one for a Temp on another drive.
+    let local = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Temp"));
+    leave(dir, &[Some(std::env::temp_dir()), local].into_iter().flatten().collect::<Vec<_>>());
+}
+
+fn leave(dir: &Path, temps: &[PathBuf]) {
     let uninstaller = dir.join("uninstall.exe");
     // The window may have been open for a while since the last look.
     if !std::path::absolute(&uninstaller).is_ok_and(|u| forget::no_links(&u)) || forget::is_link(&uninstaller) {
         return;
     }
     if std::fs::remove_file(&uninstaller).is_err() {
-        let target = std::env::temp_dir().join(format!("shorui-uninstalled-{}.tmp", std::process::id()));
-        if forget::no_links(&target) {
-            // SAFETY: MoveFileW refuses an existing target. Both strings live until it returns.
-            let _ = unsafe { windows::Win32::Storage::FileSystem::MoveFileW(&HSTRING::from(uninstaller.as_os_str()), &HSTRING::from(target.as_os_str())) };
-        }
+        // Seikatsu's cleaning knows files with this name. Temp itself may be a link: this has no more rights
+        // than any program of the user's (see `main`).
+        let time = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis());
+        let name = format!("shorui-uninstalled-{}{time}.tmp", std::process::id());
+        let _ = temps.iter().any(|t| std::fs::rename(&uninstaller, t.join(&name)).is_ok());
     }
     let _ = std::fs::remove_dir(dir);
+}
+
+/// Where Windows has Shorui registered, if it is still there.
+fn registered() -> Option<PathBuf> {
+    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+    let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey(UNINSTALL_KEY).ok()?;
+    let dir = PathBuf::from(key.get_value::<String, _>("InstallLocation").ok()?);
+    belongs_here(&dir, Some(&dir)).then_some(dir)
+}
+
+/// The folder to work in: the one asked for, the one the uninstaller lives in, where Shorui is already, or the
+/// usual one.
+fn folder(args: &[String], own: Option<PathBuf>, registered: impl FnOnce() -> Option<PathBuf>) -> PathBuf {
+    let asked = args.iter().position(|a| a == "--dir").and_then(|i| args.get(i + 1)).map(PathBuf::from);
+    asked.or(own).or_else(registered).unwrap_or_else(default_dir)
+}
+
+/// Chosen "Run as administrator": whether to say so, and the exit code. A silent call only gets the code.
+fn refusal(raised: bool, silent: bool) -> Option<(bool, i32)> {
+    raised.then_some((!silent, i32::from(silent)))
 }
 
 // ------------------------------------------------------------------ the window
@@ -1094,26 +1120,29 @@ fn main() -> eframe::Result {
     let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |flag: &str| args.iter().any(|a| a.eq_ignore_ascii_case(flag));
+    let silent = has("--silent") || has("/S");
+    // Everything here is this user's own: files, registrations and shortcuts, all where any of their programs can
+    // write. An administrator's rights would let such a program reach further.
+    if let Some((told, code)) = refusal(shorui_problems::raised(), silent) {
+        if told {
+            // The same words as in Seikatsu and in Shorui itself.
+            let text = "Close this window and open Shorui normally, without Run as administrator. This also applies to setup and removal.";
+            unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from("Shorui"), MB_ICONINFORMATION) };
+        }
+        std::process::exit(code);
+    }
     let named_uninstall = std::env::current_exe()
         .ok()
         .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_lowercase()))
         .is_some_and(|s| s.starts_with("uninstall"));
     let mode = if has("--uninstall") || named_uninstall { Mode::Uninstall } else { Mode::Install };
-    let dir = args
-        .iter()
-        .position(|a| a == "--dir")
-        .and_then(|i| args.get(i + 1))
-        .map(PathBuf::from)
-        .or_else(|| {
-            // An uninstaller removes the folder it lives in.
-            (mode == Mode::Uninstall && named_uninstall)
-                .then(|| std::env::current_exe().ok()?.parent().map(Path::to_path_buf))
-                .flatten()
-        })
-        .unwrap_or_else(default_dir);
-    let opts = Opts { dir, register: !has("--no-register"), desktop: false, remove_records: false };
+    // An uninstaller removes the folder it lives in.
+    let own = (mode == Mode::Uninstall && named_uninstall).then(|| std::env::current_exe().ok()?.parent().map(Path::to_path_buf)).flatten();
+    let register = !has("--no-register");
+    let dir = folder(&args, own, || registered().filter(|_| register));
+    let opts = Opts { dir, register, desktop: false, remove_records: false };
 
-    if has("--silent") || has("/S") {
+    if silent {
         let result = match mode {
             Mode::Install => install(&opts, &|_, _| {}),
             Mode::Uninstall => uninstall(&opts, &|_, _| {}).map(|_| step_aside(&opts.dir)),
@@ -1167,6 +1196,46 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_as_administrator_is_refused() {
+        assert_eq!((refusal(true, false), refusal(true, true)), (Some((true, 0)), Some((false, 1))));
+        assert_eq!((refusal(false, false), refusal(false, true)), (None, None));
+    }
+
+    #[test]
+    fn a_new_version_goes_where_shorui_is() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let there = || Some(PathBuf::from("D:\\Reader"));
+        assert_eq!(folder(&args(&["--silent"]), None, there), PathBuf::from("D:\\Reader"));
+        assert_eq!(folder(&args(&["--dir", "E:\\Other"]), None, there), PathBuf::from("E:\\Other"));
+        assert_eq!(folder(&[], Some("F:\\Own".into()), there), PathBuf::from("F:\\Own"));
+        assert_eq!(folder(&[], None, || None), default_dir());
+    }
+
+    #[test]
+    fn the_uninstaller_leaves_its_folder() {
+        use windows::Win32::{Foundation::FreeLibrary, System::LibraryLoader::{LOAD_LIBRARY_AS_IMAGE_RESOURCE, LoadLibraryExW}};
+        let root = std::env::temp_dir().join(format!("shorui-leave-{}", std::process::id()));
+        let (dir, temp) = (root.join("Shorui"), root.join("Temp"));
+        [&dir, &temp].iter().for_each(|d| std::fs::create_dir_all(d).unwrap());
+        let link = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(root.join("link")).arg(&temp).output();
+        assert!(link.unwrap().status.success());
+        // Held as Windows holds a running program: it can be moved, and not deleted.
+        let uninstaller = dir.join("uninstall.exe");
+        std::fs::copy(system(r"System32\version.dll"), &uninstaller).unwrap();
+        let running = unsafe { LoadLibraryExW(&HSTRING::from(uninstaller.as_os_str()), None, LOAD_LIBRARY_AS_IMAGE_RESOURCE) }.unwrap();
+        assert!(std::fs::remove_file(&uninstaller).is_err());
+        // The first one can't be reached, as if it were on another drive. The second is a link.
+        leave(&dir, &[root.join("not there"), root.join("link")]);
+        let gone = !dir.exists();
+        let names: Vec<_> = std::fs::read_dir(&temp).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        let _ = unsafe { FreeLibrary(running) };
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(gone && names.len() == 1, "{names:?}");
+        let number = names[0].strip_prefix("shorui-uninstalled-").and_then(|n| n.strip_suffix(".tmp"));
+        assert!(number.is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())), "{names:?}");
+    }
 
     /// Without registering, so nothing outside the test's own folder is touched.
     #[test]

@@ -19,7 +19,7 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM},
+        Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WPARAM},
         System::{DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
         UI::WindowsAndMessaging::{
             AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowExW, GetMessageW,
@@ -59,12 +59,24 @@ fn name() -> HSTRING {
     HSTRING::from(format!("Shorui-inbox-{}", &own.chars().rev().take(100).collect::<String>()))
 }
 
+/// Becomes the first window, if there is none. One more window doesn't hold on to the name: after the first has
+/// closed, the next start would look for an inbox that isn't there.
+fn claim(name: &HSTRING) -> Option<HANDLE> {
+    let mutex = unsafe { CreateMutexW(None, false, name) };
+    let taken = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    let mutex = mutex.ok()?;
+    if taken {
+        let _ = unsafe { CloseHandle(mutex) };
+        return None;
+    }
+    Some(mutex)
+}
+
 /// Finds out whether Shorui is already running, and if so hands it `wanted`.
 pub fn start(wanted: &[OsString]) -> Start {
     let name = name();
     // Kept until the process ends.
-    let mutex = unsafe { CreateMutexW(None, false, &name) };
-    if mutex.is_ok() && unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
+    if claim(&name).is_some() {
         return Start::First;
     }
     if wanted.is_empty() {
@@ -150,4 +162,15 @@ unsafe extern "system" fn receive(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     }
     ctx.request_repaint();
     LRESULT(1)
+}
+
+#[test]
+fn a_second_window_doesn_t_keep_the_place() {
+    let name = HSTRING::from(format!("shorui-test-{}", std::process::id()));
+    let first = claim(&name).unwrap();
+    assert!(claim(&name).is_none());
+    let _ = unsafe { CloseHandle(first) };
+    // The second window is still open. The next start is the first again.
+    let next = claim(&name).expect("the second window kept it");
+    let _ = unsafe { CloseHandle(next) };
 }
