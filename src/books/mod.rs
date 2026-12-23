@@ -224,6 +224,16 @@ impl Books {
         self.shared.wish(Wish::Event(e));
     }
 
+    /// Shorui is closing: what was done to the PDF on screen goes into its copy now, and this waits for it.
+    pub fn keep(&self) {
+        let (s, (done, wait)) = (self.shared.clone(), channel::<()>());
+        spawn(move || {
+            let _ = s.keep();
+            drop(done);
+        });
+        let _ = wait.recv();
+    }
+
     /// Shows a message on the page.
     pub fn say(&self, text: &str) {
         self.event(json!({"type": "say", "text": text}));

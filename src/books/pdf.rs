@@ -7,14 +7,17 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicU64, Ordering::SeqCst},
     },
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use serde_json::{Value, json};
 
-use super::book::{Book, Chapter, File, Kind, Meta, Source, Toc};
+use super::{
+    book::{Book, Chapter, File, Kind, Meta, Source, Toc},
+    library,
+};
 use crate::{
     render::{DocId, Edit, Link, Markup, OutlineItem, pages},
     settings::write_safely,
@@ -62,7 +65,12 @@ pub struct Pdf {
     /// Counts changes, and which of them is in the copy.
     changes: AtomicU64,
     kept: AtomicU64,
-    saving: Mutex<()>,
+    /// What the copy looked like when it was last read or written here. A second window can have the
+    /// same PDF open.
+    saving: Mutex<Option<(SystemTime, u64)>>,
+    /// Tells the person that something couldn't be kept, once until it works again.
+    tell: Box<dyn Fn(String) + Send + Sync>,
+    told: AtomicBool,
 }
 
 impl Drop for Pdf {
@@ -73,10 +81,11 @@ impl Drop for Pdf {
 
 impl Pdf {
     /// `Err("password")` if it needs one, or another one.
-    pub fn open(id: &str, path: &Path, edited: PathBuf, password: Option<&str>) -> Result<(Arc<Self>, Value), String> {
+    pub fn open(id: &str, path: &Path, edited: PathBuf, password: Option<&str>, tell: impl Fn(String) + Send + Sync + 'static) -> Result<(Arc<Self>, Value), String> {
+        let stamp = library::stamp(&edited);
         let file = if edited.is_file() { &edited } else { path };
         let (doc, sheets) = pages::open(file, password.map(String::from))?;
-        let me = Arc::new(Self { id: id.into(), doc, edited, changes: AtomicU64::new(0), kept: AtomicU64::new(0), saving: Mutex::new(()) });
+        let me = Arc::new(Self { id: id.into(), doc, edited, changes: AtomicU64::new(0), kept: AtomicU64::new(0), saving: Mutex::new(stamp), tell: Box::new(tell), told: AtomicBool::new(false) });
         Ok((me.clone(), me.state(Some(&sheets), &[], false, false, "")))
     }
 
@@ -88,9 +97,21 @@ impl Pdf {
         v
     }
 
-    /// Writes the copy if there is something new. One with a password that would lose it isn't kept.
+    /// Nothing is written while this is held.
+    #[cfg(test)]
+    pub fn hold(&self) -> std::sync::MutexGuard<'_, Option<(SystemTime, u64)>> {
+        self.saving.lock().unwrap()
+    }
+
+    /// Whether something was done that isn't in the copy yet.
+    pub fn unkept(&self) -> bool {
+        self.changes.load(SeqCst) != self.kept.load(SeqCst)
+    }
+
+    /// Writes the copy if there is something new. One with a password that would lose it isn't kept,
+    /// and neither is one that another window has written meanwhile: its changes would be gone.
     pub fn keep(&self) -> Result<(), String> {
-        let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stamp = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         let now = self.changes.load(SeqCst);
         if now == self.kept.load(SeqCst) {
             return Ok(());
@@ -99,11 +120,16 @@ impl Pdf {
         if open && pages::has_password(self.doc) {
             return Err("This PDF has a password, and Shorui doesn't keep changed copies of it without one. Use \"Save a copy\" before you leave.".into());
         }
+        if library::stamp(&self.edited) != *stamp {
+            return Err("This PDF was changed in another Shorui window, too. Use \"Save a copy\" to keep what you did in this one.".into());
+        }
         if let Some(d) = self.edited.parent() {
             let _ = std::fs::create_dir_all(d);
         }
         write_safely(&self.edited, &bytes, None).inspect_err(shorui_problems::not_saved).map_err(|e| format!("Your changes couldn't be saved: {e}"))?;
+        *stamp = library::stamp(&self.edited);
         self.kept.store(now, SeqCst);
+        self.told.store(false, SeqCst);
         Ok(())
     }
 
@@ -115,7 +141,9 @@ impl Pdf {
             std::thread::sleep(Duration::from_secs(4));
             // Only after the last of many.
             if let Some(me) = me.upgrade().filter(|m| m.changes.load(SeqCst) == n) {
-                let _ = me.keep();
+                if let Err(e) = me.keep() && !me.told.swap(true, SeqCst) {
+                    (me.tell)(e);
+                }
             }
         });
         self.state(c.sheets.as_ref(), &c.pages, c.undo, c.redo, c.note)
@@ -136,8 +164,13 @@ impl Pdf {
 
     /// Back to the file itself.
     pub fn forget(&self) -> Result<(), String> {
-        let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stamp = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         self.kept.store(self.changes.load(SeqCst), SeqCst);
+        // What another window did meanwhile isn't ours to throw away.
+        if library::stamp(&self.edited) != *stamp {
+            return Ok(());
+        }
+        *stamp = None;
         match std::fs::remove_file(&self.edited) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 shorui_problems::not_saved(&e);

@@ -4544,6 +4544,10 @@ impl eframe::App for App {
         };
         self.settings.books = self.books_open;
         self.settings.save();
+        // The last seconds of a PDF on the shelf aren't in its copy yet.
+        if let Some(b) = &self.books {
+            b.keep();
+        }
         if let Some(setup) = self.setup.take()
             && let Err(e) = shorui_problems::quietly(|| std::process::Command::new(&setup.path).spawn())
         {

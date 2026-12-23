@@ -208,17 +208,26 @@ function categories(list, x, y) {
   if (!droid) fresh.focus();
 }
 
+/** For what takes the file as it is on the PC: asks first if something was changed on the shelf. */
+async function plainly(what, data) {
+  try { if (!(await api(what, data))?.changed) return; } catch (e) { return say(e.message); }
+  const go = () => { closePopup(); api(what, { ...data, anyway: true }).catch((e) => say(e.message)); };
+  popup(innerWidth / 2, innerHeight / 2, el('div', { className: 'ask' },
+    el('p', {}, "What you changed on the shelf isn't in the file itself. To take your changes along, open the book, save a copy, and use that copy."),
+    el('div', { className: 'row' }, el('button', { onclick: closePopup }, 'Cancel'), el('button', { className: 'main', onclick: go }, 'Go on without them'))), { above: true });
+}
+
 /** Opens the converter with these books in it. */
-const convert = (list) => api('convert', { ids: list.map((b) => b.id) }).catch((e) => say(e.message));
+const convert = (list) => plainly('convert', { ids: list.map((b) => b.id) });
 
 /** Puts books on a Kindle that is plugged in. */
 async function toKindle(list) {
-  let done = 0;
+  let done = 0, plain = false;
   const bad = [];
   for (const b of list) {
     busy = list.length > 1 ? `Copying to your Kindle: ${done + bad.length + 1} of ${list.length}` : `Copying ${b.title} to your Kindle`;
     ui.status.textContent = busy;
-    try { await api('kindle', { id: b.id }); done++; } catch (e) {
+    try { plain = (await api('kindle', { id: b.id })).plain || plain; done++; } catch (e) {
       bad.push(e.message);
       if (/Kindle/.test(e.message) && !/too large/.test(e.message)) break; // it's gone, or full
     }
@@ -226,7 +235,8 @@ async function toKindle(list) {
   busy = null;
   ui.status.textContent = '';
   const good = done && `${done === 1 ? 'The book is' : `${done} books are`} on your Kindle. Eject it in Windows before you unplug it.`;
-  say(bad.length ? `${done ? `${done} of ${list.length} copied. ` : ''}${bad[0]}` : good);
+  const without = plain ? " What you changed on a comic's pages isn't in the copy." : '';
+  say((bad.length ? `${done ? `${done} of ${list.length} copied. ` : ''}${bad[0]}` : good) + without);
 }
 
 function folderMenu(r) {
@@ -379,7 +389,7 @@ function options(b, x, y) {
     { name: 'Categories', do: () => categories([b], x, y) },
     !droid && { name: 'Convert', do: () => convert([b]) },
     !droid && { name: 'Copy to a Kindle', do: () => toKindle([b]) },
-    !droid && b.format === 'pdf' && { name: 'Open in a PDF tab', do: () => api('tab', { id: b.id }).catch((e) => say(e.message)) },
+    !droid && b.format === 'pdf' && { name: 'Open in a PDF tab', do: () => plainly('tab', { id: b.id }) },
     !droid && { name: 'Show in folder', do: () => api('show', { id: b.id }).catch((e) => say(e.message)) },
     { name: 'Remove from the shelf', danger: true, do: async () => {
       await api('remove', { id: b.id });

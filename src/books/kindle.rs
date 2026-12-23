@@ -53,15 +53,18 @@ pub fn find() -> Vec<std::path::PathBuf> {
         .collect()
 }
 
-/// Puts a book on the Kindle at `to`, in `documents\Shorui`.
-pub fn send(path: &Path, to: &Path) -> Result<(), String> {
-    let b = book::open(path)?;
+/// Puts a book on the Kindle at `to`, in `documents\Shorui`, as a file with this name. `lay` puts
+/// what was changed on the shelf over it.
+pub fn send(path: &Path, name: &str, to: &Path, lay: Option<&dyn Fn(&mut Book) -> Result<(), String>>) -> Result<(), String> {
+    let mut b = book::open(path)?;
     let (bytes, end) = match book::format(path) {
-        Some(f @ ("mobi" | "azw" | "azw3" | "prc" | "pdf")) => (std::fs::read(path).map_err(|_| "The book can't be read.")?, f),
-        _ => (write(&b)?, "mobi"),
+        Some(f @ ("mobi" | "azw" | "azw3" | "prc" | "pdf")) if lay.is_none() => (std::fs::read(path).map_err(|_| "The book can't be read.")?, f),
+        _ => {
+            lay.map_or(Ok(()), |lay| lay(&mut b))?;
+            (write_as(&b, name)?, "mobi")
+        }
     };
     let dir = to.join("documents").join("Shorui");
-    let name = file_name(&b.meta.title, &b.meta.author);
     let put = || -> std::io::Result<()> {
         std::fs::create_dir_all(&dir)?;
         // The Kindle looks at files by the end of their name, so it never sees half a book.
@@ -82,7 +85,7 @@ pub fn send(path: &Path, to: &Path) -> Result<(), String> {
     })
 }
 
-fn file_name(title: &str, author: &str) -> String {
+pub fn file_name(title: &str, author: &str) -> String {
     let all = if author.is_empty() { title.to_string() } else { format!("{title} - {author}") };
     let clean: String = all.chars().map(|c| if c.is_control() || "\\/:*?\"<>|".contains(c) { ' ' } else { c }).take(100).collect();
     let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -428,6 +431,12 @@ impl Writer<'_> {
 
 /// A book as a MOBI file.
 pub(crate) fn write(b: &Book) -> Result<Vec<u8>, String> {
+    write_as(b, "")
+}
+
+/// `name`: its file's. Two books with the same title and author have different ones, and must not be
+/// the same book for the Kindle.
+fn write_as(b: &Book, name: &str) -> Result<Vec<u8>, String> {
     let mut w = Writer {
         book: b,
         out: Vec::new(),
@@ -476,7 +485,7 @@ pub(crate) fn write(b: &Book) -> Result<Vec<u8>, String> {
     }
     let cover = b.cover.clone().map(|c| w.number(c) - 1);
     let pictures = draw(b, &w.pictures);
-    pack(b, &w.out, &pictures, cover)
+    pack(b, name, &w.out, &pictures, cover)
 }
 
 // ---- pictures --------------------------------------------------------------------------------------
@@ -527,7 +536,7 @@ fn jpeg(bytes: &[u8], page: bool) -> Option<Vec<u8>> {
 
 const PIECE: usize = 4096;
 
-fn pack(b: &Book, text: &[u8], pictures: &[Vec<u8>], cover: Option<usize>) -> Result<Vec<u8>, String> {
+fn pack(b: &Book, file: &str, text: &[u8], pictures: &[Vec<u8>], cover: Option<usize>) -> Result<Vec<u8>, String> {
     let mut records: Vec<Vec<u8>> = vec![Vec::new()];
     for (n, piece) in text.chunks(PIECE).enumerate() {
         // A letter that is cut in two is completed behind the piece, with how many bytes that took.
@@ -554,7 +563,8 @@ fn pack(b: &Book, text: &[u8], pictures: &[Vec<u8>], cover: Option<usize>) -> Re
     }
 
     // The same book always gets the same number, so a newer copy replaces the old one's place.
-    let hash = <sha2::Sha256 as sha2::Digest>::digest(format!("{}\n{}", b.meta.title, b.meta.author));
+    let nth = if file == file_name(&b.meta.title, &b.meta.author) { "" } else { file };
+    let hash = <sha2::Sha256 as sha2::Digest>::digest(format!("{}\n{}{nth}", b.meta.title, b.meta.author));
     let uid = u32::from_be_bytes([hash[0], hash[1], hash[2], hash[3]]);
     let name: String = hash[..16].iter().map(|b| format!("{b:02x}")).collect();
 

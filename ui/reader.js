@@ -40,7 +40,7 @@ export const isOpen = () => !!book;
 async function unlock(id) {
   let password;
   for (;;) {
-    try { return await api('open', { id, password }); } catch (e) {
+    try { return await api('open', { id, password, alone: !book }); } catch (e) {
       if (e.message !== 'password') throw e;
       password = await askPassword(password != null);
       if (password == null) throw refusal('This PDF stays closed without its password.');
@@ -60,7 +60,11 @@ const askPassword = (again) => new Promise((done) => {
 
 export async function open(id, onleave) {
   const turn = ++opening;
-  const b = await unlock(id);
+  let b;
+  try { b = await unlock(id); } catch (e) {
+    if (turn !== opening) return; // something else was opened meanwhile
+    throw e;
+  }
   if (turn !== opening) return;
   if (book) shut();
   leave = onleave;
@@ -94,14 +98,22 @@ function shut() {
   box.replaceChildren();
 }
 
-export async function close() {
+/** Puts the book away once everything in it is kept. A PDF whose changes can't be kept stays open,
+ * unless `anyway` says that they may go. */
+export async function close(anyway) {
   if (!book) return;
-  opening++;
+  const b = book, turn = ++opening;
+  // Writing a large one takes a moment.
+  const wait = setTimeout(() => say('Keeping your changes.'), 500);
+  try { await api('close', { anyway: anyway === true }); } catch (e) {
+    if (turn === opening && book === b) say(e.message, { name: 'Leave without them', do: () => close(true) });
+    return;
+  } finally { clearTimeout(wait); }
+  if (turn !== opening || book !== b) return;
   if (droid || box.classList.contains('full')) tell('full', { on: false });
   shut();
   tell('title', { title: '' });
   await savePlace.done;
-  api('close');
   leave();
 }
 

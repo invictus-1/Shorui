@@ -5,7 +5,10 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering::Relaxed},
+        atomic::{
+            AtomicBool, AtomicU64,
+            Ordering::{Relaxed, SeqCst},
+        },
     },
 };
 
@@ -13,7 +16,7 @@ use serde_json::{Value, json};
 
 use super::{
     book::{self, Book},
-    edit::Edits,
+    edit::{self, Edits},
     files,
     library::{self, Library},
     pdf::Pdf,
@@ -63,9 +66,11 @@ pub struct Shared {
     open: Mutex<Option<(String, Arc<Book>, Arc<Edits>)>>,
     /// The PDF being read.
     pdf: Mutex<Option<Arc<Pdf>>>,
+    /// Counts what was asked to open: a slow PDF doesn't take the place of a newer choice.
+    asked: AtomicU64,
     /// Files of books being unpacked. A page can ask for hundreds at once.
     unpacking: (Mutex<usize>, Condvar),
-    tell: Box<dyn Fn(Wish) + Send + Sync>,
+    tell: Arc<dyn Fn(Wish) + Send + Sync>,
     /// For old browsers on Android, see `LOCK` in ui/lib.js.
     loose: AtomicBool,
 }
@@ -73,7 +78,7 @@ pub struct Shared {
 impl Shared {
     /// `tell` gets what the page and the book threads want from the window.
     pub fn new(dir: PathBuf, tell: impl Fn(Wish) + Send + Sync + 'static) -> Arc<Self> {
-        Arc::new(Self { library: Library::new(dir), open: Mutex::new(None), pdf: Mutex::new(None), unpacking: Default::default(), tell: Box::new(tell), loose: AtomicBool::new(false) })
+        Arc::new(Self { library: Library::new(dir), open: Mutex::new(None), pdf: Mutex::new(None), asked: AtomicU64::new(0), unpacking: Default::default(), tell: Arc::new(tell), loose: AtomicBool::new(false) })
     }
 
     pub fn wish(&self, w: Wish) {
@@ -84,11 +89,28 @@ impl Shared {
         self.pdf.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|p| p.id == id).ok_or("This PDF isn't open any more.".into())
     }
 
-    /// Puts another PDF away, or none, with what was done to the last one kept.
-    fn set_pdf(&self, new: Option<Arc<Pdf>>) {
-        let old = std::mem::replace(&mut *self.pdf.lock().unwrap_or_else(|e| e.into_inner()), new);
-        if let Some(Err(e)) = old.map(|p| p.keep()) {
-            self.wish(Wish::Event(json!({"type": "say", "text": e})));
+    /// What was done to the open PDF goes into its copy now. Waits for one that is already on the way.
+    pub fn keep(&self) -> Result<(), String> {
+        let pdf = self.pdf.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        pdf.map_or(Ok(()), |p| p.keep())
+    }
+
+    /// Puts another PDF in the place of the open one, or none. What was done to that one is kept
+    /// first. If that fails it stays open, unless it was said that it may go (`anyway`).
+    fn set_pdf(&self, new: Option<Arc<Pdf>>, anyway: bool) -> Result<(), String> {
+        loop {
+            let old = self.pdf.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let kept = old.as_ref().map_or(Ok(()), |p| p.keep());
+            if !anyway {
+                kept?;
+            }
+            let mut pdf = self.pdf.lock().unwrap_or_else(|e| e.into_inner());
+            // Something can have been done to it while it was being written.
+            let same = pdf.as_ref().map(Arc::as_ptr) == old.as_ref().map(Arc::as_ptr);
+            if same && (anyway || !old.is_some_and(|p| p.unkept())) {
+                *pdf = new;
+                return Ok(());
+            }
         }
     }
 
@@ -102,16 +124,48 @@ impl Shared {
         }));
     }
 
-    /// A file that is to leave Shorui, written by `make`. The last one isn't needed any more.
-    /// `make` says how its name ends.
+    /// A file that is to leave Shorui, written by `make`. The last one isn't needed any more, but one
+    /// of another window may still wait for its place. `make` says how its name ends.
     fn hand_out(&self, name: &str, print: bool, make: impl FnOnce(&std::path::Path) -> Result<&'static str, String>) -> Result<(), String> {
         let dir = self.library.out();
-        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).inspect_err(shorui_problems::not_saved).map_err(|e| e.to_string())?;
-        let file = dir.join("out");
+        for f in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a.as_secs() > 86_400) {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
+        let file = self.out_file();
+        let _ = std::fs::remove_file(&file);
         let ending = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make(&file))).unwrap_or(Err(book::DAMAGED.into())).inspect_err(no_copy)?;
         self.wish(Wish::SaveFile { file, name: format!("{name}.{ending}"), print });
         Ok(())
+    }
+
+    /// Where a file on its way out of this Shorui is.
+    fn out_file(&self) -> PathBuf {
+        self.library.out().join(format!("out-{}", std::process::id()))
+    }
+
+    /// Whether this book was changed on the shelf. The file itself doesn't have it.
+    #[cfg(windows)]
+    fn changed(&self, e: &library::Entry) -> bool {
+        self.library.edited(&e.id, "pdf").is_some_and(|f| f.is_file()) || self.library.edited(&e.id, "json").is_some_and(|f| edit::changed(&f))
+    }
+
+    /// Copies a book to the Kindle at `to`, with what was changed on the shelf. Only what was done to the
+    /// pages of a comic can't go along: then the answer has `plain`.
+    #[cfg(windows)]
+    fn send(&self, e: &library::Entry, to: &std::path::Path) -> Result<Value, String> {
+        let name = super::kindle::file_name(&e.title, &e.author);
+        // Others with the same name, that came to the shelf before this one.
+        let before = self.library.shelf().books.iter().take_while(|b| b.id != e.id).filter(|b| super::kindle::file_name(&b.title, &b.author) == name).count();
+        let name = if before == 0 { name } else { format!("{name} ({})", before + 1) };
+        let comic = e.format == "cbz";
+        let edits = self.library.edited(&e.id, "json").filter(|f| !comic && edit::changed(f));
+        let lay: &dyn Fn(&mut Book) -> Result<(), String> = &|b| edits.clone().map_or(Ok(()), |f| Edits::lay(f, b).map(|_| ()));
+        let pdf = self.library.edited(&e.id, "pdf").filter(|f| f.is_file());
+        super::kindle::send(pdf.as_deref().unwrap_or(&e.path), &name, to, edits.is_some().then_some(lay))?;
+        Ok(json!({"plain": comic && self.changed(e)}))
     }
 
     fn book(&self, id: &str) -> Result<(Arc<Book>, Arc<Edits>), String> {
@@ -398,6 +452,7 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
             Ok(json!({"new": new, "missing": missing}))
         }
         "open" => {
+            let turn = s.asked.fetch_add(1, SeqCst) + 1;
             let marks = lib.notes(id)?;
             let e = lib.find(id).ok_or("This book isn't on the shelf any more.")?;
             if e.format == "pdf" {
@@ -405,15 +460,26 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
                 if !files::exists(&e.path) && !edited.is_file() {
                     return Err(book::GONE.into());
                 }
-                // The same one again: what was just done to it goes into its copy first.
-                s.set_pdf(None);
+                // It may be the same one again: what was just done to it goes into its copy first. The
+                // one on screen stays open until this one is.
+                if v["alone"] == true {
+                    // Nothing is on screen (the page was started again), so nothing can stay there.
+                    s.set_pdf(None, true)?;
+                }
+                s.keep()?;
                 let file = if edited.is_file() { edited.clone() } else { e.path.clone() };
-                let (p, now) = Pdf::open(id, &e.path, edited, v["password"].as_str()).inspect_err(|why| library::unopened(&file, why))?;
-                s.set_pdf(Some(p));
+                let tell = s.tell.clone();
+                let say = move |text: String| tell(Wish::Event(json!({"type": "say", "text": text})));
+                let (p, now) = Pdf::open(id, &e.path, edited, v["password"].as_str(), say).inspect_err(|why| library::unopened(&file, why))?;
+                if s.asked.load(SeqCst) != turn {
+                    return Err("Something else was opened meanwhile.".into());
+                }
+                s.set_pdf(Some(p), false)?;
                 change(&|e| e.opened = settings::now())?;
                 return Ok(json!({"entry": e, "kind": book::Kind::Pdf, "spine": now["spine"], "toc": now["toc"], "rtl": false, "vertical": false, "pdf": now, "marks": marks}));
             }
             let (b, edits) = s.book(id)?;
+            s.set_pdf(None, false)?;
             change(&|e| e.opened = settings::now())?;
             Ok(json!({
                 "entry": e, "kind": b.kind, "spine": b.spine, "toc": b.toc, "rtl": b.rtl, "vertical": b.vertical,
@@ -446,8 +512,9 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
         }
         "book-forget" => s.book(id)?.1.forget().map(|_| Value::Null),
         "close" => {
+            s.asked.fetch_add(1, SeqCst);
+            s.set_pdf(None, v["anyway"] == true)?;
             *s.open.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            s.set_pdf(None);
             Ok(Value::Null)
         }
         "pdf-text" | "pdf-find" | "pdf-edit" | "pdf-undo" | "pdf-redo" | "pdf-keep" => s.pdf(id)?.ask(what, v),
@@ -488,6 +555,9 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
         #[cfg(windows)]
         "tab" => {
             let e = lib.find(id).ok_or(book::GONE)?;
+            if v["anyway"] != true && s.changed(&e) {
+                return Ok(json!({"changed": true}));
+            }
             s.wish(Wish::Tab(e.path));
             Ok(Value::Null)
         }
@@ -505,18 +575,21 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
         #[cfg(windows)]
         "convert" => {
             let ids = v["ids"].as_array().into_iter().flatten().filter_map(Value::as_str);
-            let files: Vec<_> = ids.filter_map(|i| lib.find(i)).map(|e| e.path.clone()).filter(|p| p.is_file()).collect();
-            if files.is_empty() {
+            let books: Vec<_> = ids.filter_map(|i| lib.find(i)).filter(|e| e.path.is_file()).collect();
+            if books.is_empty() {
                 return Err("The file isn't there any more.".into());
             }
-            s.wish(Wish::Convert(files));
+            if v["anyway"] != true && books.iter().any(|e| s.changed(e)) {
+                return Ok(json!({"changed": true}));
+            }
+            s.wish(Wish::Convert(books.into_iter().map(|e| e.path).collect()));
             Ok(Value::Null)
         }
         #[cfg(windows)]
         "kindle" => {
             let e = lib.find(id).ok_or("This book isn't on the shelf any more.")?;
             let to = super::kindle::find().into_iter().next().ok_or("No Kindle found. Plug it in with its USB cable and unlock it. The newest ones (from 2024) don't let PCs copy books like this.")?;
-            super::kindle::send(&e.path, &to).inspect_err(no_copy).map(|_| Value::Null)
+            s.send(&e, &to).inspect_err(no_copy)
         }
         "marks" if id != "reader" => lib.set_notes(id, &v["base"], &v["marks"]),
         "settings" => lib.notes("reader"),
@@ -557,5 +630,211 @@ mod tests {
             assert!(wish(t).is_none());
         }
         assert!(wish(r#"{"do":"ready"}"#).is_some());
+    }
+
+    /// A shelf in a new folder, with these files on it. Gives their ids, too.
+    fn shelf(name: &str, files: &[(&str, Vec<u8>)]) -> (Arc<Shared>, PathBuf, Vec<String>, std::sync::mpsc::Receiver<Wish>) {
+        let dir = std::env::temp_dir().join(format!("shorui-serve-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        let s = Shared::new(dir.join("books"), move |w| drop(tell.send(w)));
+        let paths: Vec<_> = files.iter().map(|(n, b)| {
+            std::fs::write(dir.join(n), b).unwrap();
+            dir.join(n)
+        }).collect();
+        let ids = s.library.add_all(&paths, true, 1).into_iter().map(|e| e.unwrap().id).collect();
+        (s, dir, ids, told)
+    }
+
+    /// Two windows make a copy each: the second one doesn't take away the first one's.
+    #[test]
+    fn copies_on_their_way_out_stay() {
+        let (s, dir, ..) = shelf("out", &[]);
+        let other = s.library.out().join("out-0");
+        std::fs::create_dir_all(s.library.out()).unwrap();
+        std::fs::write(&other, "of the other window").unwrap();
+        let old = s.library.out().join("out");
+        std::fs::write(&old, "from last week").unwrap();
+        std::fs::File::options().write(true).open(&old).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7 * 86_400)).unwrap();
+        s.hand_out("a", false, |to| std::fs::write(to, "mine").map(|_| "txt").map_err(|e| e.to_string())).unwrap();
+        assert!(std::fs::read(&other).unwrap() == b"of the other window" && !old.exists());
+        assert_eq!(std::fs::read(s.out_file()).unwrap(), b"mine");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Two books with one title stay two on a Kindle, and what was changed on the shelf goes along.
+    #[test]
+    #[cfg(windows)]
+    fn a_kindle_gets_every_book_as_it_is_now() {
+        let fb2 = |text: &str| format!("<FictionBook><description><title-info><author><nickname>Mara</nickname></author><book-title>Ships</book-title></title-info></description><body><section><p>{text}</p></section></body></FictionBook>").into_bytes();
+        let (s, dir, ids, _told) = shelf("kindle", &[("a.fb2", fb2("First edition")), ("b.fb2", fb2("Second edition"))]);
+        let words = |n: &str| {
+            let b = book::open(&dir.join("kindle/documents/Shorui").join(n)).unwrap();
+            b.spine.iter().map(|c| String::from_utf8(b.source.get(&c.href).unwrap().bytes).unwrap()).collect::<String>()
+        };
+        let send = |id: &str| s.send(&s.library.find(id).unwrap(), &dir.join("kindle")).unwrap();
+        ids.iter().for_each(|i| assert_eq!(send(i)["plain"], false));
+        assert!(words("Ships - Mara.mobi").contains("First edition") && words("Ships - Mara (2).mobi").contains("Second edition"));
+        let ask = |v: Value| api(&s, "edit", &v).unwrap();
+        ask(json!({"id": ids[1], "do": "text", "href": "0.xhtml", "tag": "p", "n": 0, "old": "Second edition", "how": "", "new": "Corrected"}));
+        send(&ids[1]);
+        assert!(words("Ships - Mara.mobi").contains("First edition") && words("Ships - Mara (2).mobi").contains("Corrected"));
+        // The converter takes the file itself, and that is asked first.
+        assert_eq!(api(&s, "convert", &json!({"ids": ids})).unwrap()["changed"], true);
+        assert_eq!(api(&s, "convert", &json!({"ids": [&ids[0]]})).unwrap(), Value::Null);
+        assert_eq!(api(&s, "convert", &json!({"ids": ids, "anyway": true})).unwrap(), Value::Null);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// PDFium can only be used by one thread, and other tests here use it, so these have a program of
+    /// their own: this one again, with nothing but them.
+    #[test]
+    #[cfg(windows)]
+    fn pdfs_on_the_shelf() {
+        let me = std::env::current_exe().unwrap();
+        let engine = me.with_file_name("pdfium.dll");
+        if !engine.exists() {
+            std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/pdfium/pdfium.dll"), engine).unwrap();
+        }
+        let own = std::env::temp_dir().join(format!("shorui-serve-own-{}", std::process::id()));
+        std::fs::create_dir_all(&own).unwrap();
+        let out = std::process::Command::new(me).args(["books::serve::tests::pdf::", "--ignored", "--test-threads=1"]).env("SHORUI_CONFIG_DIR", &own).output().unwrap();
+        let _ = std::fs::remove_dir_all(own);
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && !said.contains("running 0 tests"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// See [`pdfs_on_the_shelf`].
+    #[cfg(windows)]
+    mod pdf {
+        use super::*;
+        use std::{sync::Once, time::Duration};
+
+        /// A PDF with this many empty pages, each a little larger than the one before.
+        fn made(pages: usize) -> Vec<u8> {
+            static ENGINE: Once = Once::new();
+            ENGINE.call_once(|| drop(crate::render::spawn(Default::default(), Default::default(), crate::ocr::Kind::Windows).1));
+            let kids: String = (0..pages).map(|k| format!("{} 0 R ", 3 + k)).collect();
+            let mut parts = vec!["<</Type/Catalog/Pages 2 0 R>>".to_string(), format!("<</Type/Pages/Kids[{kids}]/Count {pages}>>")];
+            parts.extend((0..pages).map(|k| format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 {} 600]>>", 400 + k)));
+            let (mut out, mut at) = ("%PDF-1.4\n".to_string(), Vec::new());
+            for (k, p) in parts.iter().enumerate() {
+                at.push(out.len());
+                out += &format!("{} 0 obj{p}endobj\n", k + 1);
+            }
+            let start = out.len();
+            out += &format!("xref\n0 {}\n0000000000 65535 f \n", at.len() + 1);
+            at.iter().for_each(|a| out += &format!("{a:010} 00000 n \n"));
+            out += &format!("trailer<</Size {}/Root 1 0 R>>\nstartxref\n{start}\n%%EOF", at.len() + 1);
+            out.into_bytes()
+        }
+
+        fn open(s: &Shared, id: &str) -> Result<Value, String> {
+            api(s, "open", &json!({"id": id}))
+        }
+        fn delete(s: &Shared, id: &str, page: u32) {
+            api(s, "pdf-edit", &json!({"id": id, "do": "delete", "pages": [page]})).unwrap();
+        }
+        fn pages(v: Value) -> usize {
+            v["spine"].as_array().unwrap().len()
+        }
+
+        #[test]
+        #[ignore = "see pdfs_on_the_shelf"]
+        fn the_last_change_is_kept_at_the_end() {
+            let (s, dir, ids, _told) = shelf("end", &[("a.pdf", made(3))]);
+            open(&s, &ids[0]).unwrap();
+            delete(&s, &ids[0], 0);
+            let edited = s.library.edited(&ids[0], "pdf").unwrap();
+            assert!(!edited.exists());
+            // What the end of Shorui does.
+            s.keep().unwrap();
+            assert!(edited.is_file());
+            let (again, ..) = (Shared::new(dir.join("books"), |_| ()),);
+            assert_eq!(pages(open(&again, &ids[0]).unwrap()), 2);
+        }
+
+        #[test]
+        #[ignore = "see pdfs_on_the_shelf"]
+        fn two_windows_change_one_pdf() {
+            let (s, dir, ids, told) = shelf("two", &[("a.pdf", made(5))]);
+            let other = Shared::new(dir.join("books"), |_| ());
+            for w in [&s, &other] {
+                open(w, &ids[0]).unwrap();
+                delete(w, &ids[0], 0);
+            }
+            delete(&other, &ids[0], 0);
+            api(&other, "close", &json!({})).unwrap();
+            // This one is told, a few seconds later and when it leaves, and stays open.
+            let said = std::iter::from_fn(|| told.recv_timeout(Duration::from_secs(8)).ok()).find_map(|w| if let Wish::Event(e) = w { e["text"].as_str().map(String::from) } else { None });
+            assert!(said.unwrap().contains("another Shorui window"));
+            assert!(api(&s, "close", &json!({})).unwrap_err().contains("another Shorui window"));
+            assert!(s.pdf(&ids[0]).is_ok());
+            // "Back to the original" is about what was done here.
+            api(&s, "forget", &json!({"id": ids[0]})).unwrap();
+            assert_eq!(pages(open(&s, &ids[0]).unwrap()), 3);
+            delete(&s, &ids[0], 0);
+            api(&s, "close", &json!({})).unwrap();
+            assert_eq!(pages(open(&other, &ids[0]).unwrap()), 2);
+        }
+
+        #[test]
+        #[ignore = "see pdfs_on_the_shelf"]
+        fn a_pdf_that_cant_be_kept_stays_open() {
+            let (s, dir, ids, _told) = shelf("full", &[("a.pdf", made(3)), ("b.pdf", made(4))]);
+            open(&s, &ids[0]).unwrap();
+            // A file where the folder for the copies would be.
+            std::fs::write(dir.join("books/edited"), "").unwrap();
+            delete(&s, &ids[0], 0);
+            assert!(api(&s, "close", &json!({})).unwrap_err().contains("couldn't be saved"));
+            assert!(open(&s, &ids[1]).is_err());
+            assert!(s.pdf(&ids[0]).is_ok_and(|p| p.unkept()));
+            // It works again.
+            std::fs::remove_file(dir.join("books/edited")).unwrap();
+            assert_eq!(pages(open(&s, &ids[1]).unwrap()), 4);
+            assert_eq!(pages(open(&s, &ids[0]).unwrap()), 2);
+            // Or the person lets it go.
+            std::fs::rename(dir.join("books/edited"), dir.join("books/away")).unwrap();
+            std::fs::write(dir.join("books/edited"), "").unwrap();
+            delete(&s, &ids[0], 0);
+            api(&s, "close", &json!({"anyway": true})).unwrap();
+            assert!(s.pdf(&ids[0]).is_err());
+        }
+
+        #[test]
+        #[ignore = "see pdfs_on_the_shelf"]
+        fn opened_again_at_once_it_has_the_last_change() {
+            let (s, _, ids, _told) = shelf("again", &[("a.pdf", made(3))]);
+            open(&s, &ids[0]).unwrap();
+            delete(&s, &ids[0], 0);
+            let pdf = s.pdf(&ids[0]).unwrap();
+            // Writing takes a while.
+            let slow = pdf.hold();
+            std::thread::scope(|t| {
+                t.spawn(|| api(&s, "close", &json!({})));
+                std::thread::sleep(Duration::from_millis(200));
+                let again = t.spawn(|| open(&s, &ids[0]));
+                std::thread::sleep(Duration::from_millis(200));
+                drop(slow);
+                assert_eq!(pages(again.join().unwrap().unwrap()), 2);
+            });
+        }
+
+        #[test]
+        #[ignore = "see pdfs_on_the_shelf"]
+        fn one_that_doesnt_open_leaves_the_other_alone() {
+            let (s, dir, ids, _told) = shelf("bad", &[("a.pdf", made(3)), ("b.pdf", made(4))]);
+            open(&s, &ids[0]).unwrap();
+            std::fs::write(dir.join("b.pdf"), "damaged").unwrap();
+            assert!(open(&s, &ids[1]).is_err());
+            assert!(s.pdf(&ids[0]).unwrap().picture("0/1", false).is_some());
+            // The converter and a tab take the file itself: that is asked first.
+            delete(&s, &ids[0], 0);
+            s.keep().unwrap();
+            assert_eq!(api(&s, "tab", &json!({"id": ids[0]})).unwrap()["changed"], true);
+            s.send(&s.library.find(&ids[0]).unwrap(), &dir.join("kindle")).unwrap();
+            assert_eq!(std::fs::read(dir.join("kindle/documents/Shorui/Book a.pdf")).unwrap(), std::fs::read(s.library.edited(&ids[0], "pdf").unwrap()).unwrap());
+        }
     }
 }
