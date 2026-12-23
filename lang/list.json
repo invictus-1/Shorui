@@ -341,7 +341,7 @@
   "Blank page added.": {
     "at": [
       "src/render.rs:1947",
-      "src/render.rs:2833"
+      "src/render.rs:2864"
     ]
   },
   "Blank page after": {
@@ -1108,6 +1108,7 @@
   },
   "Ctrl||key": {
     "at": [
+      "src/words.rs:324",
       "ui/lib.js:51"
     ],
     "hint": "key",
@@ -1209,6 +1210,12 @@
       "ui/shelf.js:520",
       "ui/shelf.js:533"
     ]
+  },
+  "Del||key": {
+    "at": [
+      "src/words.rs:325"
+    ],
+    "hint": "key"
   },
   "Dimmed": {
     "at": [
@@ -1381,6 +1388,7 @@
   },
   "Enter||key": {
     "at": [
+      "src/words.rs:324",
       "ui/lib.js:51"
     ],
     "hint": "key",
@@ -3429,6 +3437,12 @@
     ],
     "room": "menu entry, one line"
   },
+  "Shift||key": {
+    "at": [
+      "src/words.rs:324"
+    ],
+    "hint": "key"
+  },
   "Shorui PDF reader": {
     "at": [
       "installer/src/main.rs:132"
@@ -3446,7 +3460,7 @@
       "src/convert/work.rs:116"
     ]
   },
-  "Shorui couldn't check the files here, so nothing was removed.": {
+  "Shorui couldn't check the files here, so nothing was changed.": {
     "at": [
       "installer/src/main.rs:198"
     ]
@@ -3504,7 +3518,7 @@
       "src/app.rs:1285"
     ]
   },
-  "Shorui found a link, so nothing was removed.": {
+  "Shorui found a link, so nothing was changed.": {
     "at": [
       "installer/src/main.rs:179"
     ]
@@ -4399,7 +4413,7 @@
   },
   "This PDF has a password, and Shorui doesn't keep changed copies of it without one. Use \"Save a copy\" before you leave.": {
     "at": [
-      "src/books/pdf.rs:125"
+      "src/books/pdf.rs:134"
     ]
   },
   "This PDF has a password.": {
@@ -4442,7 +4456,7 @@
   },
   "This PDF was changed in another Shorui window, too. Use \"Save a copy\" to keep what you did in this one.": {
     "at": [
-      "src/books/pdf.rs:128"
+      "src/books/pdf.rs:137"
     ]
   },
   "This Shorui writes nothing down. It runs as administrator, or it can't write to its own folder.": {
@@ -4607,7 +4621,7 @@
   },
   "This page can't be read.": {
     "at": [
-      "src/books/pdf.rs:200",
+      "src/books/pdf.rs:209",
       "ui/reader.js:1289"
     ]
   },
@@ -5133,7 +5147,7 @@
   },
   "Your changes couldn't be saved: {why}": {
     "at": [
-      "src/books/pdf.rs:133"
+      "src/books/pdf.rs:142"
     ],
     "places": {
       "why": "the reason, a whole sentence with its full stop"

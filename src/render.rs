@@ -2562,7 +2562,7 @@ mod tests {
         a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.1)
     }
 
-    /// What each change does to the password of a PDF that has one.
+    /// Whatever is changed in a PDF with a password, its copy asks for it too. (Pages taken out into a new PDF don't.)
     #[test]
     fn a_password_stays_with_the_copy() {
         let file = testing::folder().join("locked.pdf");
@@ -2581,16 +2581,11 @@ mod tests {
         for (n, e) in edits.into_iter().enumerate() {
             let (id, _) = pages::open(&file, Some("paper boat".into())).unwrap();
             pages::edit(id, e, None).unwrap();
-            let open = pages::bytes(id).unwrap().1;
+            assert!(!pages::bytes(id).unwrap().1, "edit {n}");
             pages::history(id, true).unwrap();
-            eprintln!("edit {n}: open {open}, after undo {}", pages::bytes(id).unwrap().1);
+            assert!(!pages::bytes(id).unwrap().1, "edit {n} undone");
             pages::close(id);
         }
-        let (id, _) = pages::open(&file, Some("paper boat".into())).unwrap();
-        let part = pages::extract(id, vec![1]).unwrap();
-        let to = testing::folder().join("part.pdf");
-        std::fs::write(&to, part).unwrap();
-        eprintln!("a part of it: open {}", pages::open(&to, None).is_ok());
     }
 
     /// The same frame as it is seen, on a page turned each way: what is inside it stays, wherever it is in the file.
