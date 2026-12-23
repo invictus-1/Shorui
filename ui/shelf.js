@@ -11,6 +11,10 @@ let allSettings, withPdfs = [], books = [], folders = [], missing = new Set(), r
 let show = { filter: 'all', find: '', tag: null, dir: null };
 let busy = null;
 let ui = null;
+let typing = 0;
+/** The books to show, how many of them are there already, and what was chosen for that. */
+let list = [], cards = 0, chosen = '';
+const SOME = 200;
 
 const state = (b) => (b.finished ? 'finished' : b.progress > 0 ? 'reading' : 'unread');
 const order = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
@@ -19,7 +23,7 @@ export function start(onread, settings, all) {
   read = onread;
   allSettings = all;
   prefs = settings;
-  const input = el('input', { type: 'search', placeholder: 'Find a book', 'aria-label': 'Find a book', spellcheck: false, oninput: () => { show.find = input.value; draw(); } });
+  const input = el('input', { type: 'search', placeholder: 'Find a book', 'aria-label': 'Find a book', spellcheck: false, oninput: () => { show.find = input.value; clearTimeout(typing); typing = setTimeout(() => draw(true), 150); } });
   const sort = el('select', { 'aria-label': 'Sort by', onchange: () => { prefs.set('sort', sort.value); draw(); } }, Object.entries(SORTS).map(([v, t]) => el('option', { value: v }, t)));
   sort.value = prefs.get('sort') in SORTS ? prefs.get('sort') : 'opened';
   box.classList.toggle('sideless', !prefs.get('side'));
@@ -38,6 +42,8 @@ export function start(onread, settings, all) {
     el('button', { className: 'main', onclick: () => tell('files') }, icon('plus'), 'Add books'));
   ui.across = el('div', { className: 'across' }, ui.side, ui.body);
   box.replaceChildren(ui.tools, ui.recovery, ui.status, ui.across);
+  ui.body.addEventListener('scroll', more);
+  addEventListener('resize', more);
   if (droid) {
     ui.home = el('div', { className: 'shelf-home' });
     ui.brand = el('h1', {}, el('i', { className: 'volume', 'aria-hidden': 'true' }, el('i')), 'Shorui');
@@ -321,7 +327,18 @@ export async function news(e) {
 export const focus = () => (box.querySelector(droid && !ui.home.hidden ? '.last' : '.card') ?? box).focus();
 export const find = () => { if (droid) page(false); ui.input.focus(); ui.input.select(); };
 
-function draw() {
+/** More cards when their end comes near. */
+function more() {
+  const grid = ui.body.querySelector('.grid');
+  while (grid && cards < list.length && ui.body.scrollTop + 3 * ui.body.clientHeight > ui.body.scrollHeight) {
+    grid.append(...list.slice(cards, cards + SOME).map(card));
+    cards += SOME;
+  }
+}
+
+/** `found`: only what is looked for has changed. */
+function draw(found) {
+  clearTimeout(typing);
   if (droid && !ui.home.hidden) return drawHome();
   ui.status.textContent = busy ?? '';
   ui.tools.classList.toggle('bare', !books.length);
@@ -337,10 +354,10 @@ function draw() {
   }
   // The last book of a category or folder may have gone.
   if (!books.some(inPlace)) Object.assign(show, { tag: null, dir: null });
-  drawSide();
+  if (!found) drawSide();
   const words = show.find.toLowerCase().split(/\s+/).filter(Boolean);
   const plain = !words.length && show.filter === 'all' && show.tag === null && show.dir === null;
-  const list = books.filter((b) => {
+  list = books.filter((b) => {
     const text = `${b.title} ${b.author} ${b.series} ${b.tags.join(' ')}`.toLowerCase();
     return inPlace(b) && (show.filter === 'all' || state(b) === show.filter) && words.every((w) => text.includes(w));
   });
@@ -351,13 +368,19 @@ function draw() {
     author: (a, b) => order.compare(a.author || '￿', b.author || '￿') || order.compare(a.series, b.series) || a.number - b.number || order.compare(a.title, b.title),
   }[prefs.get('sort')] ?? ((a, b) => b.opened - a.opened);
   list.sort(by);
+  // What is there stays there when the same is drawn again.
+  const what = JSON.stringify([show, prefs.get('sort')]);
+  if (what !== chosen) cards = 0;
+  chosen = what;
+  cards = Math.max(SOME, cards);
   const now = plain ? books.filter((b) => state(b) === 'reading').sort((a, b) => b.opened - a.opened).slice(0, 3) : [];
   ui.body.replaceChildren(...[
     now.length && el('h2', {}, 'Continue reading'),
     now.length && el('div', { className: 'now' }, now.map(big)),
     now.length && el('h2', {}, 'All books'),
-    list.length ? el('div', { className: 'grid' }, list.map(card)) : el('p', { className: 'none' }, 'No books like that.'),
+    list.length ? el('div', { className: 'grid' }, list.slice(0, cards).map(card)) : el('p', { className: 'none' }, 'No books like that.'),
   ].filter(Boolean));
+  more();
 }
 
 function cover(b) {
