@@ -185,6 +185,7 @@ pub enum Icon {
     FitPage,
     RotateCw,
     RotateCcw,
+    Crop,
     Trash,
     Search,
     Up,
@@ -290,6 +291,11 @@ pub fn paint_icon(p: &Painter, c: Pos2, icon: Icon, color: Color32) {
                 ],
                 s,
             );
+        }
+        // Two corners that lie over each other.
+        Icon::Crop => {
+            poly(&[(-3.5, -7.0), (-3.5, 3.5), (7.0, 3.5)]);
+            poly(&[(-7.0, -3.5), (3.5, -3.5), (3.5, 7.0)]);
         }
         Icon::Search => {
             p.circle_stroke(at(-1.5, -1.5), 4.5, s);

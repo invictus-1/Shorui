@@ -43,6 +43,9 @@ const IN_MEMORY_ALL: usize = 1 << 30;
 /// Texts in a PDF that are only shown are cut here: some have megabytes of them.
 const SHOWN: usize = 2000;
 const UNREADABLE: &str = "Something in the file is damaged.";
+const NOT_THERE: &str = "It isn't there any more.";
+/// Cropping leaves at least this much of a page each way, in points: about 1 cm.
+pub const LEAST: f32 = 28.35;
 
 // Annotation subtypes, from the PDF specification as PDFium numbers them.
 const ANNOT_TEXT: c_int = 1;
@@ -88,9 +91,19 @@ pub enum Edit {
     Markup { kind: Markup, from: (u32, u32), to: (u32, u32), color: [u8; 3] },
     Note { page: u32, at: [f32; 2], text: String },
     Ink { page: u32, points: Vec<[f32; 2]>, color: [u8; 3], width: f32 },
+    /// Hides what is outside a frame (left, top, right, bottom) that was drawn on `page`, on all these pages. It stays
+    /// in the file.
+    Crop { page: u32, frame: [f32; 4], pages: Vec<u32> },
+    /// Shows all of these pages again.
+    Uncrop { pages: Vec<u32> },
+    /// Puts an empty page before or after this one, as large as it is seen.
+    Blank { page: u32, after: bool },
     /// Removes the topmost annotation under a point.
     RemoveAnnot { page: u32, at: [f32; 2] },
 }
+
+/// For an `Edit` that means the pages as they are when its turn comes.
+pub const NOW: u64 = u64::MAX;
 
 pub enum Req {
     Open { id: DocId, path: PathBuf, password: Option<String> },
@@ -105,7 +118,10 @@ pub enum Req {
     Search { id: DocId, query: String, stamp: u64, case: bool, whole: bool },
     /// The text between two (page, character) positions, inclusive.
     Copy { id: DocId, from: (u32, u32), to: (u32, u32) },
-    Edit { id: DocId, edit: Edit },
+    /// Which of these pages have hidden edges.
+    Cropped { id: DocId, pages: Vec<u32> },
+    /// `seen`: the epoch of the pages it was made for. They may have changed since then.
+    Edit { id: DocId, edit: Edit, seen: u64 },
     Undo { id: DocId },
     Redo { id: DocId },
     /// Writes the given pages to a new PDF.
@@ -268,6 +284,8 @@ pub enum Resp {
     /// The search is waiting for OCR to read this page.
     SearchReading { id: DocId, stamp: u64, page: u32 },
     SearchDone { id: DocId, stamp: u64 },
+    /// Some pages that have hidden edges.
+    Cropped { id: DocId, epoch: u64, pages: Vec<u32> },
     Cover { path: PathBuf, night: bool, tex: Option<TextureHandle>, pages: u32 },
     Copied(String),
     /// A one-line result to show the user: extract and print outcomes.
@@ -306,21 +324,116 @@ impl AnnotSpec {
     }
 }
 
+/// How a page lies: what is visible of it in its own directions (left, bottom, right, top), and how many quarters it is
+/// turned clockwise.
+#[derive(Clone, Copy)]
+struct Lie {
+    seen: [f32; 4],
+    quarters: u8,
+}
+
+impl Lie {
+    fn of(page: &PdfPage<'static>) -> Result<Self, PdfiumError> {
+        use PdfPageRenderRotation::*;
+        let quarters = match page.rotation()? {
+            None => 0,
+            Degrees90 => 1,
+            Degrees180 => 2,
+            Degrees270 => 3,
+        };
+        Ok(Self { seen: sides(&page.boundaries().bounding()?.bounds), quarters })
+    }
+
+    /// A point given in points from the top-left corner as it is seen, in the page's own directions.
+    fn to_page(&self, [x, y]: [f32; 2]) -> [f32; 2] {
+        let [l, b, r, t] = self.seen;
+        match self.quarters {
+            0 => [l + x, t - y],
+            1 => [l + y, b + x],
+            2 => [r - x, b + y],
+            _ => [r - y, t - x],
+        }
+    }
+
+    /// The way back.
+    fn to_view(&self, [x, y]: [f32; 2]) -> [f32; 2] {
+        let [l, b, r, t] = self.seen;
+        match self.quarters {
+            0 => [x - l, t - y],
+            1 => [y - b, x - l],
+            2 => [r - x, y - b],
+            _ => [t - y, r - x],
+        }
+    }
+
+    /// Width and height as it is seen.
+    fn size(&self) -> [f32; 2] {
+        let [l, b, r, t] = self.seen;
+        if self.quarters % 2 == 0 { [r - l, t - b] } else { [t - b, r - l] }
+    }
+}
+
+/// Two opposite corners as a rectangle: the smaller numbers first.
+fn between(a: [f32; 2], b: [f32; 2]) -> [f32; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]
+}
+
+/// Left, bottom, right and top.
+fn sides(r: &PdfRect) -> [f32; 4] {
+    [r.left().value, r.bottom().value, r.right().value, r.top().value]
+}
+
+/// Sets what is visible of a page (its CropBox). The engine never says that it couldn't, so this looks.
+fn show_only(page: &mut PdfPage<'static>, [l, b, r, t]: [f32; 4]) -> Result<(), PdfiumError> {
+    page.boundaries_mut().set_crop(PdfRect::new_from_values(b, l, t, r))?;
+    let now = Lie::of(page)?.seen;
+    if now.iter().zip([l, b, r, t]).any(|(a, b)| (a - b).abs() > 0.1) {
+        return Err(PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::Unknown));
+    }
+    Ok(())
+}
+
+/// All of a page (its MediaBox), if some of it is hidden.
+fn whole(page: &mut PdfPage<'static>) -> Option<[f32; 4]> {
+    let seen = Lie::of(page).ok()?.seen;
+    let own = page.boundaries().media().map(|m| sides(&m.bounds)).ok().filter(|m| m[2] > m[0] && m[3] > m[1]);
+    let all = match own {
+        Some(all) => all,
+        None => {
+            // It has the size all pages of the file have, which the engine doesn't tell. With far too much shown, all is.
+            let before = page.boundaries().crop().ok()?.bounds;
+            const FAR: f32 = 1e7;
+            page.boundaries_mut().set_crop(PdfRect::new_from_values(-FAR, -FAR, FAR, FAR)).ok()?;
+            let all = Lie::of(page).map(|l| l.seen);
+            page.boundaries_mut().set_crop(before).ok()?;
+            all.ok()?
+        }
+    };
+    // Less than that is only rounding.
+    all.iter().zip(seen).any(|(a, b)| (a - b).abs() > 0.5).then_some(all)
+}
+
 /// One reversible step. Running a step returns the step that undoes it.
 enum Step {
     Rotate { pages: Vec<u32>, clockwise: bool },
     /// Single-page moves applied in order: the page at index `.0` ends up at index `.1`.
     Moves(Vec<(u32, u32)>),
     AddAnnots(Vec<AnnotSpec>),
+    /// What is to be visible of these pages, in their own directions: left, bottom, right, top.
+    Show(Vec<(u32, [f32; 4])>),
+    /// Makes an empty page of this size at this place, or takes it out again.
+    Blank(u32, [f32; 2]),
+    Unblank(u32, [f32; 2]),
     /// Removes the newest annotation on each spec's page, last spec first.
     PopAnnots(Vec<AnnotSpec>),
-    /// Replaces the whole document with these bytes. Used for edits with no cheap inverse.
-    Restore(Vec<u8>),
+    /// Replaces the whole document with these bytes, and what that does to the page numbers. Used for edits with no
+    /// cheap inverse.
+    Restore(Vec<u8>, Shift),
 }
 
 impl Step {
     fn bytes(&self) -> usize {
-        if let Step::Restore(b) = self { b.len() } else { 0 }
+        if let Step::Restore(b, _) = self { b.len() } else { 0 }
     }
 }
 
@@ -401,10 +514,51 @@ fn explain(e: &PdfiumError) -> String {
     }
 }
 
-/// What a step touched: every page, how some of them lie, or just the annotations of some.
+/// What a change does to the page numbers.
+#[derive(Clone)]
+enum Shift {
+    /// Pages come in. These are their numbers then, in order.
+    In(Vec<u32>),
+    /// These go, in order.
+    Out(Vec<u32>),
+    /// As in [`Step::Moves`].
+    Moves(Vec<(u32, u32)>),
+}
+
+impl Shift {
+    /// The number a page has after it. None if it is gone.
+    fn now(&self, page: u32) -> Option<u32> {
+        match self {
+            Shift::In(new) => Some(new.iter().fold(page, |p, n| p + u32::from(*n <= p))),
+            Shift::Out(gone) if gone.contains(&page) => None,
+            Shift::Out(gone) => Some(page - gone.iter().filter(|g| **g < page).count() as u32),
+            Shift::Moves(moves) => Some(moves.iter().fold(page, |p, &(from, to)| match p {
+                _ if p == from => to,
+                _ if from < p && p <= to => p - 1,
+                _ if to <= p && p < from => p + 1,
+                _ => p,
+            })),
+        }
+    }
+
+    /// What undoing it does.
+    fn back(self) -> Self {
+        match self {
+            Shift::In(p) => Shift::Out(p),
+            Shift::Out(p) => Shift::In(p),
+            Shift::Moves(m) => Shift::Moves(back(&m)),
+        }
+    }
+}
+
+fn back(moves: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    moves.iter().rev().map(|&(from, to)| (to, from)).collect()
+}
+
+/// What a step touched: every page, how some of them lie (and lay before), or just the annotations of some.
 enum Changed {
-    All,
-    Turned,
+    All(Shift),
+    Turned(Vec<(u32, Lie)>),
     Pages(Vec<u32>),
 }
 
@@ -425,6 +579,8 @@ struct Doc {
     _held: Option<Held>,
     undo: Vec<Step>,
     redo: Vec<Step>,
+    /// The latest changes to the pages and the epoch each began, for what was begun before them.
+    past: VecDeque<(u64, Changed)>,
     /// Recognised text of scanned pages, kept so each page is read once.
     ocr: HashMap<u32, Arc<Recognised>>,
     /// The letters of pages read so far, as `normalise` gives them, and whether OCR had its say: a search opens only
@@ -443,6 +599,15 @@ impl Doc {
     fn forget_letters(&mut self) {
         self.letters.clear();
         self.lettered = 0;
+    }
+
+    /// The number now of a page that had this one in epoch `seen`, and how it lay then if that is different.
+    fn since(&self, seen: u64, page: u32) -> Option<(u32, Option<Lie>)> {
+        self.past.iter().filter(|(epoch, _)| *epoch > seen).try_fold((page, None), |(page, lay), (_, change)| match change {
+            Changed::All(shift) => Some((shift.now(page)?, lay)),
+            Changed::Turned(before) => Some((page, lay.or_else(|| before.iter().find(|b| b.0 == page).map(|b| b.1)))),
+            Changed::Pages(_) => Some((page, lay)),
+        })
     }
 
     /// Most of a big file is still only on the disk: it has to be there, and be the same.
@@ -788,6 +953,52 @@ fn is_scan(page: &PdfPage<'static>) -> bool {
     })
 }
 
+/// Leaves out letters whose middle is outside the visible part of a page. Between what is left, a space or a line end
+/// stays one.
+#[derive(Default)]
+struct Hidden {
+    now: bool,
+    space: bool,
+    line_end: bool,
+}
+
+impl Hidden {
+    fn next(&mut self, out: &mut PageText, c: char, b: [f32; 4], [w, h]: [f32; 2]) {
+        if !c.is_whitespace() && b[2] > b[0] && b[3] > b[1] {
+            let (x, y) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+            let hidden = x < 0.0 || y < 0.0 || x > w || y > h;
+            if !hidden && self.now {
+                let last = out.chars.last().copied();
+                let gap: &[char] = match last {
+                    None => &[],
+                    Some(l) if self.line_end && !matches!(l, '\r' | '\n') => &['\r', '\n'],
+                    Some(l) if self.space && !l.is_whitespace() => &[' '],
+                    _ => &[],
+                };
+                out.chars.extend(gap);
+                out.boxes.extend(gap.iter().map(|_| [0.0; 4]));
+                *self = Self::default();
+            }
+            self.now = hidden;
+        }
+        if self.now {
+            self.space |= c.is_whitespace();
+            self.line_end |= matches!(c, '\r' | '\n');
+        } else {
+            out.chars.push(c);
+            out.boxes.push(b);
+        }
+    }
+
+    /// Nothing comes after the last word that is left.
+    fn end(&self, out: &mut PageText) {
+        while self.now && out.chars.last().is_some_and(|c| c.is_whitespace()) {
+            out.chars.pop();
+            out.boxes.pop();
+        }
+    }
+}
+
 /// Reads a page's characters, links and annotations, mapped into top-left page points.
 fn extract(page: &PdfPage<'static>) -> Option<PageText> {
     #[cfg(all(test, windows))]
@@ -815,8 +1026,6 @@ fn extract(page: &PdfPage<'static>) -> Option<PageText> {
         ocr_checked: false,
         m: [o.0, o.1, ax, ay, bx, by],
     };
-    let rect = |r: &PdfRect| [r.left().value, r.bottom().value, r.right().value, r.top().value];
-
     for a in annots(page) {
         for r in &a.rects {
             let v = out.rect_to_view(*r);
@@ -841,17 +1050,25 @@ fn extract(page: &PdfPage<'static>) -> Option<PageText> {
                 .map(|p| Link::Page(p as u32)),
         };
         if let Some(target) = target {
-            out.links.push((out.rect_to_view(rect(&r)), target));
+            out.links.push((out.rect_to_view(sides(&r)), target));
         }
     }
+    // What is hidden can't be found, selected or copied.
+    let (w, h) = (page.width().value, page.height().value);
+    let shown = |r: &[f32; 4]| r[0] < w && r[1] < h && r[2] > 0.0 && r[3] > 0.0;
+    out.marks.retain(shown);
+    out.notes.retain(|n| shown(&n.0));
+    out.links.retain(|l| shown(&l.0));
     if let Ok(text) = page.text() {
+        let mut hidden = Hidden::default();
         for c in text.chars().iter() {
-            out.chars.push(c.unicode_char().unwrap_or('\u{fffd}'));
-            out.boxes.push(match c.loose_bounds() {
-                Ok(r) => out.rect_to_view(rect(&r)),
+            let b = match c.loose_bounds() {
+                Ok(r) => out.rect_to_view(sides(&r)),
                 Err(_) => [0.0; 4],
-            });
+            };
+            hidden.next(&mut out, c.unicode_char().unwrap_or('\u{fffd}'), b, [w, h]);
         }
+        hidden.end(&mut out);
     }
     Some(out)
 }
@@ -954,12 +1171,13 @@ fn run(
     let mut texts: VecDeque<(DocId, u32)> = VecDeque::new();
     let mut search: Option<SearchJob> = None;
     let mut covers: VecDeque<(PathBuf, u32, Option<File>)> = VecDeque::new();
+    let mut cropped: VecDeque<(DocId, VecDeque<u32>)> = VecDeque::new();
 
     loop {
         // Keep the OCR thread busy whenever a page is waiting to be read.
         w.pump_ocr();
         let idle = search.as_ref().is_none_or(|s| s.waiting);
-        let first = if tiles.is_empty() && thumbs.is_empty() && texts.is_empty() && covers.is_empty() && idle {
+        let first = if tiles.is_empty() && thumbs.is_empty() && texts.is_empty() && covers.is_empty() && cropped.is_empty() && idle {
             match rx.recv() {
                 Ok(m) => Some(m),
                 Err(_) => return,
@@ -975,6 +1193,7 @@ fn run(
                 Req::Thumb { id, page, width, stamp } => thumbs.push_back(ThumbJob { id, page, width, stamp }),
                 Req::Text { id, page } => texts.push_back((id, page)),
                 Req::CoverFile { path, width, file } => covers.push_back((path, width, file)),
+                Req::Cropped { id, pages } => cropped.push_back((id, pages.into())),
                 Req::Search { id, query, stamp, case, whole } => {
                     let query = normalise(query.trim().chars(), case).into_iter().map(|c| c.0).collect();
                     search = Some(SearchJob { id, query, stamp, next: 0, case, whole, waiting: false });
@@ -1041,6 +1260,16 @@ fn run(
             }
         } else if let Some((path, width, file)) = covers.pop_front() {
             w.cover(path, width, file);
+        } else if let Some((id, pages)) = cropped.front_mut() {
+            // A few at a time: there may be thousands.
+            let (id, some) = (*id, pages.drain(..pages.len().min(4)).collect::<Vec<_>>());
+            if pages.is_empty() {
+                cropped.pop_front();
+            }
+            let pages = w.cropped(id, &some);
+            if let Some(epoch) = w.docs.get(&id).map(|d| d.epoch).filter(|_| !pages.is_empty()) {
+                w.send(Resp::Cropped { id, epoch, pages });
+            }
         }
     }
 }
@@ -1336,6 +1565,7 @@ impl Worker {
                             _held: held,
                             undo: Vec::new(),
                             redo: Vec::new(),
+                            past: VecDeque::new(),
                             ocr: HashMap::new(),
                             letters: HashMap::new(),
                             lettered: 0,
@@ -1373,8 +1603,8 @@ impl Worker {
                 self.send(Resp::JobDone);
             }
             Req::Copy { id, from, to } => self.copy(id, from, to),
-            Req::Edit { id, edit } => {
-                self.edit(id, edit);
+            Req::Edit { id, edit, seen } => {
+                self.edit(id, edit, seen);
                 self.send(Resp::EditDone { id });
             }
             Req::Undo { id } => {
@@ -1459,7 +1689,7 @@ impl Worker {
                 }
             }
             // Taken by the loop.
-            Req::Tile { .. } | Req::Thumb { .. } | Req::Text { .. } | Req::Search { .. } | Req::Ocr { .. } | Req::CoverFile { .. } => {}
+            Req::Tile { .. } | Req::Thumb { .. } | Req::Text { .. } | Req::Search { .. } | Req::Ocr { .. } | Req::CoverFile { .. } | Req::Cropped { .. } => {}
         }
     }
 
@@ -1509,9 +1739,9 @@ impl Worker {
     }
 
     /// After an edit with a snapshot: its undo step or, if it failed halfway, the document as it was.
-    fn or_back(&mut self, id: DocId, before: Vec<u8>, result: Result<Changed, PdfiumError>) -> Outcome {
+    fn or_back(&mut self, id: DocId, before: Vec<u8>, result: Result<Shift, PdfiumError>) -> Outcome {
         match result {
-            Ok(changed) => Ok((Step::Restore(before), changed)),
+            Ok(shift) => Ok((Step::Restore(before, shift.clone().back()), Changed::All(shift))),
             Err(e) => {
                 if let Ok(doc) = self.load(before, id) {
                     if let Some(d) = self.docs.get_mut(&id) {
@@ -1531,11 +1761,71 @@ impl Worker {
         d.doc.save_to_bytes()
     }
 
-    /// Applies a user edit and records how to undo it.
-    fn edit(&mut self, id: DocId, edit: Edit) {
+    /// A page someone saw in epoch `seen`: its number now, and how it lay then. Points in it were meant that way.
+    fn place(&mut self, id: DocId, seen: u64, page: u32) -> Result<(u32, Lie), &'static str> {
+        let (page, lay) = self.docs.get(&id).and_then(|d| d.since(seen, page)).ok_or(NOT_THERE)?;
+        match lay {
+            Some(lay) => Ok((page, lay)),
+            None => self.page(id, page).and_then(|p| Lie::of(p).ok()).map(|lie| (page, lie)).ok_or(UNREADABLE),
+        }
+    }
+
+    /// The numbers these pages have now, without those that are gone.
+    fn still(&self, id: DocId, seen: u64, pages: Vec<u32>) -> Vec<u32> {
+        let Some(d) = self.docs.get(&id) else { return Vec::new() };
+        let mut pages: Vec<u32> = pages.into_iter().filter_map(|p| d.since(seen, p)).map(|p| p.0).filter(|p| *p < d.doc.pages().len() as u32).collect();
+        pages.sort_unstable();
+        pages.dedup();
+        pages
+    }
+
+    /// Those of these pages that have hidden edges.
+    fn cropped(&self, id: DocId, pages: &[u32]) -> Vec<u32> {
+        let Some(d) = self.docs.get(&id) else { return Vec::new() };
+        pages.iter().copied().filter(|p| d.doc.pages().get(*p as PdfPageIndex).is_ok_and(|mut p| whole(&mut p).is_some())).collect()
+    }
+
+    /// What is to be visible of these pages when they are cropped to a frame drawn on `page`, and how many pages would
+    /// have too little left. The frame is cut to each page.
+    fn cut(&mut self, id: DocId, seen: u64, page: u32, frame: [f32; 4], pages: &[u32]) -> Result<(Vec<(u32, [f32; 4])>, usize), String> {
+        let (page, then) = self.place(id, seen, page)?;
+        let d = self.docs.get(&id).ok_or(NOT_THERE)?;
+        let lie = |p: u32| d.doc.pages().get(p as PdfPageIndex).and_then(|p| Lie::of(&p)).map_err(|e| explain(&e));
+        // As it would be drawn now, if the page was turned meanwhile.
+        let now = lie(page)?;
+        let corner = |x, y| now.to_view(then.to_page([x, y]));
+        let frame = between(corner(frame[0], frame[1]), corner(frame[2], frame[3]));
+        let (mut out, mut small) = (Vec::new(), 0);
+        for &p in pages {
+            let lie = lie(p)?;
+            let [w, h] = lie.size();
+            let f = [frame[0].max(0.0), frame[1].max(0.0), frame[2].min(w), frame[3].min(h)];
+            if f == [0.0, 0.0, w, h] {
+                continue;
+            }
+            // Not a hair's breadth less because of rounding.
+            if f[2] - f[0] > LEAST - 0.05 && f[3] - f[1] > LEAST - 0.05 {
+                out.push((p, between(lie.to_page([f[0], f[1]]), lie.to_page([f[2], f[3]]))));
+            } else {
+                small += 1;
+            }
+        }
+        Ok((out, small))
+    }
+
+    /// Applies a user edit and records how to undo it. `seen`: see [`Req::Edit`].
+    fn edit(&mut self, id: DocId, edit: Edit, seen: u64) {
         let pages_len = self.docs.get(&id).map(|d| d.doc.pages().len() as u32).unwrap_or(0);
+        let mut said = None;
+        let gone = |me: &Self| me.send(Resp::EditFailed { error: NOT_THERE.into() });
         let (note, outcome): (&'static str, Outcome) = match edit {
-            Edit::Rotate { pages, clockwise } => ("", self.run_step(id, Step::Rotate { pages, clockwise })),
+            Edit::Rotate { pages, clockwise } => {
+                let pages = self.still(id, seen, pages);
+                if pages.is_empty() {
+                    return gone(self);
+                }
+                ("", self.run_step(id, Step::Rotate { pages, clockwise }))
+            }
             Edit::Move { mut pages, before } => {
                 pages.sort_unstable();
                 pages.dedup();
@@ -1604,20 +1894,69 @@ impl Worker {
                 (note, self.run_step(id, Step::AddAnnots(specs)))
             }
             Edit::Note { page, at, text } => {
-                let Some(t) = self.text(id, page) else { return self.send(Resp::EditFailed { error: UNREADABLE.into() }) };
-                let (x, y) = t.to_page(at[0], at[1]);
-                ("Note added.", self.run_step(id, Step::AddAnnots(vec![AnnotSpec::Note { page, at: [x, y], text }])))
+                let (page, lie) = match self.place(id, seen, page) {
+                    Ok(p) => p,
+                    Err(e) => return self.send(Resp::EditFailed { error: e.into() }),
+                };
+                ("Note added.", self.run_step(id, Step::AddAnnots(vec![AnnotSpec::Note { page, at: lie.to_page(at), text }])))
             }
             Edit::Ink { page, points, color, width } => {
-                let Some(t) = self.text(id, page) else { return self.send(Resp::EditFailed { error: UNREADABLE.into() }) };
-                let points: Vec<[f32; 2]> = points.iter().map(|p| t.to_page(p[0], p[1])).map(|(x, y)| [x, y]).collect();
+                let (page, lie) = match self.place(id, seen, page) {
+                    Ok(p) => p,
+                    Err(e) => return self.send(Resp::EditFailed { error: e.into() }),
+                };
+                let points: Vec<[f32; 2]> = points.into_iter().map(|p| lie.to_page(p)).collect();
                 if points.len() < 2 {
                     return;
                 }
                 ("", self.run_step(id, Step::AddAnnots(vec![AnnotSpec::Ink { page, points, color, width }])))
             }
+            Edit::Crop { page, frame, pages } => {
+                let pages = self.still(id, seen, pages);
+                let (boxes, small) = match self.cut(id, seen, page, frame, &pages) {
+                    Ok(c) => c,
+                    Err(error) => return self.send(Resp::EditFailed { error }),
+                };
+                let left = match small {
+                    0 => String::new(),
+                    1 => "1 page stays as it is, because less than 1 cm of it would be left.".into(),
+                    _ => format!("{small} pages stay as they are, because less than 1 cm of them would be left."),
+                };
+                if boxes.is_empty() {
+                    let text = if small > 0 { left } else { "Nothing is outside the frame, so nothing was cropped.".into() };
+                    return self.send(Resp::Notice { text, error: false });
+                }
+                said = (small > 0).then(|| format!("Cropped. {left}"));
+                ("Cropped.", self.run_step(id, Step::Show(boxes)))
+            }
+            Edit::Uncrop { pages } => {
+                let pages = self.still(id, seen, pages);
+                let Some(d) = self.docs.get(&id) else { return };
+                let all = |p: u32| d.doc.pages().get(p as PdfPageIndex).ok().and_then(|mut p| whole(&mut p));
+                let boxes: Vec<_> = pages.into_iter().filter_map(|p| Some((p, all(p)?))).collect();
+                if boxes.is_empty() {
+                    return;
+                }
+                let note = if boxes.len() == 1 { "The whole page is shown again." } else { "The whole pages are shown again." };
+                (note, self.run_step(id, Step::Show(boxes)))
+            }
+            Edit::Blank { page, after } => {
+                let beside = self.place(id, seen, page).and_then(|(page, _)| {
+                    let d = self.docs.get(&id).ok_or(NOT_THERE)?;
+                    let lie = d.doc.pages().get(page as PdfPageIndex).and_then(|p| Lie::of(&p)).map_err(|_| NOT_THERE)?;
+                    Ok((page + after as u32, lie.size()))
+                });
+                match beside {
+                    Ok((at, size)) => ("Blank page added.", self.run_step(id, Step::Blank(at, size))),
+                    Err(e) => return self.send(Resp::EditFailed { error: e.into() }),
+                }
+            }
             // The remaining edits have no cheap inverse: keep the document as it was.
-            Edit::Delete { mut pages } => {
+            Edit::Delete { pages } => {
+                let mut pages = self.still(id, seen, pages);
+                if pages.is_empty() {
+                    return gone(self);
+                }
                 pages.sort_unstable_by(|a, b| b.cmp(a));
                 pages.dedup();
                 if pages.len() as u32 >= pages_len {
@@ -1630,7 +1969,7 @@ impl Worker {
                         for &i in &pages {
                             d.doc.pages().get(i as PdfPageIndex)?.delete()?;
                         }
-                        Ok(Changed::All)
+                        Ok(Shift::Out(pages.iter().rev().copied().collect()))
                     })();
                     self.or_back(id, bytes, result)
                 });
@@ -1651,17 +1990,17 @@ impl Worker {
                 let result = self.snapshot(id).and_then(|bytes| {
                     let count = src.pages().len();
                     let result = self.docs.get_mut(&id).ok_or(PdfiumError::PageIndexOutOfBounds).and_then(|d| {
-                        let at = at.min(pages_len) as PdfPageIndex;
-                        d.doc.pages_mut().copy_pages_from_document(&src, &format!("1-{count}"), at)?;
-                        Ok(Changed::All)
+                        let at = at.min(pages_len);
+                        d.doc.pages_mut().copy_pages_from_document(&src, &format!("1-{count}"), at as PdfPageIndex)?;
+                        Ok(Shift::In((at..at + count as u32).collect()))
                     });
                     self.or_back(id, bytes, result)
                 });
                 ("Inserted.", result)
             }
             Edit::RemoveAnnot { page, at } => {
-                let Some(text) = self.text(id, page) else { return };
-                let (x, y) = text.to_page(at[0], at[1]);
+                let Ok((page, lie)) = self.place(id, seen, page) else { return };
+                let [x, y] = lie.to_page(at);
                 let Some(p) = self.page(id, page) else { return };
                 let target = annots(p)
                     .into_iter()
@@ -1675,7 +2014,7 @@ impl Worker {
                     let p = d.doc.pages().get(page as PdfPageIndex)?;
                     let b = p.bindings();
                     unsafe { b.FPDFPage_RemoveAnnot(b.get_handle_from_page(&p), target.index) };
-                    Ok((Step::Restore(bytes), Changed::Pages(vec![page])))
+                    Ok((Step::Restore(bytes, Shift::In(Vec::new())), Changed::Pages(vec![page])))
                 });
                 ("Removed.", result)
             }
@@ -1691,12 +2030,15 @@ impl Worker {
                     }
                 }
                 self.changed(id, changed, note);
+                if let Some(text) = said {
+                    self.send(Resp::Notice { text, error: false });
+                }
             }
             Err(e) => {
                 shorui_problems::not_made();
                 self.send(Resp::EditFailed { error: explain(&e) });
                 // Some pages may already have changed, so lay everything out again.
-                self.changed(id, Changed::All, "");
+                self.changed(id, Changed::All(Shift::In(Vec::new())), "");
             }
         }
     }
@@ -1715,7 +2057,7 @@ impl Worker {
             Err(e) => {
                 shorui_problems::not_made();
                 self.send(Resp::EditFailed { error: explain(&e) });
-                self.changed(id, Changed::All, "");
+                self.changed(id, Changed::All(Shift::In(Vec::new())), "");
             }
         }
     }
@@ -1727,8 +2069,10 @@ impl Worker {
         match step {
             Step::Rotate { pages, clockwise } => {
                 let d = self.docs.get(&id).ok_or(missing)?;
+                let mut before = Vec::new();
                 for &i in &pages {
                     let mut p = d.doc.pages().get(i as PdfPageIndex)?;
+                    before.push((i, Lie::of(&p)?));
                     use PdfPageRenderRotation::*;
                     let next = match (p.rotation()?, clockwise) {
                         (None, true) | (Degrees180, false) => Degrees90,
@@ -1738,7 +2082,42 @@ impl Worker {
                     };
                     p.set_rotation(next);
                 }
-                Ok((Step::Rotate { pages, clockwise: !clockwise }, Changed::Turned))
+                Ok((Step::Rotate { pages, clockwise: !clockwise }, Changed::Turned(before)))
+            }
+            Step::Show(boxes) => {
+                let d = self.docs.get(&id).ok_or(missing)?;
+                let mut before = Vec::new();
+                for &(i, all) in &boxes {
+                    let done = d.doc.pages().get(i as PdfPageIndex).and_then(|mut p| {
+                        before.push((i, Lie::of(&p)?));
+                        show_only(&mut p, all)
+                    });
+                    if let Err(e) = done {
+                        // All of them or none.
+                        for &(i, lie) in &before {
+                            let _ = d.doc.pages().get(i as PdfPageIndex).and_then(|mut p| show_only(&mut p, lie.seen));
+                        }
+                        return Err(e);
+                    }
+                }
+                Ok((Step::Show(before.iter().map(|b| (b.0, b.1.seen)).collect()), Changed::Turned(before)))
+            }
+            Step::Blank(at, [w, h]) => {
+                let d = self.docs.get_mut(&id).ok_or(missing)?;
+                let size = PdfPagePaperSize::Custom(PdfPoints::new(w), PdfPoints::new(h));
+                let mut page = d.doc.pages_mut().create_page_at_index(size, at as PdfPageIndex)?;
+                // What all pages of the file show may be another part of a page.
+                let fits = Lie::of(&page).is_ok_and(|l| l.seen.iter().zip([0.0, 0.0, w, h]).all(|(a, b)| (a - b).abs() < 0.1));
+                if !fits && let Err(e) = show_only(&mut page, [0.0, 0.0, w, h]) {
+                    let _ = page.delete();
+                    return Err(e);
+                }
+                Ok((Step::Unblank(at, [w, h]), Changed::All(Shift::In(vec![at]))))
+            }
+            Step::Unblank(at, size) => {
+                let d = self.docs.get(&id).ok_or(missing)?;
+                d.doc.pages().get(at as PdfPageIndex)?.delete()?;
+                Ok((Step::Blank(at, size), Changed::All(Shift::Out(vec![at]))))
             }
             Step::Moves(moves) => {
                 let d = self.docs.get(&id).ok_or(missing)?;
@@ -1750,8 +2129,7 @@ impl Worker {
                         return Err(PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::Unknown));
                     }
                 }
-                let back = moves.iter().rev().map(|&(from, to)| (to, from)).collect();
-                Ok((Step::Moves(back), Changed::All))
+                Ok((Step::Moves(back(&moves)), Changed::All(Shift::Moves(moves))))
             }
             Step::AddAnnots(specs) => {
                 let d = self.docs.get(&id).ok_or(missing)?;
@@ -1781,7 +2159,7 @@ impl Worker {
                 let pages = specs.iter().map(AnnotSpec::page).collect();
                 Ok((Step::AddAnnots(specs), Changed::Pages(pages)))
             }
-            Step::Restore(bytes) => {
+            Step::Restore(bytes, shift) => {
                 let current = self.snapshot(id)?;
                 let doc = self.load(bytes, id)?;
                 if let Some(d) = self.docs.get_mut(&id) {
@@ -1791,7 +2169,7 @@ impl Worker {
                     d.layout += 1;
                     d.pristine = false;
                 }
-                Ok((Step::Restore(current), Changed::All))
+                Ok((Step::Restore(current, shift.clone().back()), Changed::All(shift)))
             }
         }
     }
@@ -1815,15 +2193,16 @@ impl Worker {
             epoch: d.epoch,
             sizes: if all { sizes_of(&d.doc) } else { Vec::new() },
             outline: if all { outline_of(&d.doc) } else { Vec::new() },
-            moved: matches!(changed, Changed::All),
-            pages: match changed {
-                Changed::All | Changed::Turned => None,
-                Changed::Pages(p) => Some(p),
-            },
+            moved: matches!(changed, Changed::All(_)),
+            pages: if let Changed::Pages(p) = &changed { Some(p.clone()) } else { None },
             note,
             can_undo: !d.undo.is_empty(),
             can_redo: !d.redo.is_empty(),
         };
+        d.past.push_back((d.epoch, changed));
+        if d.past.len() > 100 {
+            d.past.pop_front();
+        }
         self.send(resp);
     }
 
@@ -1970,7 +2349,7 @@ mod tests {
         }
 
         fn edit(&self, edit: Edit) -> Vec<Resp> {
-            self.ask(Req::Edit { id: self.id, edit });
+            self.ask(Req::Edit { id: self.id, edit, seen: NOW });
             self.until(|r| matches!(r, Resp::EditDone { .. }))
         }
     }
@@ -1998,11 +2377,11 @@ mod tests {
             Edit::Note { page: 9, at: [1.0, 1.0], text: "lost".into() },
         ];
         let count = nothing.len();
-        nothing.into_iter().for_each(|edit| d.ask(Req::Edit { id: d.id, edit }));
+        nothing.into_iter().for_each(|edit| d.ask(Req::Edit { id: d.id, edit, seen: NOW }));
         d.ask(Req::Undo { id: d.id });
         d.ask(Req::Redo { id: d.id });
         // For one that isn't open any more, too.
-        d.ask(Req::Edit { id: d.id + 1000, edit: Edit::Rotate { pages: vec![0], clockwise: true } });
+        d.ask(Req::Edit { id: d.id + 1000, edit: Edit::Rotate { pages: vec![0], clockwise: true }, seen: NOW });
         d.ask(Req::Copy { id: d.id, from: (0, 0), to: (0, 2) });
         let all = d.until(|r| matches!(r, Resp::Copied(_)));
         assert_eq!(all.iter().filter(|r| matches!(r, Resp::EditDone { .. })).count(), count + 3);
@@ -2013,6 +2392,545 @@ mod tests {
         assert!(matches!(done[..], [Resp::Edited { can_undo: true, moved: false, .. }, Resp::EditDone { .. }]));
         let done = d.edit(Edit::Delete { pages: vec![0] });
         assert!(matches!(done[..], [Resp::Edited { moved: true, .. }, Resp::EditDone { .. }]));
+    }
+
+    /// What each page says and the notes on it, as the pages are now.
+    fn sheets(d: &Desk) -> Vec<(String, usize)> {
+        let id = d.id;
+        let count = pages::call(move |w| w.docs[&id].doc.pages().len() as u32).unwrap();
+        (0..count).map(|p| pages::text(id, p).unwrap()).map(|t| (t.chars.iter().collect(), t.notes.len())).collect()
+    }
+
+    /// A list the pages are kept in beside the PDF says the same, whatever is done and undone.
+    #[test]
+    fn page_numbers_are_followed_through_changes() {
+        let mut seed = 7u32;
+        let mut some = |below: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) % below
+        };
+        let start: Vec<u32> = (0..12).collect();
+        for _ in 0..200 {
+            let (mut list, mut done, mut new) = (start.clone(), Vec::new(), 100);
+            for _ in 0..8 {
+                let n = list.len() as u32;
+                let shift = match some(3) {
+                    0 => {
+                        let at = some(n + 1);
+                        Shift::In((at..=at + some(3)).collect())
+                    }
+                    1 if n > 4 => {
+                        let mut out = vec![some(n), some(n), some(n)];
+                        out.sort();
+                        out.dedup();
+                        Shift::Out(out)
+                    }
+                    _ => Shift::Moves(vec![(some(n), some(n)), (some(n), some(n))]),
+                };
+                match &shift {
+                    Shift::In(p) => p.iter().for_each(|p| {
+                        new += 1;
+                        list.insert(*p as usize, new);
+                    }),
+                    Shift::Out(p) => p.iter().rev().for_each(|p| _ = list.remove(*p as usize)),
+                    Shift::Moves(m) => m.iter().for_each(|&(from, to)| {
+                        let page = list.remove(from as usize);
+                        list.insert(to as usize, page);
+                    }),
+                }
+                done.push(shift);
+                for page in &start {
+                    let now = done.iter().try_fold(*page, |p, s| s.now(p));
+                    assert_eq!(now, list.iter().position(|p| p == page).map(|p| p as u32));
+                }
+            }
+            // Undone, every page that stayed has its old number.
+            for page in start.iter().filter(|p| list.contains(p)) {
+                let mut now = list.iter().position(|p| p == page).unwrap() as u32;
+                for s in done.iter().rev() {
+                    now = s.clone().back().now(now).unwrap();
+                }
+                assert_eq!(now, *page);
+            }
+        }
+    }
+
+    /// Something begun on a page goes there, whatever was done to the pages meanwhile.
+    #[test]
+    fn a_note_begun_before_a_change_lands_on_its_page() {
+        let four = [Page::Text("one"), Page::Text("two"), Page::Text("three"), Page::Text("four")];
+        let file = testing::file("begun.pdf", &four, false, 0);
+        let other = testing::file("begun-other.pdf", &[Page::Text("new"), Page::Text("new")], false, 0);
+        let d = Desk::open(&file);
+        // On "two", as the pages were at first.
+        let note = || Edit::Note { page: 1, at: [50.0, 60.0], text: "mine".into() };
+        let begun = |edit| {
+            d.ask(Req::Edit { id: d.id, edit, seen: 0 });
+            d.until(|r| matches!(r, Resp::EditDone { .. }))
+        };
+        let noted = || sheets(&d).into_iter().filter(|s| s.1 > 0).collect::<Vec<_>>();
+        let undo = || {
+            d.ask(Req::Undo { id: d.id });
+            d.until(|r| matches!(r, Resp::EditDone { .. }));
+        };
+        let two = [("two".to_string(), 1)];
+        d.edit(Edit::Insert { path: other, at: 0 });
+        begun(note());
+        assert_eq!(noted(), two);
+        undo();
+        d.edit(Edit::Move { pages: vec![3], before: 6 });
+        d.edit(Edit::Move { pages: vec![5], before: 0 });
+        d.edit(Edit::Delete { pages: vec![1] });
+        begun(note());
+        assert_eq!(noted(), two);
+        undo();
+        // Undone, too: the deleted page, both moves and the insert.
+        (0..4).for_each(|_| undo());
+        assert_eq!(sheets(&d).len(), 4);
+        begun(note());
+        assert_eq!(noted(), two);
+        undo();
+
+        // Blank pages, and one beside the page it was meant for.
+        d.edit(Edit::Blank { page: 0, after: false });
+        begun(note());
+        assert_eq!(noted(), two);
+        begun(Edit::Blank { page: 1, after: true });
+        assert_eq!(sheets(&d).iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["", "one", "two", "", "three", "four"]);
+        (0..3).for_each(|_| undo());
+
+        // A pen line, and removing a mark.
+        d.edit(Edit::Move { pages: vec![1], before: 4 });
+        begun(Edit::Ink { page: 1, points: vec![[50.0, 60.0], [90.0, 80.0]], color: [1, 2, 3], width: 2.0 });
+        assert_eq!(pages::text(d.id, 3).unwrap().marks.len(), 1);
+        begun(Edit::RemoveAnnot { page: 1, at: [70.0, 70.0] });
+        assert_eq!(pages::text(d.id, 3).unwrap().marks.len(), 0);
+
+        // The place on a page that was turned meanwhile: the same words as before.
+        d.edit(Edit::Rotate { pages: vec![3], clockwise: true });
+        begun(note());
+        let at = pages::text(d.id, 3).unwrap().notes[0].0;
+        assert!((at[0] - 520.0).abs() < 1.0 && (at[1] - 50.0).abs() < 1.0, "{at:?}");
+
+        // Its page is gone: it is said, and nothing lands elsewhere. A page isn't deleted twice.
+        undo();
+        begun(Edit::Delete { pages: vec![1] });
+        let before = sheets(&d);
+        assert!(failure(&begun(note())).is_some_and(|e| e == NOT_THERE));
+        assert!(failure(&begun(Edit::Delete { pages: vec![1] })).is_some_and(|e| e == NOT_THERE));
+        assert_eq!(sheets(&d), before);
+    }
+
+    /// A page with four words, 100 points from each corner of its 400 by 600 points.
+    const CORNERS: Page = Page::Raw("BT /F 20 Tf 100 500 Td (topleft) Tj ET BT /F 20 Tf 250 500 Td (topright) Tj ET BT /F 20 Tf 100 100 Td (lowleft) Tj ET BT /F 20 Tf 250 100 Td (lowright) Tj ET");
+
+    fn size(d: &Desk, page: u32) -> [f32; 2] {
+        let id = d.id;
+        pages::call(move |w| w.docs.get(&id).map(|d| sizes_of(&d.doc)[page as usize])).unwrap().unwrap()
+    }
+
+    fn words(d: &Desk, page: u32) -> String {
+        pages::text(d.id, page).unwrap().chars.iter().collect::<String>().replace("\r\n", " ")
+    }
+
+    fn cropped(d: &Desk) -> Vec<u32> {
+        let id = d.id;
+        pages::call(move |w| w.cropped(id, &(0..w.docs[&id].doc.pages().len() as u32).collect::<Vec<_>>())).unwrap()
+    }
+
+    /// The boxes in the file: what is visible, and all of the page.
+    fn boxes(path: &Path, page: i32) -> ([f32; 4], [f32; 4]) {
+        let path = path.to_path_buf();
+        pages::call(move |w| {
+            let doc = w.pdfium.load_pdf_from_byte_vec(std::fs::read(path).unwrap(), None).unwrap();
+            let p = doc.pages().get(page).unwrap();
+            (sides(&p.boundaries().crop().unwrap().bounds), sides(&p.boundaries().media().unwrap().bounds))
+        })
+        .unwrap()
+    }
+
+    fn save(d: &Desk, name: &str) -> PathBuf {
+        let to = testing::folder().join(name);
+        d.ask(Req::Save { id: d.id, path: to.clone(), over: false });
+        assert!(d.until(|r| matches!(r, Resp::JobDone)).iter().any(|r| matches!(r, Resp::Saved { .. })));
+        to
+    }
+
+    fn step(d: &Desk, undo: bool) -> Vec<Resp> {
+        d.ask(if undo { Req::Undo { id: d.id } } else { Req::Redo { id: d.id } });
+        d.until(|r| matches!(r, Resp::EditDone { .. }))
+    }
+
+    fn close_to(a: &[f32], b: &[f32]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.1)
+    }
+
+    /// The same frame as it is seen, on a page turned each way: what is inside it stays, wherever it is in the file.
+    #[test]
+    fn a_crop_keeps_what_is_in_the_frame_however_the_page_is_turned() {
+        // The page begins at -50, 20, as some do.
+        let page = |k: usize| format!("/MediaBox[-50 20 350 620]/Rotate {}", 90 * k);
+        let raw = Page::Raw("BT /F 20 Tf 50 520 Td (topleft) Tj ET BT /F 20 Tf 200 520 Td (topright) Tj ET BT /F 20 Tf 50 120 Td (lowleft) Tj ET BT /F 20 Tf 200 120 Td (lowright) Tj ET");
+        let file = testing::folder().join("turned.pdf");
+        std::fs::write(&file, testing::pdf_with(&[raw; 4], false, 0, &testing::With { page: &page, ..Default::default() })).unwrap();
+        let d = Desk::open(&file);
+        // Where a word is on the page as it is seen now, by the way the engine itself puts letters there.
+        let find = |page: u32, word: &str| {
+            let t = pages::text(d.id, page).unwrap();
+            let s: String = t.chars.iter().collect();
+            let at = s.find(word).unwrap();
+            t.boxes[at..at + word.len()].iter().fold([f32::MAX, f32::MAX, 0.0, 0.0], |a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
+        };
+        for page in 0..4 {
+            let [w, h] = size(&d, page);
+            assert_eq!([w, h], if page % 2 == 0 { [400.0, 600.0] } else { [600.0, 400.0] });
+            let b = find(page, "topright");
+            let frame = [b[0] - 20.0, b[1] - 10.0, b[2] + 30.0, b[3] + 40.0];
+            assert!(matches!(d.edit(Edit::Crop { page, frame, pages: vec![page] })[..], [Resp::Edited { moved: false, pages: None, .. }, Resp::EditDone { .. }]));
+            assert!(close_to(&size(&d, page), &[frame[2] - frame[0], frame[3] - frame[1]]), "{page}");
+            assert_eq!(words(&d, page), "topright");
+            // It lies where it was in the frame.
+            let now = find(page, "topright");
+            assert!((now[0] - 20.0).abs() < 0.3 && (now[1] - 10.0).abs() < 0.3, "{page}: {now:?}");
+        }
+        assert_eq!(cropped(&d), [0, 1, 2, 3]);
+        // Turned after it, and cropped again inside of it.
+        d.edit(Edit::Rotate { pages: vec![0, 1, 2, 3], clockwise: true });
+        assert_eq!(words(&d, 0), "topright");
+        let [w, h] = size(&d, 2);
+        d.edit(Edit::Crop { page: 2, frame: [0.0, 0.0, w, h / 2.0], pages: vec![2] });
+        assert!(close_to(&size(&d, 2), &[w, h / 2.0]));
+        (0..6).for_each(|_| drop(step(&d, true)));
+        assert!(cropped(&d).is_empty());
+        for p in 0..4 {
+            let all = words(&d, p);
+            assert!(["topleft", "topright", "lowleft", "lowright"].iter().all(|w| all.contains(w)), "{all}");
+        }
+        (0..6).for_each(|_| drop(step(&d, false)));
+        assert!(close_to(&size(&d, 2), &[w, h / 2.0]));
+        // All of them again, turned as they are.
+        d.edit(Edit::Uncrop { pages: vec![0, 1, 2, 3] });
+        assert!(cropped(&d).is_empty());
+        assert_eq!(size(&d, 0), [600.0, 400.0]);
+        let saved = save(&d, "turned-saved.pdf");
+        assert_eq!(boxes(&saved, 1), ([-50.0, 20.0, 350.0, 620.0], [-50.0, 20.0, 350.0, 620.0]));
+    }
+
+    /// One frame for all pages, where they differ: another size, a size that comes from the file, a crop box already.
+    #[test]
+    fn a_frame_is_cut_to_each_page() {
+        let page = |k: usize| match k {
+            0 => String::new(),
+            1 => "/MediaBox[0 0 200 300]".into(),
+            // Only a little of this one would be left, and nothing of the next.
+            2 => "/MediaBox[0 0 120 600]".into(),
+            3 => "/MediaBox[0 0 90 90]".into(),
+            4 => "/CropBox[100 0 400 600]".into(),
+            // A box larger than the page, and one that is all of it.
+            5 => "/CropBox[-100 -100 900 900]".into(),
+            _ => "/MediaBox[0 0 400 600]/CropBox[0 0 400 600]".into(),
+        };
+        let file = testing::folder().join("sizes.pdf");
+        let with = testing::With { page: &page, all_pages: "/MediaBox[0 0 400 600]", ..Default::default() };
+        std::fs::write(&file, testing::pdf_with(&[CORNERS; 7], false, 0, &with)).unwrap();
+        let d = Desk::open(&file);
+        assert_eq!(size(&d, 4), [300.0, 600.0]);
+        assert_eq!(cropped(&d), [4]);
+        let all = || (0..7).collect::<Vec<u32>>();
+        let sizes = || all().into_iter().map(|p| size(&d, p)).collect::<Vec<_>>();
+        let before = sizes();
+
+        let said = d.edit(Edit::Crop { page: 0, frame: [100.0, 50.0, 380.0, 400.0], pages: all() });
+        assert!(said.iter().any(|r| matches!(r, Resp::Notice { text, error: false } if text == "Cropped. 2 pages stay as they are, because less than 1 cm of them would be left.")));
+        let after = [[280.0, 350.0], [100.0, 250.0], [120.0, 600.0], [90.0, 90.0], [200.0, 350.0], [280.0, 350.0], [280.0, 350.0]];
+        assert!(sizes().iter().zip(after).all(|(a, b)| close_to(a, &b)), "{:?}", sizes());
+        assert_eq!(words(&d, 0), "topleft topright");
+        assert_eq!(cropped(&d), [0, 1, 4, 5, 6]);
+        // One step back, and all of it is there.
+        assert!(matches!(step(&d, true)[..], [Resp::Edited { can_undo: false, can_redo: true, .. }, Resp::EditDone { .. }]));
+        assert_eq!(sizes(), before);
+        assert_eq!(cropped(&d), [4]);
+        step(&d, false);
+
+        // Saved for others, opened again, and whole again.
+        let saved = save(&d, "sizes-saved.pdf");
+        assert_eq!(boxes(&saved, 1), ([100.0, 0.0, 200.0, 250.0], [0.0, 0.0, 200.0, 300.0]));
+        assert!(close_to(&boxes(&saved, 6).0, &[100.0, 200.0, 380.0, 550.0]) && boxes(&saved, 6).1 == [0.0, 0.0, 400.0, 600.0]);
+        drop(d);
+        let d = Desk::open(&saved);
+        assert_eq!(cropped(&d), [0, 1, 4, 5, 6]);
+        assert!(close_to(&size(&d, 0), &[280.0, 350.0]));
+        // Asked about, nothing changed.
+        assert!(close_to(&size(&d, 5), &[280.0, 350.0]));
+        d.edit(Edit::Uncrop { pages: vec![1, 0] });
+        assert_eq!(cropped(&d), [4, 5, 6]);
+        d.edit(Edit::Uncrop { pages: all() });
+        assert!(cropped(&d).is_empty());
+        assert_eq!((size(&d, 0), size(&d, 1), size(&d, 4), size(&d, 5)), ([400.0, 600.0], [200.0, 300.0], [400.0, 600.0], [400.0, 600.0]));
+        assert_eq!(words(&d, 4), "topleft topright lowleft lowright");
+        // With nothing hidden there is nothing to do, and no step.
+        assert!(matches!(d.edit(Edit::Uncrop { pages: all() })[..], [Resp::EditDone { .. }]));
+        step(&d, true);
+        assert_eq!(cropped(&d), [4, 5, 6]);
+    }
+
+    #[test]
+    fn a_crop_that_hides_nothing_or_too_much_changes_nothing() {
+        let file = testing::file("nothing.pdf", &[CORNERS, CORNERS], false, 0);
+        let d = Desk::open(&file);
+        let said = |frame| match &d.edit(Edit::Crop { page: 0, frame, pages: vec![0, 1, 1] })[..] {
+            [Resp::Notice { text, error: false }, Resp::EditDone { .. }] => text.clone(),
+            _ => panic!("something else was said"),
+        };
+        assert!(said([-5.0, 0.0, 400.0, 700.0]).starts_with("Nothing is outside the frame"));
+        assert!(said([100.0, 100.0, 120.0, 500.0]).starts_with("2 pages stay"));
+        assert!(said([f32::NAN, 100.0, 300.0, 500.0]).starts_with("2 pages stay") || size(&d, 0) == [400.0, 600.0]);
+        assert!(said([500.0, 700.0, 900.0, 900.0]).starts_with("2 pages stay"));
+        // An engine that says "fine" and did nothing is found out, and what was done is taken back.
+        let id = d.id;
+        let failed = pages::call(move |w| w.run_step(id, Step::Show(vec![(0, [10.0, 10.0, 200.0, 200.0]), (1, [-900.0, 0.0, 50.0, 50.0])])).is_err());
+        assert!(failed.unwrap());
+        assert_eq!((size(&d, 0), size(&d, 1)), ([400.0, 600.0], [400.0, 600.0]));
+    }
+
+    /// Nothing leads to, marks or copies what isn't seen.
+    #[test]
+    fn hidden_text_is_left_alone() {
+        let page = |_| "/MediaBox[0 0 400 600]/Annots[<</Type/Annot/Subtype/Link/Rect[100 95 180 120]/A<</S/URI/URI(https://example.org)>>>>]".to_string();
+        let file = testing::folder().join("hidden.pdf");
+        std::fs::write(&file, testing::pdf_with(&[CORNERS, CORNERS], false, 0, &testing::With { page: &page, ..Default::default() })).unwrap();
+        let d = Desk::open(&file);
+        d.edit(Edit::Note { page: 0, at: [300.0, 520.0], text: "low".into() });
+        let hits = |text: &str| {
+            d.ask(Req::Search { id: d.id, query: text.into(), stamp: u64::MAX, case: false, whole: false });
+            let all = d.until(|r| matches!(r, Resp::SearchDone { .. }));
+            all.iter().filter_map(|r| if let Resp::Hits { page, hits, .. } = r { Some((*page, hits.len())) } else { None }).collect::<Vec<_>>()
+        };
+        assert_eq!(hits("low"), [(0, 2), (1, 2)]);
+        assert_eq!(pages::text(d.id, 0).unwrap().links.len(), 1);
+        // Only the left half of the first page, without its foot.
+        d.edit(Edit::Crop { page: 0, frame: [0.0, 0.0, 220.0, 400.0], pages: vec![0] });
+        assert_eq!(hits("low"), [(1, 2)]);
+        assert_eq!(hits("top"), [(0, 1), (1, 2)]);
+        assert_eq!(hits("topright"), [(1, 1)]);
+        let t = pages::text(d.id, 0).unwrap();
+        assert_eq!((t.links.len(), t.notes.len(), t.marks.len(), t.chars.len(), t.boxes.len()), (0, 0, 0, 7, 7));
+        d.ask(Req::Copy { id: d.id, from: (0, 0), to: (1, 6) });
+        assert!(matches!(d.until(|r| matches!(r, Resp::Copied(_))).last(), Some(Resp::Copied(t)) if t == "topleft\r\ntopleft"));
+        // Marked from here to the next page: on this one only what is seen.
+        d.edit(Edit::Markup { kind: Markup::Highlight, from: (0, 0), to: (1, 6), color: [1, 2, 3] });
+        d.edit(Edit::Uncrop { pages: vec![0] });
+        let t = pages::text(d.id, 0).unwrap();
+        assert_eq!((t.links.len(), t.notes.len(), t.marks.len()), (1, 1, 2));
+        let mark = t.marks[1];
+        assert!(mark[2] < 220.0 && mark[3] < 200.0, "{mark:?}");
+        assert_eq!(hits("low"), [(0, 2), (1, 2)]);
+    }
+
+    /// Between words that are left, the hidden ones leave a space or a line end.
+    #[test]
+    fn hidden_letters_leave_a_gap() {
+        let said = |text: &str, wide: f32| {
+            let of = page_of(text);
+            let mut out = page_of("");
+            let mut hidden = Hidden::default();
+            of.chars.iter().zip(&of.boxes).for_each(|(c, b)| {
+                let b = if c.is_whitespace() { [0.0; 4] } else { *b };
+                hidden.next(&mut out, *c, b, [wide, 100.0]);
+            });
+            hidden.end(&mut out);
+            assert_eq!(out.chars.len(), out.boxes.len());
+            out.chars.iter().collect::<String>()
+        };
+        assert_eq!(said("one two", 1000.0), "one two");
+        assert_eq!(said("one two", 32.0), "one");
+        // Letters in the middle, by their place: 40 to 70 is outside.
+        let mut out = page_of("");
+        let mut hidden = Hidden::default();
+        for (c, x) in [('a', 1.0), (' ', 0.0), ('x', 90.0), ('\r', 0.0), ('\n', 0.0), ('y', 90.0), ('\r', 0.0), ('\n', 0.0), ('b', 1.0), ('z', 90.0), (' ', 0.0), ('c', 1.0), ('z', 90.0), ('d', 1.0)] {
+            let b = if c.is_whitespace() { [0.0; 4] } else { [x, 0.0, x + 9.0, 10.0] };
+            hidden.next(&mut out, c, b, [50.0, 100.0]);
+        }
+        assert_eq!(out.chars.iter().collect::<String>(), "a \r\nb cd");
+    }
+
+    /// Crops between other changes, all undone and done again.
+    #[test]
+    fn crops_are_undone_among_other_changes() {
+        let four = [Page::Text("one"), Page::Text("two"), Page::Text("three"), Page::Text("four")];
+        let file = testing::file("mixed-crop.pdf", &four, false, 0);
+        let other = testing::file("mixed-crop-other.pdf", &[Page::Text("new")], false, 0);
+        let d = Desk::open(&file);
+        let look = || (0..sheets(&d).len() as u32).map(|p| (words(&d, p), size(&d, p).map(|s| s.round() as i32))).collect::<Vec<_>>();
+        let mut states = vec![look()];
+        let edits = [
+            Edit::Crop { page: 1, frame: [20.0, 50.0, 300.0, 300.0], pages: vec![0, 1] },
+            Edit::Move { pages: vec![0], before: 4 },
+            Edit::Rotate { pages: vec![0, 1], clockwise: true },
+            Edit::Crop { page: 0, frame: [20.0, 30.0, 200.0, 250.0], pages: vec![0, 1, 2, 3] },
+            Edit::Delete { pages: vec![0] },
+            Edit::Uncrop { pages: vec![0, 1, 2] },
+            Edit::Insert { path: other, at: 1 },
+            Edit::Crop { page: 1, frame: [0.0, 0.0, 100.0, 300.0], pages: vec![1] },
+            Edit::Blank { page: 1, after: false },
+            Edit::Move { pages: vec![1], before: 0 },
+            Edit::Blank { page: 3, after: true },
+            Edit::Delete { pages: vec![0, 2] },
+            Edit::Rotate { pages: vec![2], clockwise: false },
+            Edit::Note { page: 2, at: [20.0, 20.0], text: "mine".into() },
+        ];
+        let count = edits.len();
+        for edit in edits {
+            assert!(failure(&d.edit(edit)).is_none());
+            states.push(look());
+            assert!(states.len() == count + 1 || states[states.len() - 1] != states[states.len() - 2]);
+        }
+        for _ in 0..2 {
+            for k in (0..count).rev() {
+                step(&d, true);
+                assert_eq!(look(), states[k], "undo to {k}");
+            }
+            for k in 1..=count {
+                step(&d, false);
+                assert_eq!(look(), states[k], "redo to {k}");
+            }
+        }
+        // Saved with all of it.
+        let saved = save(&d, "mixed-crop-saved.pdf");
+        drop(d);
+        let d = Desk::open(&saved);
+        let again = (0..sheets(&d).len() as u32).map(|p| (words(&d, p), size(&d, p).map(|s| s.round() as i32))).collect::<Vec<_>>();
+        assert_eq!(again, states[count]);
+        // No copy of the file for a crop.
+        d.edit(Edit::Crop { page: 0, frame: [0.0, 0.0, 100.0, 100.0], pages: vec![0] });
+        let id = d.id;
+        assert_eq!(pages::call(move |w| w.docs[&id].undo.iter().map(Step::bytes).sum::<usize>()), Ok(0));
+        // Taking pages out keeps what is hidden, and keeps it hidden.
+        let to = testing::folder().join("mixed-crop-part.pdf");
+        d.ask(Req::Extract { id: d.id, pages: vec![0], path: to.clone() });
+        d.until(|r| matches!(r, Resp::JobDone));
+        let (seen, all) = boxes(&to, 0);
+        assert!(close_to(&[seen[2] - seen[0], seen[3] - seen[1]], &[100.0, 100.0]) && all[2] - all[0] > 300.0);
+    }
+
+    /// As large as the page beside it is seen, and light to undo.
+    #[test]
+    fn a_blank_page_is_like_the_one_beside_it() {
+        let page = |k: usize| match k {
+            0 => String::new(),
+            1 => "/Rotate 90".into(),
+            2 => "/CropBox[50 50 250 350]/Rotate 270".into(),
+            _ => "/MediaBox[-10 -10 90 190]".into(),
+        };
+        let file = testing::folder().join("blank.pdf");
+        // Every page of the file is turned and cropped, unless it says something else.
+        let with = testing::With { page: &page, all_pages: "/MediaBox[0 0 400 600]/CropBox[0 100 400 600]/Rotate 180", ..Default::default() };
+        std::fs::write(&file, testing::pdf_with(&[Page::Text("one"), Page::Text("two"), Page::Text("three"), Page::Text("four")], false, 0, &with)).unwrap();
+        let d = Desk::open(&file);
+        let look = || (0..sheets(&d).len() as u32).map(|p| (words(&d, p), size(&d, p))).collect::<Vec<_>>();
+        let before = look();
+        assert_eq!(before.iter().map(|b| b.1).collect::<Vec<_>>(), [[400.0, 500.0], [500.0, 400.0], [300.0, 200.0], [90.0, 90.0]]);
+        for (p, (_, s)) in before.iter().enumerate() {
+            for after in [false, true] {
+                let said = d.edit(Edit::Blank { page: p as u32, after });
+                assert!(matches!(&said[..], [Resp::Edited { moved: true, sizes, note, .. }, Resp::EditDone { .. }] if sizes.len() == 5 && *note == "Blank page added."));
+                let mut now = look();
+                assert_eq!(now.remove(p + after as usize), (String::new(), *s), "{p} {after}");
+                assert_eq!(now, before);
+                step(&d, true);
+                assert_eq!(look(), before);
+                step(&d, false);
+                assert_eq!(look()[p + after as usize].1, *s);
+                step(&d, true);
+            }
+        }
+        let id = d.id;
+        assert_eq!(pages::call(move |w| w.docs[&id].redo.iter().map(Step::bytes).sum::<usize>()), Ok(0));
+        // One after the other, written on, saved and opened again.
+        d.edit(Edit::Blank { page: 3, after: true });
+        d.edit(Edit::Blank { page: 4, after: true });
+        d.edit(Edit::Note { page: 5, at: [30.0, 30.0], text: "mine".into() });
+        let now = look();
+        assert_eq!((now.len(), now[5].1), (6, [90.0, 90.0]));
+        assert!(cropped(&d).iter().all(|p| *p < 4));
+        let saved = save(&d, "blank-saved.pdf");
+        drop(d);
+        let d = Desk::open(&saved);
+        assert_eq!((0..6).map(|p| (words(&d, p), size(&d, p))).collect::<Vec<_>>(), now);
+        assert_eq!(pages::text(d.id, 5).unwrap().notes.len(), 1);
+    }
+
+    /// Bookmarks and links lead to the same pages as before, and so after undo, redo and saving.
+    #[test]
+    fn links_and_bookmarks_follow_their_pages() {
+        let page = |k: usize| {
+            let to = if k == 0 { "/Annots[<</Type/Annot/Subtype/Link/Rect[10 10 90 40]/Dest[13 0 R/Fit]>>]" } else { "" };
+            format!("/MediaBox[0 0 400 600]{to}")
+        };
+        // Four pages are the objects up to 18.
+        let parts = ["<</Type/Outlines/First 20 0 R/Last 21 0 R/Count 2>>", "<</Title(Second)/Parent 19 0 R/Next 21 0 R/Dest[10 0 R/Fit]>>", "<</Title(Fourth)/Parent 19 0 R/Prev 20 0 R/Dest[16 0 R/Fit]>>"];
+        let with = testing::With { page: &page, root: "/Outlines 19 0 R", parts: &parts, ..Default::default() };
+        let file = testing::folder().join("led.pdf");
+        std::fs::write(&file, testing::pdf_with(&[Page::Text("one"), Page::Text("two"), Page::Text("three"), Page::Text("four")], false, 0, &with)).unwrap();
+        // What the link and the bookmarks lead to, by what is written there.
+        let led = |d: &Desk| {
+            let id = d.id;
+            let outline = pages::call(move |w| outline_of(&w.docs[&id].doc)).unwrap();
+            let mut to: Vec<_> = outline.iter().map(|o| words(d, o.page.unwrap())).collect();
+            let all = sheets(d);
+            let from = all.iter().position(|s| s.0 == "one").unwrap() as u32;
+            let Link::Page(p) = pages::text(id, from).unwrap().links[0].1 else { panic!("another link") };
+            to.push(words(d, p));
+            to
+        };
+        let d = Desk::open(&file);
+        let right = ["two", "four", "three"];
+        assert_eq!(led(&d), right);
+        d.edit(Edit::Blank { page: 0, after: false });
+        assert_eq!((led(&d), sheets(&d).len()), (right.map(String::from).to_vec(), 5));
+        d.edit(Edit::Blank { page: 2, after: true });
+        d.edit(Edit::Crop { page: 4, frame: [5.0, 5.0, 395.0, 595.0], pages: vec![0, 1, 2, 3, 4, 5] });
+        assert_eq!(led(&d), right);
+        step(&d, true);
+        step(&d, true);
+        assert_eq!(led(&d), right);
+        step(&d, false);
+        assert_eq!(led(&d), right);
+        let saved = save(&d, "led-saved.pdf");
+        drop(d);
+        assert_eq!(led(&Desk::open(&saved)), right);
+    }
+
+    /// Someone turned or cropped the page while the frame was sent: it still means the same part.
+    #[test]
+    fn a_frame_drawn_before_a_change_means_the_same_part() {
+        let file = testing::file("late-frame.pdf", &[Page::Text("one"), CORNERS], false, 0);
+        let d = Desk::open(&file);
+        d.edit(Edit::Rotate { pages: vec![1], clockwise: true });
+        d.edit(Edit::Move { pages: vec![1], before: 0 });
+        d.ask(Req::Edit { id: d.id, edit: Edit::Crop { page: 1, frame: [80.0, 60.0, 220.0, 140.0], pages: vec![1] }, seen: 0 });
+        d.until(|r| matches!(r, Resp::EditDone { .. }));
+        assert_eq!(words(&d, 0), "topleft");
+        assert!(close_to(&size(&d, 0), &[80.0, 140.0]));
+        assert_eq!(cropped(&d), [0]);
+    }
+
+    /// The window asks which pages have hidden edges, and hears of them a few at a time.
+    #[test]
+    fn hidden_edges_are_found_in_a_long_file() {
+        let file = testing::file("long.pdf", &[Page::Text("x"); 30], false, 0);
+        let d = Desk::open(&file);
+        d.edit(Edit::Crop { page: 0, frame: [0.0, 0.0, 200.0, 200.0], pages: vec![3, 17, 29] });
+        d.ask(Req::Cropped { id: d.id, pages: (0..40).collect() });
+        let mut found = Vec::new();
+        while found.len() < 3 {
+            let all = d.until(|r| matches!(r, Resp::Cropped { epoch: 1, .. }));
+            found.extend(all.into_iter().filter_map(|r| if let Resp::Cropped { pages, .. } = r { Some(pages) } else { None }).flatten());
+        }
+        assert_eq!(found, [3, 17, 29]);
+        // For a file that was closed meanwhile, nothing.
+        d.ask(Req::Cropped { id: d.id + 1000, pages: vec![0] });
+        assert!(step(&d, true).iter().all(|r| !matches!(r, Resp::Cropped { .. })));
     }
 
     #[test]

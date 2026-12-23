@@ -187,7 +187,7 @@ fn outcome(said: Vec<Resp>) -> Result<Option<Changes>, String> {
 
 /// `None` if there was nothing to change.
 pub fn edit(id: DocId, edit: Edit) -> Result<Option<Changes>, String> {
-    outcome(call(move |w| w.apart(|w| w.edit(id, edit)))?)
+    outcome(call(move |w| w.apart(|w| w.edit(id, edit, NOW)))?)
 }
 
 pub fn history(id: DocId, undo: bool) -> Result<Option<Changes>, String> {

@@ -35,6 +35,8 @@ pub fn pdfium() -> PathBuf {
 #[derive(Clone, Copy)]
 pub enum Page<'a> {
     Text(&'a str),
+    /// What the page draws, as it is written in the file.
+    Raw(&'a str),
     /// A grey picture of this many dots each way, like a scan.
     Scan(u32),
 }
@@ -42,6 +44,25 @@ pub enum Page<'a> {
 /// A PDF with these pages, each 400 by 600 points. `signed`: with a signature. `more`: bytes nobody needs, in the
 /// middle of the file.
 pub fn pdf(pages: &[Page], signed: bool, more: usize) -> Vec<u8> {
+    pdf_with(pages, signed, more, &With::default())
+}
+
+/// What else is in a made-up PDF, as it is written in the file. Page `k` is object 7 + 3 * k, and `parts` come after
+/// the pages.
+pub struct With<'a> {
+    pub page: &'a dyn Fn(usize) -> String,
+    pub all_pages: &'a str,
+    pub root: &'a str,
+    pub parts: &'a [&'a str],
+}
+
+impl Default for With<'_> {
+    fn default() -> Self {
+        Self { page: &|_| "/MediaBox[0 0 400 600]".into(), all_pages: "", root: "", parts: &[] }
+    }
+}
+
+pub fn pdf_with(pages: &[Page], signed: bool, more: usize, with: &With) -> Vec<u8> {
     let text = |s: String| s.into_bytes();
     let stream = |head: &str, data: &[u8]| {
         let mut p = format!("<<{head}/Length {}>>stream\n", data.len()).into_bytes();
@@ -53,8 +74,8 @@ pub fn pdf(pages: &[Page], signed: bool, more: usize) -> Vec<u8> {
     let kids: String = (0..pages.len()).map(|k| format!("{} 0 R ", first + 3 * k)).collect();
     let form = if signed { "/AcroForm<</Fields[4 0 R]/SigFlags 3>>" } else { "" };
     let mut parts = vec![
-        text(format!("<</Type/Catalog/Pages 2 0 R{form}>>")),
-        text(format!("<</Type/Pages/Kids[{kids}]/Count {}>>", pages.len())),
+        text(format!("<</Type/Catalog/Pages 2 0 R{form}{}>>", with.root)),
+        text(format!("<</Type/Pages/Kids[{kids}]/Count {}{}>>", pages.len(), with.all_pages)),
         text("<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".into()),
         text("<</FT/Sig/T(Signed)/V 5 0 R>>".into()),
         text("<</Type/Sig/Filter/Adobe.PPKLite/SubFilter/adbe.pkcs7.detached/ByteRange[0 9 20 9]/Contents<30820101>>>".into()),
@@ -63,13 +84,18 @@ pub fn pdf(pages: &[Page], signed: bool, more: usize) -> Vec<u8> {
     for (k, p) in pages.iter().enumerate() {
         let n = first + 3 * k;
         parts.push(text(format!(
-            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 600]/Resources<</Font<</F 3 0 R>>/XObject<</I {} 0 R>>>>/Contents {} 0 R>>",
+            "<</Type/Page/Parent 2 0 R{}/Resources<</Font<</F 3 0 R>>/XObject<</I {} 0 R>>>>/Contents {} 0 R>>",
+            (with.page)(k),
             n + 2,
             n + 1
         )));
         match p {
             Page::Text(t) => {
                 parts.push(stream("", format!("BT /F 20 Tf 40 500 Td ({t}) Tj ET").as_bytes()));
+                parts.push(text("null".into()));
+            }
+            Page::Raw(t) => {
+                parts.push(stream("", t.as_bytes()));
                 parts.push(text("null".into()));
             }
             Page::Scan(side) => {
@@ -79,6 +105,7 @@ pub fn pdf(pages: &[Page], signed: bool, more: usize) -> Vec<u8> {
             }
         }
     }
+    parts.extend(with.parts.iter().map(|p| text(p.to_string())));
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut at = Vec::new();
     for (k, p) in parts.iter().enumerate() {

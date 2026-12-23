@@ -17,6 +17,7 @@ use egui::{
 use crate::{
     books::{self, Books, Wish},
     convert::{self, window::Window as Converter},
+    crop::{self, Crop, Scope},
     menu, neural,
     ocr::Kind,
     problem_page::{self, ProblemPage},
@@ -146,8 +147,13 @@ struct DocView {
     picked: bool,
     /// Page and zoom to return to, from the last session.
     restore: Option<(u32, f32)>,
-    /// The pen stroke being drawn: page and points in page points.
-    stroke: Option<(u32, Vec<[f32; 2]>)>,
+    /// The pen stroke being drawn: page, points in page points, and the epoch they are for.
+    stroke: Option<(u32, Vec<[f32; 2]>, u64)>,
+    /// Pages are being cropped.
+    crop: Option<Crop>,
+    /// Pages known to have hidden edges, and whether all were asked about.
+    cropped: HashSet<u32>,
+    asked_cropped: bool,
 
     /// Layout rows: one page each, or two side by side in two-page view.
     two_page: bool,
@@ -234,6 +240,9 @@ impl DocView {
             picked: false,
             restore: None,
             stroke: None,
+            crop: None,
+            cropped: HashSet::new(),
+            asked_cropped: false,
             two_page: false,
             row_of: Vec::new(),
             col: Vec::new(),
@@ -278,6 +287,19 @@ impl DocView {
         let _ = to.send(req);
     }
 
+    /// The same for a change to the pages as they are shown now.
+    fn edit(&mut self, to: &Sender<Req>, edit: Edit) {
+        self.change(to, Req::Edit { id: self.id, edit, seen: self.epoch });
+    }
+
+    /// Adds the pen stroke being drawn to the page it was begun on.
+    fn end_stroke(&mut self, to: &Sender<Req>) {
+        if let Some((page, points, seen)) = self.stroke.take().filter(|s| s.1.len() > 1) {
+            let edit = Edit::Ink { page, points, color: [124, 58, 237], width: 2.0 };
+            self.change(to, Req::Edit { id: self.id, edit, seen });
+        }
+    }
+
     fn set_sizes(&mut self, sizes: Vec<[f32; 2]>, epoch: u64) {
         self.prefix = Vec::with_capacity(sizes.len() + 1);
         self.side_prefix = Vec::with_capacity(sizes.len() + 1);
@@ -305,6 +327,11 @@ impl DocView {
         self.sel = None;
         self.hits.clear();
         self.active_hit = None;
+        if let Some(c) = &mut self.crop {
+            c.forget();
+        }
+        self.cropped.clear();
+        self.asked_cropped = false;
         self.complete = false;
         self.current = self.current.min(self.n().saturating_sub(1));
     }
@@ -548,6 +575,27 @@ impl DocView {
     }
 }
 
+/// For cropping: the page meant by "this page", the chosen pages if there are some, and all that are meant.
+impl DocView {
+    fn crop_page(&self) -> u32 {
+        self.crop.as_ref().and_then(|c| c.frame).map_or(self.current, |f| f.0)
+    }
+
+    /// Not a thumbnail that was only clicked, and not just this page.
+    fn crop_chosen(&self) -> Option<usize> {
+        let other = !self.picked && self.selected.iter().any(|p| *p != self.crop_page());
+        other.then_some(self.selected.len())
+    }
+
+    fn crop_pages(&self) -> Vec<u32> {
+        match self.crop.as_ref().map(|c| c.scope) {
+            Some(Scope::All) => (0..self.n()).collect(),
+            Some(Scope::Chosen) if self.crop_chosen().is_some() => self.selected.iter().copied().collect(),
+            _ => vec![self.crop_page()],
+        }
+    }
+}
+
 /// Starts (or, for an empty query, cancels) a document search.
 fn start_search(d: &mut DocView, req: &Sender<Req>, gens: &Gens) {
     let stamp = gens.search.fetch_add(1, Ordering::Relaxed) + 1;
@@ -740,7 +788,7 @@ fn page_menu(d: &DocView, resp: &egui::Response, settings: &Settings, pen: bool,
             m.sub(&format!("Page {}", page + 1), 220.0, false, |m| {
                 // The keys mean the pages chosen in the sidebar, which may be others.
                 let keys = d.targets(None) == [page];
-                page_items(m, page, Some(page), "page", d.n() > 1, keys, actions);
+                page_items(m, page, Some(page), "page", d.n() > 1, keys, d.cropped.contains(&page), actions);
             });
         }
         if m.item("Extract this page", "") {
@@ -789,14 +837,27 @@ fn page_menu(d: &DocView, resp: &egui::Response, settings: &Settings, pen: bool,
     });
 }
 
-/// What can be done to pages while Editing is on: to page `only`, or the chosen ones.
-fn page_items(m: &mut menu::Menu, at: u32, only: Option<u32>, these: &str, can_delete: bool, keys: bool, actions: &mut Vec<Action>) {
+/// What can be done to pages while Editing is on: to page `only`, or the chosen ones. `cropped`: some have hidden edges.
+#[allow(clippy::too_many_arguments)]
+fn page_items(m: &mut menu::Menu, at: u32, only: Option<u32>, these: &str, can_delete: bool, keys: bool, cropped: bool, actions: &mut Vec<Action>) {
     let key = |k: &'static str| if keys { k } else { "" };
     if m.item("Rotate right", key("Ctrl+R")) {
         actions.push(Action::Rotate(true, only));
     }
     if m.item("Rotate left", key("Ctrl+Shift+R")) {
         actions.push(Action::Rotate(false, only));
+    }
+    if m.item("Crop", key("C")) {
+        actions.push(Action::Crop(only));
+    }
+    if cropped && m.item(crop::WHOLE, "") {
+        actions.push(Action::Uncrop(only));
+    }
+    if m.item("Blank page before", "") {
+        actions.push(Action::Blank(at, false));
+    }
+    if m.item("Blank page after", "") {
+        actions.push(Action::Blank(at, true));
     }
     if m.item("Insert a PDF before", "") {
         actions.push(Action::InsertPdf(at));
@@ -849,6 +910,14 @@ enum Action {
     Fit(Fit),
     /// Turns, deletes or takes out one page, or the chosen ones.
     Rotate(bool, Option<u32>),
+    /// Begins cropping, for one page or the chosen ones.
+    Crop(Option<u32>),
+    /// Crops to the frame that was drawn, or not.
+    CropNow,
+    CropEnd,
+    /// Shows the edges again of one page, or the chosen ones, or those the crop bar means.
+    Uncrop(Option<u32>),
+    UncropMeant,
     Delete(Option<u32>),
     Extract(Option<u32>),
     GoTo(u32),
@@ -873,6 +942,8 @@ enum Action {
     NoteAt(u32, Vec2),
     MovePages(Vec<u32>, u32),
     InsertPdf(u32),
+    /// An empty page before or after this one.
+    Blank(u32, bool),
     ToggleEditing,
     /// Something was tried that Editing has to be on for.
     NeedsEditing,
@@ -898,7 +969,7 @@ enum Action {
 impl Action {
     /// Changes the pages themselves, so Editing has to be on.
     fn edits_pages(&self) -> bool {
-        matches!(self, Action::Rotate(..) | Action::Delete(_) | Action::MovePages(..) | Action::InsertPdf(_))
+        matches!(self, Action::Rotate(..) | Action::Crop(_) | Action::CropNow | Action::Uncrop(_) | Action::UncropMeant | Action::Delete(_) | Action::MovePages(..) | Action::InsertPdf(_) | Action::Blank(..))
     }
 }
 
@@ -1036,6 +1107,8 @@ pub struct App {
     settings: Settings,
     settings_open: bool,
     problems: ProblemPage,
+    /// Pages have moved: an open menu may mean others now.
+    close_menus: bool,
     /// Shorui ended without closing, and nobody was told yet: what to say.
     ended_badly: Option<&'static str>,
     update: Update,
@@ -1049,7 +1122,8 @@ pub struct App {
     put_off: bool,
     about_icon: Option<TextureHandle>,
     pen: bool,
-    note_prompt: Option<(DocId, u32, Vec2, String)>,
+    /// The note being typed: document, page, place and text, and the epoch the page and place are for.
+    note_prompt: Option<(DocId, u32, Vec2, String, u64)>,
     side_tab: SideTab,
     /// Tabs closed this session, newest last, for Ctrl+Shift+T: file, page, zoom.
     closed: Vec<(PathBuf, u32, f32)>,
@@ -1201,6 +1275,7 @@ impl App {
             settings,
             settings_open: launch.show_settings,
             problems: ProblemPage::default(),
+            close_menus: false,
             ended_badly: launch.ended_badly.then_some("Shorui ended without closing last time. Settings, Problems has a list of what went wrong."),
             update: Update::Idle,
             update_tx,
@@ -1314,6 +1389,12 @@ impl App {
         }
     }
 
+    fn edit(&mut self, id: DocId, edit: Edit) {
+        if let Some(d) = self.docs.iter_mut().find(|d| d.id == id) {
+            d.edit(&self.req, edit);
+        }
+    }
+
     /// Sends a save, an extract or a print. Closing waits until it is done.
     fn job(&self, req: Req) {
         self.jobs.fetch_add(1, Ordering::Relaxed);
@@ -1369,10 +1450,10 @@ impl App {
 
     /// Adds the typed note and closes its box.
     fn add_note(&mut self) {
-        let Some((id, page, at, text)) = self.note_prompt.take() else { return };
+        let Some((id, page, at, text, seen)) = self.note_prompt.take() else { return };
         if !text.trim().is_empty() {
             let edit = Edit::Note { page, at: [at.x, at.y], text: text.trim().to_string() };
-            self.change(id, Req::Edit { id, edit });
+            self.change(id, Req::Edit { id, edit, seen });
         }
     }
 
@@ -1720,6 +1801,7 @@ impl App {
                 self.present = Some((d.id, d.fit, d.zoom));
                 d.fit = Fit::Page;
                 d.sel = None;
+                d.crop = None;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
             }
             (false, Some((id, fit, zoom))) => {
@@ -1797,7 +1879,9 @@ impl App {
             // The page would lie over it.
             return b.say(&text.into());
         }
-        self.toast = Some(Toast { text: text.into(), until: now + if error { 6.0 } else { 2.0 }, error });
+        let text = text.into();
+        let long = text.len() > 60;
+        self.toast = Some(Toast { text, until: now + if error || long { 6.0 } else { 2.0 }, error });
     }
 
     fn drain(&mut self, now: f64) {
@@ -1889,6 +1973,11 @@ impl App {
                         }
                     }
                 }
+                Resp::Cropped { id, epoch, pages } => {
+                    if let Some(d) = self.doc_by_id(id).filter(|d| d.epoch == epoch) {
+                        d.cropped.extend(pages);
+                    }
+                }
                 Resp::SearchReading { id, stamp, page } => {
                     if let Some(d) = self.doc_by_id(id) {
                         if d.search_stamp == stamp {
@@ -1925,7 +2014,7 @@ impl App {
                     }
                 }
                 Resp::Edited { id, epoch, sizes, outline, pages, moved, note, can_undo, can_redo } => {
-                    let Self { docs, req, gens, .. } = self;
+                    let Self { docs, req, gens, close_menus, .. } = self;
                     if let Some(d) = docs.iter_mut().find(|d| d.id == id) {
                         match pages {
                             // Only annotations changed: redraw just those pages.
@@ -1940,11 +2029,15 @@ impl App {
                                 }
                                 // Answers still on their way are for the old epoch: ask again.
                                 d.text_pending.clear();
+                                d.asked_cropped = false;
                                 d.complete = false;
                                 d.sel = None;
                             }
                             // The page list changed: lay everything out again.
                             None => {
+                                // What was begun on a page stays on it. A line ends there: the page may be somewhere else now.
+                                d.end_stroke(req);
+                                d.menu_at = None;
                                 d.set_sizes(sizes, epoch);
                                 d.outline = outline;
                                 if moved {
@@ -1953,6 +2046,7 @@ impl App {
                                     d.picked = false;
                                     d.drag_pages = None;
                                     d.drop_before = None;
+                                    *close_menus = true;
                                 }
                                 d.clamp_scroll();
                                 if d.search_open && !d.query.trim().is_empty() {
@@ -2100,6 +2194,17 @@ impl App {
             });
             return;
         }
+        let cropping = self.docs.get(self.active).is_some_and(|d| d.crop.is_some());
+        if cropping && !typing && !egui::Popup::is_any_open(ctx) {
+            ctx.input_mut(|i| {
+                if i.consume_key(Modifiers::NONE, Key::Enter) {
+                    actions.push(Action::CropNow);
+                }
+                if i.consume_key(Modifiers::NONE, Key::Escape) {
+                    actions.push(Action::CropEnd);
+                }
+            });
+        }
         ctx.input_mut(|i| {
             if i.consume_key(ctrl_shift, Key::T) {
                 actions.push(Action::ReopenClosed);
@@ -2223,6 +2328,9 @@ impl App {
             if i.consume_key(Modifiers::NONE, Key::P) {
                 actions.push(Action::TogglePen);
             }
+            if i.consume_key(Modifiers::NONE, Key::C) {
+                actions.push(if cropping { Action::CropEnd } else { Action::Crop(None) });
+            }
             if i.consume_key(Modifiers::NONE, Key::N) {
                 actions.push(Action::ToggleNight);
             }
@@ -2258,6 +2366,7 @@ impl App {
                 }
                 Action::ToggleEditing => {
                     self.settings.editing = !self.settings.editing;
+                    self.docs.iter_mut().for_each(|d| d.crop = None);
                     if self.selftest.is_none() {
                         self.settings.save();
                     }
@@ -2402,12 +2511,12 @@ impl App {
                         _ => (Markup::Highlight, self.settings.highlight_rgb()),
                     };
                     if let Some((id, Some((from, to)))) = self.docs.get(self.active).map(|d| (d.id, d.sel_range())) {
-                        self.change(id, Req::Edit { id, edit: Edit::Markup { kind, from, to, color } });
+                        self.edit(id, Edit::Markup { kind, from, to, color });
                     }
                 }
                 Action::Unhighlight(page, at) => {
                     if let Some(id) = self.docs.get(self.active).map(|d| d.id) {
-                        self.change(id, Req::Edit { id, edit: Edit::RemoveAnnot { page, at: [at.x, at.y] } });
+                        self.edit(id, Edit::RemoveAnnot { page, at: [at.x, at.y] });
                     }
                 }
                 Action::Undo => {
@@ -2437,22 +2546,29 @@ impl App {
                     if let Some(d) = self.doc() {
                         d.sel = None;
                         d.stroke = None;
+                        d.crop = None;
                     }
                 }
                 Action::NoteAt(page, at) => {
-                    self.note_prompt = self.docs.get(self.active).map(|d| (d.id, page, at, String::new()));
+                    self.note_prompt = self.docs.get(self.active).map(|d| (d.id, page, at, String::new(), d.epoch));
                 }
                 Action::MovePages(pages, before) => {
                     if let Some(d) = self.doc() {
                         d.selected.clear();
                         let (id, edit) = (d.id, Edit::Move { pages, before });
-                        self.change(id, Req::Edit { id, edit });
+                        self.edit(id, edit);
+                    }
+                }
+                Action::Blank(page, after) => {
+                    if let Some(d) = self.doc() {
+                        let id = d.id;
+                        self.edit(id, Edit::Blank { page, after });
                     }
                 }
                 Action::InsertPdf(at) => {
                     let Some(id) = self.docs.get(self.active).map(|d| d.id) else { continue };
                     if let Some(path) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).pick_file() {
-                        self.change(id, Req::Edit { id, edit: Edit::Insert { path, at } });
+                        self.edit(id, Edit::Insert { path, at });
                     }
                 }
                 Action::Extract(only) => {
@@ -2569,8 +2685,37 @@ impl App {
                 Action::Rotate(clockwise, only) => {
                     if let Some(d) = self.docs.get(self.active).filter(|d| !d.loading && d.n() > 0) {
                         let (id, pages) = (d.id, d.targets(only));
-                        self.change(id, Req::Edit { id, edit: Edit::Rotate { pages, clockwise } });
+                        self.edit(id, Edit::Rotate { pages, clockwise });
                     }
+                }
+                Action::Crop(only) => {
+                    let Some(d) = self.docs.get_mut(self.active).filter(|d| !d.loading && d.n() > 0) else { continue };
+                    let pages = d.targets(only);
+                    if !pages.contains(&d.current) {
+                        d.go_to(pages[0]);
+                    }
+                    (d.sel, d.stroke) = (None, None);
+                    d.crop = Some(Crop::new(if pages.len() > 1 { Scope::Chosen } else { Scope::This }));
+                    self.pen = false;
+                }
+                Action::CropNow => {
+                    let Some(d) = self.docs.get_mut(self.active) else { continue };
+                    if let Some((page, frame)) = d.crop.as_ref().and_then(|c| c.frame) {
+                        let pages = d.crop_pages();
+                        d.crop = None;
+                        d.edit(&self.req, Edit::Crop { page, frame, pages });
+                    }
+                }
+                Action::CropEnd => {
+                    if let Some(d) = self.doc() {
+                        d.crop = None;
+                    }
+                }
+                Action::Uncrop(_) | Action::UncropMeant => {
+                    let Some(d) = self.docs.get_mut(self.active).filter(|d| !d.loading && d.n() > 0) else { continue };
+                    let pages = if let Action::Uncrop(only) = a { d.targets(only) } else { d.crop_pages() };
+                    d.crop = None;
+                    d.edit(&self.req, Edit::Uncrop { pages });
                 }
                 Action::Delete(only) => {
                     let Some(d) = self.docs.get_mut(self.active) else { continue };
@@ -2584,7 +2729,7 @@ impl App {
                     }
                     let (id, count) = (d.id, pages.len());
                     d.selected.clear();
-                    self.change(id, Req::Edit { id, edit: Edit::Delete { pages } });
+                    self.edit(id, Edit::Delete { pages });
                     self.say(if count == 1 { "Deleted 1 page.".into() } else { format!("Deleted {count} pages.") }, false, now);
                 }
             }
@@ -2726,7 +2871,7 @@ impl App {
             }
             let Some(d) = doc else { return };
             // In a narrow window the Find bar takes the place of what has keys or menus too.
-            let (view, tools) = (!d.search_open || wide >= 1050.0, !d.search_open || wide >= if editing { 1380.0 } else { 1260.0 });
+            let (view, tools) = (!d.search_open || wide >= 1050.0, !d.search_open || wide >= if editing { 1420.0 } else { 1260.0 });
             if !d.search_open || wide >= 680.0 {
                 if theme::icon_button(ui, Icon::Undo, "Undo  Ctrl+Z", d.can_undo, false).clicked() && d.can_undo {
                     actions.push(Action::Undo);
@@ -2811,7 +2956,7 @@ impl App {
                     1 => "1 selected page".to_string(),
                     k => format!("{k} selected pages"),
                 };
-                if theme::icon_button(ui, Icon::Editing, "Editing: rotate, move, insert and delete pages  Ctrl+Shift+E", true, editing).clicked() {
+                if theme::icon_button(ui, Icon::Editing, "Editing: rotate, crop, move, insert and delete pages  Ctrl+Shift+E", true, editing).clicked() {
                     actions.push(Action::ToggleEditing);
                 }
                 if editing {
@@ -2820,6 +2965,9 @@ impl App {
                     }
                     if theme::icon_button(ui, Icon::RotateCw, &format!("Rotate {what} right  Ctrl+R"), true, false).clicked() {
                         actions.push(Action::Rotate(true, None));
+                    }
+                    if theme::icon_button(ui, Icon::Crop, "Crop pages  C", true, d.crop.is_some()).clicked() {
+                        actions.push(if d.crop.is_some() { Action::CropEnd } else { Action::Crop(None) });
                     }
                     if theme::icon_button(ui, Icon::Trash, &format!("Delete {what}"), d.n() > 1, false).clicked() && d.n() > 1 {
                         actions.push(Action::Delete(None));
@@ -2906,7 +3054,7 @@ impl App {
     }
 
     fn sidebar(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        let Self { docs, active, side_tab, settings, .. } = self;
+        let Self { docs, active, side_tab, settings, req, .. } = self;
         let editing = settings.editing;
         let Some(d) = docs.get_mut(*active) else { return };
         if d.loading || d.n() == 0 {
@@ -3129,11 +3277,15 @@ impl App {
                     d.selected.insert(i);
                     d.select_anchor = i;
                 }
+                if resp.secondary_clicked() && editing {
+                    let _ = req.send(Req::Cropped { id: d.id, pages: d.targets(None) });
+                }
                 let count = d.selected.len().max(1);
+                let cropped = d.selected.iter().any(|p| d.cropped.contains(p));
                 let these = if count == 1 { "page".to_string() } else { format!("{count} pages") };
                 menu::show(&resp, 240.0, true, |m| {
                     if editing {
-                        page_items(m, i, None, &these, count < n as usize, true, actions);
+                        page_items(m, i, None, &these, count < n as usize, true, cropped, actions);
                         m.line();
                     }
                     if m.item(&format!("Extract {these}"), "") {
@@ -3370,6 +3522,8 @@ impl App {
         let present = present.is_some();
         let paper = if settings.night { Color32::from_rgb(22, 22, 22) } else { PAGE };
         let Some(d) = docs.get_mut(*active) else { return };
+        let cropping = d.crop.is_some();
+        let pen = pen && !cropping;
         let painter = ui.painter_at(rect);
         if let Some(e) = &d.error {
             painter.text(
@@ -3605,8 +3759,24 @@ impl App {
         let note = here.and_then(|(page, at)| {
             d.texts.get(&page)?.notes.iter().find(|(r, _)| inside(r, at)).map(|(_, t)| t.clone())
         });
+        // How near an edge of the crop frame counts as on it, and the page it would be moved or begun on.
+        let reach = 8.0 / k_cur;
+        let framed = |d: &DocView, pos: egui::Pos2| {
+            let crop = d.crop.as_ref()?;
+            let on = |&(page, r): &(u32, Rect)| (page, (pos - r.min) / k_cur);
+            let new = || vis.iter().find(|(_, r)| r.contains(pos)).map(on);
+            vis.iter().map(on).find(|&(page, at)| crop.sides(page, at, reach).is_some()).or_else(new)
+        };
+        if d.crop.is_some() && !d.asked_cropped {
+            d.asked_cropped = true;
+            let _ = req.send(Req::Cropped { id: d.id, pages: (0..n).collect() });
+        }
         if resp.hovered() && !panning {
-            if pen {
+            if let Some(c) = &d.crop {
+                if let Some((page, at)) = pointer.and_then(|p| framed(d, p)) {
+                    ui.ctx().set_cursor_icon(c.cursor(page, at, reach));
+                }
+            } else if pen {
                 ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
             } else if link.is_some() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -3639,6 +3809,7 @@ impl App {
         if resp.clicked() {
             d.sel = None;
             match &link {
+                _ if cropping => {}
                 Some(Link::Page(p)) if !pen => d.go_to(*p),
                 // Only ordinary web and mail links are opened; anything else is ignored.
                 Some(Link::Uri(u)) if !pen => actions.push(Action::OpenLink(u.clone())),
@@ -3649,11 +3820,14 @@ impl App {
         // Right-click menu, for what was under the pointer then. Presentation mode has none.
         if resp.secondary_clicked() {
             d.menu_at = here;
+            if let Some((page, _)) = here.filter(|_| settings.editing) {
+                let _ = req.send(Req::Cropped { id: d.id, pages: vec![page] });
+            }
         }
         if !present {
             page_menu(d, &resp, settings, pen, sidebar, actions);
         }
-        if resp.double_clicked() {
+        if resp.double_clicked() && !cropping {
             if let Some((page, c)) = pointer.and_then(|p| locate(d, p, false)) {
                 let (a, b) = word_at(&d.texts[&page], c);
                 d.sel = Some(((page, a), (page, b)));
@@ -3661,13 +3835,18 @@ impl App {
         }
         if resp.drag_started_by(egui::PointerButton::Primary) && !present {
             let origin = ui.input(|i| i.pointer.press_origin()).or(pointer);
-            if pen {
+            if cropping {
+                let at = origin.and_then(|pos| framed(d, pos));
+                if let (Some(c), Some((page, at))) = (&mut d.crop, at) {
+                    c.grab(page, at, reach);
+                }
+            } else if pen {
                 // Start a stroke on the page under the pointer.
                 d.sel = None;
                 d.stroke = origin.and_then(|pos| {
                     let (page, r) = vis.iter().copied().find(|(_, r)| r.contains(pos))?;
                     let at = (pos - r.min) / k_cur;
-                    Some((page, vec![[at.x, at.y]]))
+                    Some((page, vec![[at.x, at.y]], d.epoch))
                 });
             } else {
                 let hit = origin.and_then(|p| locate(d, p, true));
@@ -3675,7 +3854,7 @@ impl App {
                 d.selecting = hit.is_some();
             }
         }
-        if let (Some((page, points)), Some(pos), true) = (&mut d.stroke, pointer, resp.dragged_by(egui::PointerButton::Primary)) {
+        if let (Some((page, points, _)), Some(pos), true) = (&mut d.stroke, pointer, resp.dragged_by(egui::PointerButton::Primary)) {
             if let Some((_, r)) = vis.iter().find(|(p, _)| p == page) {
                 let at = (pos.clamp(r.min, r.max) - r.min) / k_cur;
                 let far = points.last().is_none_or(|l| (l[0] - at.x).abs() + (l[1] - at.y).abs() > 0.75);
@@ -3683,6 +3862,11 @@ impl App {
                     points.push([at.x, at.y]);
                 }
             }
+        }
+        if let (Some(c), Some(pos), true) = (&mut d.crop, pointer, resp.dragged_by(egui::PointerButton::Primary))
+            && let Some((_, r)) = c.frame.and_then(|f| vis.iter().find(|v| v.0 == f.0))
+        {
+            c.drag((pos - r.min) / k_cur, r.size() / k_cur);
         }
         if d.selecting && resp.dragged_by(egui::PointerButton::Primary) {
             if let Some(pos) = pointer {
@@ -3703,14 +3887,12 @@ impl App {
         }
         if resp.drag_stopped() {
             d.selecting = false;
-            if let Some((page, points)) = d.stroke.take() {
-                if points.len() > 1 {
-                    let edit = Edit::Ink { page, points, color: [124, 58, 237], width: 2.0 };
-                    d.change(req, Req::Edit { id: d.id, edit });
-                }
+            d.end_stroke(req);
+            if let Some(c) = &mut d.crop {
+                c.drop();
             }
         }
-        if let Some((page, points)) = &d.stroke {
+        if let Some((page, points, _)) = &d.stroke {
             // The stroke in progress, drawn where the saved one will land.
             if let Some((_, r)) = vis.iter().find(|(p, _)| p == page) {
                 let line: Vec<egui::Pos2> = points.iter().map(|p| r.min + vec2(p[0], p[1]) * k_cur).collect();
@@ -3756,13 +3938,19 @@ impl App {
             }
         }
 
+        if let Some(c) = &d.crop
+            && let Some((_, r)) = c.frame.and_then(|f| vis.iter().find(|v| v.0 == f.0))
+        {
+            c.paint(&painter, *r, k_cur);
+        }
+
         // A note's text, or a link's address, shown beside the pointer.
         let tip = note.or(match &link {
             Some(Link::Uri(u)) => Some(u.chars().take(400).collect()),
             Some(Link::Page(p)) => Some(format!("Go to page {}", p + 1)),
             None => None,
         });
-        if let (Some(text), Some(pos), true) = (tip, pointer, resp.hovered() && !resp.dragged() && !pen && !menu::open(ui)) {
+        if let (Some(text), Some(pos), true) = (tip, pointer, resp.hovered() && !resp.dragged() && !pen && !cropping && !menu::open(ui)) {
             let tip_painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("page-tip")));
             let galley = tip_painter.layout(text, theme::body(), INK, 320.0);
             let size = galley.size() + vec2(SPACE_3 * 2.0, SPACE_2 * 2.0);
@@ -3791,6 +3979,23 @@ impl App {
 
         if let Some(thumb) = bar {
             painter.rect_filled(thumb, CornerRadius::same(4), LINE_STRONG);
+        }
+    }
+
+    /// The choice above the page while it is cropped.
+    fn crop_bar(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let Some(d) = self.docs.get_mut(self.active) else { return };
+        let (page, chosen, n) = (d.crop_page(), d.crop_chosen(), d.n());
+        let hidden = d.crop_pages().iter().any(|p| d.cropped.contains(p));
+        let Some(c) = &mut d.crop else { return };
+        if chosen.is_none() && c.scope == Scope::Chosen {
+            c.scope = Scope::This;
+        }
+        match crop::bar(ui, c, page, chosen, n, hidden) {
+            Some(crop::Choice::Crop) => actions.push(Action::CropNow),
+            Some(crop::Choice::Whole) => actions.push(Action::UncropMeant),
+            Some(crop::Choice::Cancel) => actions.push(Action::CropEnd),
+            None => {}
         }
     }
 
@@ -3957,7 +4162,7 @@ impl App {
             section(ui, "Editing");
             ui.checkbox(
                 &mut self.settings.editing,
-                RichText::new("Let pages be rotated, moved, inserted and deleted").font(theme::body()),
+                RichText::new("Let pages be rotated, cropped, moved, inserted and deleted").font(theme::body()),
             )
             .on_hover_text("Ctrl+Shift+E");
             ui.label(
@@ -4236,7 +4441,7 @@ impl App {
 
     fn modals(&mut self, ctx: &egui::Context) {
         let asking = self.confirm.is_some();
-        if let Some((_, _, _, text)) = &mut self.note_prompt {
+        if let Some((_, _, _, text, _)) = &mut self.note_prompt {
             let mut choice = 0;
             let modal = egui::Modal::new(Id::unique("note")).frame(theme::modal_frame()).show(ctx, |ui| {
                 ui.set_width(360.0);
@@ -4674,9 +4879,9 @@ impl App {
                 self.side_tab = SideTab::Pages;
                 // Highlight a selection that spans the title and three lines, plus one on page 2.
                 let yellow = [255, 216, 77];
-                d.change(&self.req, Req::Edit { id: d.id, edit: Edit::Markup { kind: Markup::Highlight, from: (0, 0), to: (0, 260), color: yellow } });
-                d.change(&self.req, Req::Edit { id: d.id, edit: Edit::Markup { kind: Markup::Highlight, from: (1, 30), to: (1, 120), color: yellow } });
-                d.change(&self.req, Req::Edit { id: d.id, edit: Edit::RemoveAnnot { page: 1, at: [200.0, 90.0] } });
+                d.edit(&self.req, Edit::Markup { kind: Markup::Highlight, from: (0, 0), to: (0, 260), color: yellow });
+                d.edit(&self.req, Edit::Markup { kind: Markup::Highlight, from: (1, 30), to: (1, 120), color: yellow });
+                d.edit(&self.req, Edit::RemoveAnnot { page: 1, at: [200.0, 90.0] });
                 d.search_open = false;
                 d.hits.clear();
                 d.fit = Fit::Page;
@@ -4714,7 +4919,7 @@ impl App {
                 self.settings_open = false;
                 // Move page 1 to third place and read it back from there.
                 self.last_copied = None;
-                d.change(&self.req, Req::Edit { id: d.id, edit: Edit::Move { pages: vec![0], before: 3 } });
+                d.edit(&self.req, Edit::Move { pages: vec![0], before: 3 });
                 let _ = self.req.send(Req::Copy { id: d.id, from: (2, 0), to: (2, 23) });
                 t.phase = 70;
             }
@@ -4737,7 +4942,7 @@ impl App {
                     Edit::Note { page: 0, at: [470.0, 60.0], text: "Check this figure against the source.".into() },
                     Edit::Ink { page: 0, points: zigzag, color: [124, 58, 237], width: 2.0 },
                 ] {
-                    d.change(&self.req, Req::Edit { id, edit });
+                    d.edit(&self.req, edit);
                 }
                 let extract = t.dir.join("extract.pdf");
                 job(Req::Extract { id, pages: vec![0, 1, 2], path: extract.clone() });
@@ -4747,7 +4952,7 @@ impl App {
                     pages: 2,
                 };
                 job(Req::Print { id, job: paper });
-                d.change(&self.req, Req::Edit { id, edit: Edit::Insert { path: extract, at: 1 } });
+                d.edit(&self.req, Edit::Insert { path: extract, at: 1 });
                 d.fit = Fit::Page;
                 d.go_to(0);
                 t.phase = 72;
@@ -4792,8 +4997,8 @@ impl App {
             76 if d.n() == 300 => {
                 t.log += &format!("undo the insert: back to {} pages\n", d.n());
                 // Edit round trip: rotate page 1, delete page 2, save a copy.
-                d.change(&self.req, Req::Edit { id: d.id, edit: Edit::Rotate { pages: vec![0], clockwise: true } });
-                d.change(&self.req, Req::Edit { id: d.id, edit: Edit::Delete { pages: vec![1] } });
+                d.edit(&self.req, Edit::Rotate { pages: vec![0], clockwise: true });
+                d.edit(&self.req, Edit::Delete { pages: vec![1] });
                 job(Req::Save { id: d.id, path: t.dir.join("edited.pdf"), over: false });
                 d.go_to(0);
                 t.zoom_started = Some(Instant::now());
@@ -4924,6 +5129,9 @@ impl eframe::App for App {
     /// Before each `ui`, and in its place while the window is minimized.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain(ctx.input(|i| i.time));
+        if std::mem::take(&mut self.close_menus) {
+            egui::Popup::close_all(ctx);
+        }
         self.closing(ctx);
     }
 
@@ -5004,6 +5212,9 @@ impl eframe::App for App {
                     .frame(egui::Frame::new().fill(BG_200))
                     .show_separator_line(false)
                     .show(ui, |ui| self.sidebar(ui, &mut actions));
+            }
+            if self.docs.get(self.active).is_some_and(|d| d.crop.is_some()) {
+                egui::Panel::top("crop").frame(bar(BG_200)).show_separator_line(false).show(ui, |ui| self.crop_bar(ui, &mut actions));
             }
         }
         if self.books_open {
@@ -5153,11 +5364,11 @@ mod tests {
             self.asked.try_iter().filter(|r| !matches!(r, Req::Tile { .. } | Req::Thumb { .. } | Req::Text { .. } | Req::Cover { .. })).collect()
         }
 
-        /// A click on the button with this name in the question in front.
-        fn click(&mut self, name: &str) -> Vec<Cmd> {
+        /// The names of the buttons that are shown, and their middles.
+        fn buttons(&mut self) -> Vec<(String, egui::Pos2)> {
             use egui::accesskit::Role;
             self.ctx.enable_accesskit();
-            let mut at = None;
+            let mut found = Vec::new();
             for _ in 0..3 {
                 self.time += 0.1;
                 let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 800.0))), time: Some(self.time), ..Default::default() };
@@ -5167,12 +5378,54 @@ mod tests {
                     eframe::App::ui(app, ui, frame);
                 });
                 let nodes = out.platform_output.accesskit_update.take().map(|u| u.nodes).unwrap_or_default();
-                at = nodes.iter().rev().find(|(_, n)| n.role() == Role::Button && n.label() == Some(name)).and_then(|(_, n)| n.bounds()).or(at);
+                let middle = |at: egui::accesskit::Rect| pos2((at.x0 + at.x1) as f32 / 2.0, (at.y0 + at.y1) as f32 / 2.0);
+                let all = nodes.iter().filter(|(_, n)| n.role() == Role::Button).filter_map(|(_, n)| Some((n.label()?.to_string(), middle(n.bounds()?))));
+                let all: Vec<_> = all.collect();
+                found = if all.is_empty() { found } else { all };
                 out.drop_without_applying_deltas();
             }
-            let at = at.unwrap_or_else(|| panic!("no button {name:?}"));
-            let pos = pos2((at.x0 + at.x1) as f32 / 2.0, (at.y0 + at.y1) as f32 / 2.0);
-            self.press(pos)
+            found
+        }
+
+        fn has(&mut self, name: &str) -> bool {
+            self.buttons().iter().any(|b| b.0 == name)
+        }
+
+        /// A click on the button with this name in the question in front.
+        fn click(&mut self, name: &str) -> Vec<Cmd> {
+            let all = self.buttons();
+            let Some((_, pos)) = all.iter().rfind(|b| b.0 == name) else { panic!("no button {name:?} in {all:?}") };
+            self.press(*pos)
+        }
+
+        fn key(&mut self, key: Key) {
+            let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+            self.step(vec![event(true), event(false)]);
+            self.step(Vec::new());
+        }
+
+        /// Pulls with the mouse from one place to another.
+        fn pull(&mut self, from: egui::Pos2, to: egui::Pos2) {
+            let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            self.step(vec![Event::PointerMoved(from)]);
+            self.step(vec![button(from, true)]);
+            self.step(vec![Event::PointerMoved(from + (to - from) / 2.0)]);
+            self.step(vec![Event::PointerMoved(to)]);
+            self.step(vec![button(to, false)]);
+            self.step(Vec::new());
+        }
+
+        fn frame(&self) -> Option<(u32, [f32; 4])> {
+            self.app.docs[0].crop.as_ref().and_then(|c| c.frame)
+        }
+
+        /// Opens the menu of what is there.
+        fn right_click(&mut self, pos: egui::Pos2) {
+            let button = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+            self.step(vec![Event::PointerMoved(pos)]);
+            self.step(vec![button(true)]);
+            self.step(vec![button(false)]);
+            self.step(Vec::new());
         }
 
         fn press(&mut self, pos: egui::Pos2) -> Vec<Cmd> {
@@ -5413,6 +5666,175 @@ mod tests {
         Resp::Edited { id: 1, epoch: 1, sizes: vec![[400.0, 600.0]; count], outline: Vec::new(), pages: None, moved, note: "", can_undo: true, can_redo: false }
     }
 
+    /// A page is put in before the one that is drawn or written on.
+    #[test]
+    fn what_was_begun_on_a_page_stays_there() {
+        let mut b = Bench::new(&["a.pdf"]);
+        b.act(Action::TogglePen);
+        let at = |x: f32, y: f32| Event::PointerMoved(pos2(x, y));
+        let button = |x: f32, y: f32, pressed| Event::PointerButton { pos: pos2(x, y), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        b.step(vec![at(700.0, 300.0)]);
+        b.step(vec![button(700.0, 300.0, true)]);
+        b.step(vec![at(720.0, 330.0)]);
+        b.step(vec![at(740.0, 360.0)]);
+        b.say(pages_now(4, true));
+        b.step(vec![at(760.0, 390.0)]);
+        assert!(matches!(b.asks()[..], [Req::Edit { edit: Edit::Ink { page: 0, .. }, seen: 0, .. }]));
+        // The rest of the movement draws nothing on the page that is there now.
+        b.step(vec![at(780.0, 420.0)]);
+        b.step(vec![button(780.0, 420.0, false)]);
+        assert!(b.asks().is_empty() && b.app.docs[0].stroke.is_none());
+        b.act(Action::TogglePen);
+
+        b.act(Action::NoteAt(2, vec2(50.0, 50.0)));
+        b.step(Vec::new());
+        b.step(vec![Event::Text("mine".into())]);
+        b.say(Resp::Edited { id: 1, epoch: 2, sizes: vec![[400.0, 600.0]; 5], outline: Vec::new(), pages: None, moved: true, note: "", can_undo: true, can_redo: false });
+        b.click("Add");
+        assert!(matches!(b.asks()[..], [Req::Edit { edit: Edit::Note { page: 2, .. }, seen: 1, .. }]));
+
+        // A menu that means other pages now is closed.
+        b.right_click(pos2(700.0, 300.0));
+        assert!(egui::Popup::is_any_open(&b.ctx));
+        b.say(pages_now(6, true));
+        b.step(Vec::new());
+        assert!(!egui::Popup::is_any_open(&b.ctx));
+    }
+
+    /// The frame is drawn and moved with the mouse, and nothing is changed before "Crop".
+    #[test]
+    fn pages_are_cropped_with_a_frame() {
+        let mut b = Bench::new(&["a.pdf"]);
+        b.app.settings.editing = true;
+        b.app.docs[0].fit = Fit::Page;
+        b.step(Vec::new());
+        b.key(Key::C);
+        assert!(b.app.docs[0].crop.is_some());
+        // Nothing to crop to yet: the button and Enter do nothing.
+        b.key(Key::Enter);
+        b.click("Crop");
+        assert!(b.app.docs[0].crop.is_some());
+        assert!(!b.has(crop::WHOLE) && !b.has("1 chosen page"));
+        b.asks();
+
+        // Around the middle of the page that is in front. A link or a word under it isn't touched.
+        let (from, to) = (pos2(620.0, 350.0), pos2(720.0, 500.0));
+        b.pull(from, to);
+        let (page, f) = b.frame().unwrap();
+        assert_eq!(page, 0);
+        assert!(f[0] > 0.0 && f[1] > 0.0 && f[2] < 400.0 && f[3] < 600.0);
+        assert!(((f[2] - f[0]) * 1.5 - (f[3] - f[1])).abs() < 0.5, "{f:?}");
+        // Its lower right corner, and then all of it.
+        b.pull(to, to + vec2(20.0, 30.0));
+        let bigger = b.frame().unwrap().1;
+        assert_eq!(bigger[..2], f[..2]);
+        assert!(((bigger[2] - f[2]) * 1.5 - (bigger[3] - f[3])).abs() < 0.5 && bigger[2] > f[2]);
+        b.pull(pos2(670.0, 420.0), pos2(660.0, 420.0));
+        let moved = b.frame().unwrap().1;
+        assert!(moved[0] < bigger[0] && ((moved[2] - moved[0]) - (bigger[2] - bigger[0])).abs() < 0.01 && moved[1] == bigger[1]);
+        assert!(b.app.docs[0].sel.is_none() && b.asks().is_empty() && !b.app.docs[0].unsaved());
+
+        // Esc leaves everything as it is, and Enter crops this page.
+        b.key(Key::Escape);
+        assert!(b.app.docs[0].crop.is_none() && b.asks().is_empty());
+        b.key(Key::C);
+        assert!(b.frame().is_none());
+        b.pull(from, to);
+        b.key(Key::Enter);
+        let asks = b.asks();
+        let edits: Vec<_> = asks.iter().filter_map(|r| if let Req::Edit { edit, seen, .. } = r { Some((edit, seen)) } else { None }).collect();
+        assert!(matches!(edits[..], [(Edit::Crop { page: 0, frame, pages }, 0)] if *frame == f && *pages == [0]));
+        assert!(b.app.docs[0].crop.is_none() && b.app.docs[0].unsaved());
+
+        // All pages, with the button.
+        b.act(Action::Crop(None));
+        b.pull(from, to);
+        b.click("All 3 pages");
+        b.click("Crop");
+        assert!(matches!(&b.asks()[..], [.., Req::Edit { edit: Edit::Crop { pages, .. }, .. }] if *pages == [0, 1, 2]));
+    }
+
+    /// The chosen pages are offered when there are some, and the way back where something is hidden.
+    #[test]
+    fn the_crop_bar_offers_what_can_be_done() {
+        let mut b = Bench::new(&["a.pdf"]);
+        b.app.settings.editing = true;
+        b.app.docs[0].selected = [1, 2].into();
+        b.app.docs[0].picked = false;
+        b.act(Action::Crop(None));
+        assert_eq!(b.app.docs[0].crop.as_ref().unwrap().scope, Scope::Chosen);
+        assert!(b.has("2 chosen pages") && b.has("All 3 pages") && !b.has(crop::WHOLE));
+        assert!(b.asks().iter().any(|r| matches!(r, Req::Cropped { pages, .. } if *pages == [0, 1, 2])));
+        // Only the third page is cropped: offered for it, not for the first one.
+        b.say(Resp::Cropped { id: 1, epoch: 0, pages: vec![2] });
+        assert!(b.has(crop::WHOLE));
+        b.app.docs[0].current = 0;
+        b.app.docs[0].crop.as_mut().unwrap().scope = Scope::This;
+        assert!(!b.has(crop::WHOLE));
+        b.click("2 chosen pages");
+        b.click(crop::WHOLE);
+        assert!(matches!(&b.asks()[..], [.., Req::Edit { edit: Edit::Uncrop { pages }, .. }] if *pages == [1, 2]));
+        assert!(b.app.docs[0].crop.is_none());
+
+        // An answer about how the pages were before says nothing now.
+        b.say(pages_now(3, false));
+        b.say(Resp::Cropped { id: 1, epoch: 0, pages: vec![1] });
+        b.step(Vec::new());
+        assert!(b.app.docs[0].cropped.is_empty());
+
+        // The menu of a page: cropping, and the way back once it is known.
+        b.asks();
+        b.right_click(pos2(700.0, 300.0));
+        let page = b.app.docs[0].menu_at.unwrap().0;
+        let sub = format!("Page {}", page + 1);
+        b.click(&sub);
+        assert!(b.has("Crop") && !b.has(crop::WHOLE));
+        assert!(b.asks().iter().any(|r| matches!(r, Req::Cropped { pages, .. } if pages.len() == 1)));
+        b.say(Resp::Cropped { id: 1, epoch: 1, pages: vec![page] });
+        b.click(crop::WHOLE);
+        assert!(matches!(&b.asks()[..], [.., Req::Edit { edit: Edit::Uncrop { pages }, .. }] if *pages == [page]));
+
+        for (name, at_end) in [("Blank page before", false), ("Blank page after", true)] {
+            b.right_click(pos2(700.0, 300.0));
+            b.click(&sub);
+            b.click(name);
+            assert!(matches!(&b.asks()[..], [.., Req::Edit { edit: Edit::Blank { page: p, after }, .. }] if *p == page && *after == at_end));
+        }
+    }
+
+    /// What ends cropping, and what only takes the frame away.
+    #[test]
+    fn a_frame_goes_when_its_page_changes() {
+        let mut b = Bench::new(&["a.pdf"]);
+        b.app.settings.editing = true;
+        let begin = |b: &mut Bench| {
+            b.app.docs[0].crop = None;
+            b.act(Action::Crop(None));
+            b.pull(pos2(620.0, 350.0), pos2(720.0, 500.0));
+            assert!(b.frame().is_some());
+        };
+        begin(&mut b);
+        // A mark that was added leaves it, other pages don't.
+        b.edited(1);
+        b.step(Vec::new());
+        assert!(b.frame().is_some());
+        b.say(pages_now(4, true));
+        b.step(Vec::new());
+        assert!(b.frame().is_none() && b.app.docs[0].crop.is_some());
+        for a in [Action::ToggleEditing, Action::TogglePen, Action::CropEnd] {
+            begin(&mut b);
+            b.act(a);
+            assert!(b.app.docs[0].crop.is_none());
+            b.app.settings.editing = true;
+            b.app.pen = false;
+        }
+        // Without Editing there is no cropping.
+        b.app.settings.editing = false;
+        b.key(Key::C);
+        b.right_click(pos2(700.0, 300.0));
+        assert!(b.app.docs[0].crop.is_none() && !b.has("Page 1") && !b.has("Page 2"));
+    }
+
     #[test]
     fn chosen_pages_are_forgotten_when_pages_move() {
         let mut b = Bench::new(&["a.pdf"]);
@@ -5635,7 +6057,7 @@ mod tests {
 
     #[test]
     fn only_page_changes_need_editing() {
-        let pages = [Action::Rotate(true, None), Action::Rotate(false, Some(1)), Action::Delete(None), Action::Delete(Some(0)), Action::MovePages(vec![1], 0), Action::InsertPdf(0)];
+        let pages = [Action::Rotate(true, None), Action::Rotate(false, Some(1)), Action::Delete(None), Action::Delete(Some(0)), Action::MovePages(vec![1], 0), Action::InsertPdf(0), Action::Crop(None), Action::CropNow, Action::Uncrop(None), Action::UncropMeant, Action::Blank(0, true)];
         assert!(pages.iter().all(Action::edits_pages));
         let free = [
             Action::Highlight([0; 3]), Action::Markup(Markup::Underline), Action::NoteAt(0, Vec2::ZERO), Action::Unhighlight(0, Vec2::ZERO), Action::TogglePen,
