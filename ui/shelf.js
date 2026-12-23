@@ -513,5 +513,5 @@ async function problems() {
     ].filter(Boolean);
   };
   draw();
-  popup(0, 0, page, { kind: 'sheet tall' });
+  popup(0, 0, page, { kind: 'sheet tall', up: () => allSettings(about()) });
 }

@@ -1452,5 +1452,5 @@ function showSettings(kind = book.kind, again = showSettings) {
   if (droid && book) rows.push(volumeKeys());
   rows.push(el('button', { className: 'usual', onclick: () => usual(kind, () => showSettings(kind, again)) }, 'Reset to defaults'));
   if (!book) rows.unshift(el('button', { className: 'go', onclick: () => { closePopup(); again(); } }, icon('back'), el('span', {}, kind === 'flow' ? 'Books' : 'PDFs and comics')));
-  popup(r.right - 340, r.bottom + 8, el('div', { className: 'reading' }, rows), { kind: 'sheet' });
+  popup(r.right - 340, r.bottom + 8, el('div', { className: 'reading' }, rows), { kind: 'sheet', up: book ? null : again });
 }

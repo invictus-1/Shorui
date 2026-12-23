@@ -124,11 +124,11 @@ export function say(text, action) {
 
 export const hush = () => document.getElementById('says').replaceChildren();
 
-let closeOpen = null;
+let closeOpen = null, upOpen = null;
 
 /** A pop-up at a place in the window. Clicking elsewhere or Esc closes it. By touch, a "sheet"
- * comes up from below instead, and a "high" one stays clear of the keyboard. */
-export function popup(x, y, node, { above = false, kind = '', onclose } = {}) {
+ * comes up from below instead, and a "high" one stays clear of the keyboard. `up`: opens the page it came from. */
+export function popup(x, y, node, { above = false, kind = '', onclose, up = null } = {}) {
   closePopup();
   const back = document.activeElement;
   const box = el('div', { className: `popup ${kind}` }, node);
@@ -166,6 +166,7 @@ export function popup(x, y, node, { above = false, kind = '', onclose } = {}) {
   };
   addEventListener('pointerdown', down, true);
   closeOpen = close;
+  upOpen = up;
 }
 
 /** Closes the open pop-up. False if there is none. */
@@ -173,6 +174,13 @@ export function closePopup() {
   const was = closeOpen;
   was?.();
   return !!was;
+}
+
+/** The same for Android's back button, which leads to the page before. */
+export function backFromPopup() {
+  const up = upOpen, was = closePopup();
+  if (was) up?.();
+  return was;
 }
 
 /** Items have a name and what they do, and some a shortcut (key) and whether they are on. A node goes

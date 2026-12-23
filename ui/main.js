@@ -1,6 +1,6 @@
 // Starts the page, and switches between the shelf and the open book.
 
-import { LOCK, api, closePopup, droid, insets, say, tell, trouble } from './lib.js';
+import { LOCK, api, backFromPopup, closePopup, droid, insets, say, tell, trouble } from './lib.js';
 import * as reader from './reader.js';
 import * as shelf from './shelf.js';
 
@@ -25,7 +25,7 @@ async function read(id) {
 
 const back = () => {
   if (reader.isOpen()) reader.back();
-  else if (!closePopup() && droid && !shelf.back()) tell('leave');
+  else if (!backFromPopup() && droid && !shelf.back()) tell('leave');
 };
 
 // What Shorui's window has to say.
