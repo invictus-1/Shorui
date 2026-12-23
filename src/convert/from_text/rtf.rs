@@ -1,5 +1,6 @@
 //! RTF, from Word, WordPad, LibreOffice, TextEdit and whatever else writes it.
 
+use crate::words::tr;
 use std::{collections::HashMap, rc::Rc};
 
 use encoding_rs::*;
@@ -186,7 +187,7 @@ fn charset(n: i32) -> Option<&'static Encoding> {
 }
 
 pub fn read(b: &[u8]) -> Result<Doc, String> {
-    let from = b.windows(5).take(1000).position(|w| w == b"{\\rtf").ok_or(DAMAGED)?;
+    let from = b.windows(5).take(1000).position(|w| w == b"{\\rtf").ok_or(tr(DAMAGED))?;
     let st = State { to: To::Text, style: Style::default(), font: -1, far: None, size: 12.0, hidden: false, upper: false, skip: 1, link: None, ends: None, twice: None };
     let mut r = Rtf {
         doc: Doc::default(),
@@ -219,7 +220,7 @@ pub fn read(b: &[u8]) -> Result<Doc, String> {
         r.close();
     }
     r.par(true);
-    let f = r.flows.pop().ok_or(DAMAGED)?;
+    let f = r.flows.pop().ok_or(tr(DAMAGED))?;
     r.doc.blocks = build(f.out, true);
     Ok(r.doc)
 }

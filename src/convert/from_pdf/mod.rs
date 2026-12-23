@@ -7,6 +7,7 @@ mod flow;
 mod layout;
 mod read;
 
+use crate::words::{fill, tr};
 use std::{cell::Cell, path::Path};
 
 use image::{DynamicImage, ExtendedColorType, ImageEncoder, RgbImage, imageops::FilterType};
@@ -48,11 +49,11 @@ pub fn pdfium() -> Result<&'static Pdfium, String> {
     // Tests run from another folder.
     #[cfg(test)]
     let beside = beside.filter(|p| p.exists()).or_else(|| Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/pdfium/pdfium.dll")));
-    let pdfium: &Pdfium = Box::leak(Box::new(match Pdfium::bind_to_library(beside.ok_or("Can't find pdfium.dll.")?) {
+    let pdfium: &Pdfium = Box::leak(Box::new(match Pdfium::bind_to_library(beside.ok_or(tr("Can't find pdfium.dll."))?) {
         Ok(b) => Pdfium::new(b),
         // Something else in this process has loaded it. This takes the same one.
         Err(PdfiumError::PdfiumLibraryBindingsAlreadyInitialized) => Pdfium::default(),
-        Err(e) => return Err(format!("Can't load pdfium.dll. {e}")),
+        Err(e) => return Err(fill("Can't load pdfium.dll. {why}", &[("why", &e)])),
     }));
     LOADED.set(Some(pdfium));
     Ok(pdfium)
@@ -61,14 +62,14 @@ pub fn pdfium() -> Result<&'static Pdfium, String> {
 /// `Err("password")` if it needs one, or another one.
 pub fn open(path: &Path, password: Option<&str>) -> Result<Pdf, String> {
     use PdfiumInternalError::*;
-    let file = std::fs::File::open(path).map_err(|_| "The file can't be opened.".to_string())?;
+    let file = std::fs::File::open(path).map_err(|_| tr("The file can't be opened.").to_string())?;
     let doc = pdfium()?.load_pdf_from_reader(file, password).map_err(|e| match e {
         PdfiumError::PdfiumLibraryInternalError(PasswordError) => "password".to_string(),
-        PdfiumError::PdfiumLibraryInternalError(SecurityError) => "This file uses a kind of protection Shorui can't open.".into(),
-        _ => "This isn't a PDF, or it is damaged.".into(),
+        PdfiumError::PdfiumLibraryInternalError(SecurityError) => tr("This file uses a kind of protection Shorui can't open.").into(),
+        _ => tr("This isn't a PDF, or it is damaged.").into(),
     })?;
     if doc.pages().len() < 1 {
-        return Err("This PDF has no pages.".into());
+        return Err(tr("This PDF has no pages.").into());
     }
     Ok(Pdf { doc, name: path.file_stem().unwrap_or_default().to_string_lossy().into_owned() })
 }
@@ -491,7 +492,7 @@ pub fn doc(pdf: &Pdf, work: &Work) -> Result<Doc, String> {
     (work.step)(0.98);
     unused(&mut doc);
     if doc.blocks.is_empty() && doc.cover.is_none() {
-        return Err("There is nothing to read in this PDF.".into());
+        return Err(tr("There is nothing to read in this PDF.").into());
     }
     if doc.meta.title.is_empty() {
         doc.meta.title = pdf.name.clone();
@@ -599,7 +600,7 @@ pub fn pages(pdf: &Pdf, dpi: f32, as_jpeg: bool, each: &mut dyn FnMut(Picture) -
     let count = pdf.len();
     for n in 0..count {
         (work.step)(n as f32 / count as f32);
-        let failed = || format!("Page {} can't be drawn.", n + 1);
+        let failed = || fill("Page {n} can't be drawn.", &[("n", &(n + 1))]);
         let page = pdf.doc.pages().get(n as PdfPageIndex).map_err(|_| failed())?;
         let (w, h) = (page.width().value.max(1.0), page.height().value.max(1.0));
         let scale = (dpi / 72.0).min(14_000.0 / w.max(h)).min((100e6 / (w * h)).sqrt()).max(0.001);

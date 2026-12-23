@@ -1,5 +1,6 @@
 //! Comics as a zip of pictures (CBZ).
 
+use crate::words::tr;
 use std::{cmp::Ordering, path::Path};
 
 use super::{
@@ -16,7 +17,7 @@ impl Source for Comic {
 }
 
 pub fn open(path: &Path) -> Result<Book, String> {
-    let zip = Zip::open(path).ok_or(DAMAGED)?;
+    let zip = Zip::open(path).ok_or(tr(DAMAGED))?;
     let mut pages: Vec<String> = zip
         .names()
         .filter(|n| book::mime(n).starts_with("image/") && !n.ends_with(".svg"))

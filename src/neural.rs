@@ -13,6 +13,7 @@
 //!    widths. CTC decoding also says where in the line each character was seen, which gives every
 //!    character its own box rather than splitting a word's box evenly.
 
+use crate::words::{fill, tr};
 use std::{
     io::Read,
     path::{Path, PathBuf},
@@ -158,7 +159,7 @@ fn put_once(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
             let m = file.metadata().map_err(|e| e.to_string())?;
             let mut prior = Vec::new();
             if m.file_attributes() & 0x400 != 0 || !m.is_file() || m.len() > bytes.len() as u64 || (&file).take(m.len() + 1).read_to_end(&mut prior).is_err() {
-                return Err("There is a different file in the OCR folder. Check it before trying again.".into());
+                return Err(tr("There is a different file in the OCR folder. Check it before trying again.").into());
             }
             if prior == bytes {
                 return Ok(());
@@ -174,7 +175,7 @@ fn put_once(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
                     e.to_string()
                 });
             }
-            Err("There is a different file in the OCR folder. Check it before trying again.".into())
+            Err(tr("There is a different file in the OCR folder. Check it before trying again.").into())
         }
         Err(e) => Err(e.to_string()),
     }
@@ -215,12 +216,12 @@ fn install_now(kind: Kind, tx: &std::sync::mpsc::Sender<Progress>, ctx: &egui::C
     let unsaved = |e: &std::io::Error| note(Problem::ReaderSave, e);
     std::fs::create_dir_all(&dir)
         .inspect_err(unsaved)
-        .map_err(|e| format!("Can't create {}. {e}", dir.display()))?;
+        .map_err(|e| fill("Can't create {folder}. {why}", &[("folder", &dir.display()), ("why", &e)]))?;
     let _held = crate::cache_guard::hold_chain(&dir).map_err(|e| e.to_string())?;
     // A removal still to be finished: the files it waits for are in use by this very Shorui. The next start
     // finishes it (`finish_removal`), also from a note cut short by a crash.
     if !matches!(dir.join("shorui-ocr.pending").try_exists(), Ok(false)) {
-        return Err("Close Shorui and open it again to finish removing the previous engine.".into());
+        return Err(tr("Close Shorui and open it again to finish removing the previous engine.").into());
     }
     let base =
         std::env::var("SHORUI_OCR_URL").unwrap_or_else(|_| format!("{}/releases/download/{RELEASE}/", crate::settings::REPO_URL));
@@ -235,7 +236,7 @@ fn install_now(kind: Kind, tx: &std::sync::mpsc::Sender<Progress>, ctx: &egui::C
             .arg(format!("{base}{}", p.file))
             .stdout(Stdio::piped());
         let mut child = quietly(|| command.spawn()).map_err(|e| e.to_string())?;
-        let mut pipe = child.stdout.take().ok_or("No download stream.")?.take(p.bytes + 1);
+        let mut pipe = child.stdout.take().ok_or(tr("No download stream."))?.take(p.bytes + 1);
         let mut bytes = Vec::new();
         let mut buf = [0; 65536];
         let result = loop {
@@ -253,24 +254,24 @@ fn install_now(kind: Kind, tx: &std::sync::mpsc::Sender<Progress>, ctx: &egui::C
         drop(pipe);
         if !child.wait().is_ok_and(|s| s.success()) || !result {
             note(Problem::ReaderDownload, Detail::None);
-            return Err("The download failed. Check the connection and try again.".into());
+            return Err(tr("The download failed. Check the connection and try again.").into());
         }
         if bytes.len() as u64 != p.bytes || format!("{:x}", Sha256::digest(&bytes)) != p.sha256 {
             note(Problem::ReaderDamaged, Detail::None);
-            return Err("The download didn't match its checksum.".into());
+            return Err(tr("The download didn't match its checksum.").into());
         }
-        let zip = crate::books::zip::Zip::of(std::io::Cursor::new(bytes)).ok_or("Can't read the download.")?;
+        let zip = crate::books::zip::Zip::of(std::io::Cursor::new(bytes)).ok_or(tr("Can't read the download."))?;
         let mut count = 0;
         for &(pack, name, len, hash) in crate::cache_guard::MODELS.iter().filter(|m| m.0 == p.file) {
-            let data = zip.read(name).ok_or_else(|| format!("Missing file in {pack}."))?;
+            let data = zip.read(name).ok_or_else(|| fill("Missing file in {pack}.", &[("pack", &pack)]))?;
             if data.len() as u64 != len || format!("{:x}", Sha256::digest(&data)) != hash {
-                return Err("A file in the OCR pack didn't match its checksum.".into());
+                return Err(tr("A file in the OCR pack didn't match its checksum.").into());
             }
             put_once(&dir, name, &data)?;
             count += 1;
         }
         if count == 0 {
-            return Err("Unknown OCR pack.".into());
+            return Err(tr("Unknown OCR pack.").into());
         }
         put_once(&dir, &format!("{}.ok", p.file), p.sha256.as_bytes())?;
         before += p.bytes;
@@ -319,10 +320,10 @@ fn environment(dir: &Path) -> Result<Environment, String> {
         }
         let lib = dir.join("onnxruntime.dll");
         if !lib.exists() {
-            return Err("The neural OCR files are missing. Download them again in Settings.".into());
+            return Err(tr("The neural OCR files are missing. Download them again in Settings.").into());
         }
         ort::init_from(&lib)
-            .map_err(|e| format!("Can't load ONNX Runtime. {e}"))?
+            .map_err(|e| fill("Can't load ONNX Runtime. {why}", &[("why", &e)]))?
             .with_name("Shorui")
             .with_telemetry(false)
             .build()
@@ -399,7 +400,7 @@ pub struct Neural {
 impl Neural {
     pub fn load(dir: &Path, kind: Kind) -> Result<Self, String> {
         if !installed(kind) && std::env::var_os("SHORUI_OCR_UNCHECKED").is_none() {
-            return Err("Its files aren't downloaded yet.".into());
+            return Err(tr("Its files aren't downloaded yet.").into());
         }
         let env = environment(dir)?;
         let rec_name = format!("rec-{}", kind.key());
@@ -420,13 +421,13 @@ impl Neural {
         Ok(Self { det, rec, dict, gpu: false, kind, dir: dir.to_path_buf() })
     }
 
-    pub fn describe(&self) -> String {
-        let lang = match self.kind {
-            Kind::Cjk => "Chinese, Japanese and English",
-            _ => "Latin-script languages",
-        };
-        let on = if self.gpu { "on the graphics card" } else { "on the processor" };
-        format!("Neural OCR for {lang}, running {on}.")
+    pub fn describe(&self) -> &'static str {
+        match (self.kind, self.gpu) {
+            (Kind::Cjk, true) => tr("Neural OCR for Chinese, Japanese and English, running on the graphics card."),
+            (Kind::Cjk, false) => tr("Neural OCR for Chinese, Japanese and English, running on the processor."),
+            (_, true) => tr("Neural OCR for Latin-script languages, running on the graphics card."),
+            (_, false) => tr("Neural OCR for Latin-script languages, running on the processor."),
+        }
     }
 
     /// Switches to the processor after the graphics card failed mid-run.

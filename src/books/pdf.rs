@@ -3,6 +3,7 @@
 //! What you do to a PDF here goes into a copy that Shorui keeps (`edited/<id>.pdf`), a few seconds
 //! later and when you leave. The file itself stays as it is. "Save a copy" gives you yours.
 
+use crate::words::{fill, key, tr};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -23,7 +24,7 @@ use crate::{
     settings::write_safely,
 };
 
-const DAMAGED: &str = "This change can't be made.";
+const DAMAGED: &str = key("This change can't be made.");
 
 /// A cover is all the shelf wants from a PDF. The rest goes through [`Pdf`].
 struct Cover(Option<Vec<u8>>);
@@ -89,8 +90,10 @@ impl Pdf {
         Ok((me.clone(), me.state(Some(&sheets), &[], false, false, "")))
     }
 
-    fn state(&self, sheets: Option<&pages::Sheets>, redraw: &[u32], undo: bool, redo: bool, note: &str) -> Value {
-        let mut v = json!({"pages": redraw, "undo": undo, "redo": redo, "note": note, "changed": self.edited.is_file() || self.changes.load(SeqCst) > 0});
+    fn state(&self, sheets: Option<&pages::Sheets>, redraw: &[u32], undo: bool, redo: bool, note: &'static str) -> Value {
+        // The page has to know that one: there is nothing to undo about it.
+        let code = if note == "Undone." { "undone" } else { "" };
+        let mut v = json!({"pages": redraw, "undo": undo, "redo": redo, "note": tr(note), "code": code, "changed": self.edited.is_file() || self.changes.load(SeqCst) > 0});
         if let Some(s) = sheets {
             (v["sizes"], v["spine"], v["toc"]) = (json!(s.sizes), json!(spine(s.sizes.len())), json!(toc(&s.outline)));
         }
@@ -118,15 +121,15 @@ impl Pdf {
         }
         let (bytes, open) = pages::bytes(self.doc).inspect_err(|_| shorui_problems::not_made())?;
         if open && pages::has_password(self.doc) {
-            return Err("This PDF has a password, and Shorui doesn't keep changed copies of it without one. Use \"Save a copy\" before you leave.".into());
+            return Err(tr("This PDF has a password, and Shorui doesn't keep changed copies of it without one. Use \"Save a copy\" before you leave.").into());
         }
         if library::stamp(&self.edited) != *stamp {
-            return Err("This PDF was changed in another Shorui window, too. Use \"Save a copy\" to keep what you did in this one.".into());
+            return Err(tr("This PDF was changed in another Shorui window, too. Use \"Save a copy\" to keep what you did in this one.").into());
         }
         if let Some(d) = self.edited.parent() {
             let _ = std::fs::create_dir_all(d);
         }
-        write_safely(&self.edited, &bytes, None).inspect_err(shorui_problems::not_saved).map_err(|e| format!("Your changes couldn't be saved: {e}"))?;
+        write_safely(&self.edited, &bytes, None).inspect_err(shorui_problems::not_saved).map_err(|e| fill("Your changes couldn't be saved: {why}", &[("why", &e)]))?;
         *stamp = library::stamp(&self.edited);
         self.kept.store(now, SeqCst);
         self.told.store(false, SeqCst);
@@ -191,7 +194,7 @@ impl Pdf {
     pub fn ask(self: &Arc<Self>, what: &str, v: &Value) -> Result<Value, String> {
         match what {
             "pdf-text" => {
-                let t = pages::text(self.doc, num(&v["page"])).ok_or("This page can't be read.")?;
+                let t = pages::text(self.doc, num(&v["page"])).ok_or(tr("This page can't be read."))?;
                 // Tenths of a point are plenty, and short.
                 let short = |r: &[f32; 4]| r.map(|n| (n * 10.0).round() as i32);
                 let links: Vec<_> = t.links.iter().map(|(r, l)| match l {
@@ -211,7 +214,7 @@ impl Pdf {
                 let hits: Vec<_> = hits.into_iter().map(|(page, f)| json!({"page": page, "rects": f.rects, "before": f.before, "matched": f.matched, "after": f.after})).collect();
                 Ok(json!({"hits": hits, "next": next}))
             }
-            "pdf-edit" => Ok(self.after(pages::edit(self.doc, change(v).ok_or(DAMAGED)?)?)),
+            "pdf-edit" => Ok(self.after(pages::edit(self.doc, change(v).ok_or(tr(DAMAGED))?)?)),
             "pdf-undo" => Ok(self.after(pages::history(self.doc, true)?)),
             "pdf-redo" => Ok(self.after(pages::history(self.doc, false)?)),
             "pdf-keep" => self.keep().map(|_| Value::Null),

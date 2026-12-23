@@ -1,6 +1,7 @@
 //! Word 97 to 2003. The text and how it looks lie in many small tables. All of it is written down as
 //! RTF, which says the same things in a row, and the reader for that does the rest.
 
+use crate::words::tr;
 use std::{
     collections::{HashMap, HashSet},
     fmt::Write,
@@ -255,15 +256,15 @@ fn places(b: &[u8], size: usize) -> impl Iterator<Item = (usize, usize, &[u8])> 
 }
 
 pub fn read(ole: &Ole) -> Result<Doc, String> {
-    let main = ole.read("WordDocument").ok_or(DAMAGED)?;
-    let flags = n16(&main, 10).ok_or(DAMAGED)?;
+    let main = ole.read("WordDocument").ok_or(tr(DAMAGED))?;
+    let flags = n16(&main, 10).ok_or(tr(DAMAGED))?;
     if flags & 0x100 != 0 {
-        return Err(LOCKED.into());
+        return Err(tr(LOCKED).into());
     }
-    if n16(&main, 2).ok_or(DAMAGED)? < 0xc0 {
-        return Err(OLD.into());
+    if n16(&main, 2).ok_or(tr(DAMAGED))? < 0xc0 {
+        return Err(tr(OLD).into());
     }
-    let table = ole.read(if flags & 0x200 != 0 { "1Table" } else { "0Table" }).ok_or(DAMAGED)?;
+    let table = ole.read(if flags & 0x200 != 0 { "1Table" } else { "0Table" }).ok_or(tr(DAMAGED))?;
     let part = |i: usize| n32(&main, 154 + i * 8).zip(n32(&main, 158 + i * 8)).and_then(|(at, len)| table.get(at as usize..)?.get(..len as usize)).unwrap_or(&[]);
 
     let mut w = Word {
@@ -390,17 +391,17 @@ impl<'a> Word<'a> {
     fn read_text(&mut self, clx: &'a [u8]) -> Result<(), String> {
         let mut at = 0;
         while clx.get(at) == Some(&1) {
-            let n = n16(clx, at + 1).ok_or(DAMAGED)? as usize;
-            self.changes.push(clx.get(at + 3..at + 3 + n).ok_or(DAMAGED)?);
+            let n = n16(clx, at + 1).ok_or(tr(DAMAGED))? as usize;
+            self.changes.push(clx.get(at + 3..at + 3 + n).ok_or(tr(DAMAGED))?);
             at += 3 + n;
         }
-        for (from, to, p) in places(clx.get(at + 5..).ok_or(DAMAGED)?, 8) {
+        for (from, to, p) in places(clx.get(at + 5..).ok_or(tr(DAMAGED))?, 8) {
             // Pieces don't lie on top of each other, so there is no more text than file.
             if from != self.text.len() || to < from || to > self.main.len() {
                 break;
             }
             if to > MOST_LETTERS {
-                return Err(LARGE.into());
+                return Err(tr(LARGE).into());
             }
             let (at, change) = (n32(p, 2).unwrap_or(0) as usize, n16(p, 6).unwrap_or(0));
             let small = at & 0x4000_0000 != 0;
@@ -427,7 +428,7 @@ impl<'a> Word<'a> {
             let small = [code as u8, (code >> 8) as u8, (change >> 8) as u8];
             self.pieces.push(Piece { from, to: self.text.len(), at, size, changes: if change & 1 != 0 { change as usize >> 1 } else { usize::MAX }, small });
         }
-        if self.text.is_empty() { Err(DAMAGED.into()) } else { Ok(()) }
+        if self.text.is_empty() { Err(tr(DAMAGED).into()) } else { Ok(()) }
     }
 
     fn read_looks(&mut self, looks: &[u8], paras: &[u8]) {

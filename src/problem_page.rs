@@ -6,14 +6,17 @@ use std::time::{Duration, Instant};
 use egui::{Align, Layout, RichText, Ui, vec2};
 use shorui_problems::{self as log, Detail, Keeper, Problem, Shown};
 
-use crate::theme::{self, *};
+use crate::{
+    theme::{self, *},
+    words::{count, fill, key, tr},
+};
 
 /// The page in place of the settings, and what it shows.
 #[derive(Default)]
 pub struct ProblemPage {
     pub open: bool,
     seen: Option<Seen>,
-    /// What the last click did, until the list changes.
+    /// What the last click did, until the list changes. Its key.
     said: &'static str,
 }
 
@@ -27,13 +30,13 @@ struct Seen {
 }
 
 /// For Settings, above the button that leads here.
-pub const SHORT: &str = "What went wrong lately, without names of files or anything you typed. It stays on this PC.";
-const ABOUT: &str = "When something goes wrong, Shorui writes down what, when, and in which part of the app, so it's easier to fix. It never writes down names of files or folders, what is in them, or anything you typed. Most problems are written down only once in a few days, however often they happen. The list stays on this PC, and entries older than 30 days are removed.";
-const REPORT: &str = "This is all that gets copied. Shorui never sends it: paste it wherever you ask for help.";
-const ANOTHER: &str = "Another Shorui window keeps the list, as only one can. Look there, under Settings, Problems. What goes wrong in this window is in that list too.";
-const NOBODY: &str = "This Shorui writes nothing down. It runs as administrator, or it can't write to its own folder.";
-pub const NOT_COPIED: &str = "That didn't work, as another program is using the clipboard. Wait a moment and try again.";
-const STUCK: &str = "That didn't work, so nothing has changed. Another program may be using the file with the list. Wait a moment and try again.";
+pub const SHORT: &str = key("What went wrong lately, without names of files or anything you typed. It stays on this PC.");
+const ABOUT: &str = key("When something goes wrong, Shorui writes down what, when, and in which part of the app, so it's easier to fix. It never writes down names of files or folders, what is in them, or anything you typed. Most problems are written down only once in a few days, however often they happen. The list stays on this PC, and entries older than 30 days are removed.");
+const REPORT: &str = key("This is all that gets copied. Shorui never sends it: paste it wherever you ask for help.");
+const ANOTHER: &str = key("Another Shorui window keeps the list, as only one can. Look there, under Settings, Problems. What goes wrong in this window is in that list too.");
+const NOBODY: &str = key("This Shorui writes nothing down. It runs as administrator, or it can't write to its own folder.");
+pub const NOT_COPIED: &str = key("That didn't work, as another program is using the clipboard. Wait a moment and try again.");
+const STUCK: &str = key("That didn't work, so nothing has changed. Another program may be using the file with the list. Wait a moment and try again.");
 
 impl Seen {
     fn now() -> Self {
@@ -44,7 +47,7 @@ impl Seen {
 }
 
 impl ProblemPage {
-    /// The page, inside the Settings window. `height` is what its scrolling part may take. True for "Done".
+    /// The page, inside the Settings window. `height` is what its scrolling part may take. True for tr("Done||button").
     pub fn ui(&mut self, ui: &mut Ui, height: f32) -> bool {
         const LOOK: Duration = Duration::from_secs(2);
         if self.seen.as_ref().is_none_or(|s| s.at.elapsed() >= LOOK) {
@@ -60,24 +63,24 @@ impl ProblemPage {
         let Some(seen) = self.seen.take() else { return false };
         let mut again = false;
 
-        ui.label(RichText::new("Problems").font(theme::title()));
+        ui.label(RichText::new(tr("Problems")).font(theme::title()));
         egui::ScrollArea::vertical().id_salt("problems").max_height(height).auto_shrink([false, true]).show(ui, |ui| {
             ui.set_width(452.0);
-            words(ui, ABOUT);
+            words(ui, tr(ABOUT));
             ui.add_space(SPACE_2);
             match seen.keeper {
                 Keeper::Here => again = self.list(ui, &seen),
-                Keeper::Another => drop(ui.label(RichText::new(ANOTHER).font(theme::body()))),
-                Keeper::Nobody => drop(ui.label(RichText::new(NOBODY).font(theme::body()))),
+                Keeper::Another => drop(ui.label(RichText::new(tr(ANOTHER)).font(theme::body()))),
+                Keeper::Nobody => drop(ui.label(RichText::new(tr(NOBODY)).font(theme::body()))),
             }
         });
         ui.add_space(SPACE_3);
         let mut done = false;
         ui.horizontal(|ui| {
-            if ui.add(plain("Back")).clicked() {
+            if ui.add(plain(tr("Back||button"))).clicked() {
                 self.open = false;
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| done = ui.add(primary("Done")).clicked());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| done = ui.add(primary(tr("Done||button"))).clicked());
         });
 
         if !self.open {
@@ -97,7 +100,7 @@ impl ProblemPage {
 
     fn say(&self, ui: &mut Ui) {
         if !self.said.is_empty() {
-            ui.label(RichText::new(self.said).font(theme::body()).color(if self.failed() { DANGER } else { INK }));
+            ui.label(RichText::new(tr(self.said)).font(theme::body()).color(if self.failed() { DANGER } else { INK }));
         }
     }
 
@@ -105,37 +108,37 @@ impl ProblemPage {
     fn list(&mut self, ui: &mut Ui, seen: &Seen) -> bool {
         let mut again = false;
         if seen.list.is_empty() {
-            ui.label(RichText::new(if seen.on { "Nothing has gone wrong lately." } else { "Recording is off." }).font(theme::body()));
+            ui.label(RichText::new(if seen.on { tr("Nothing has gone wrong lately.") } else { tr("Recording is off.") }).font(theme::body()));
         }
         for e in &seen.list {
             entry(ui, e);
         }
         if !seen.list.is_empty() {
-            section(ui, "Report");
-            words(ui, REPORT);
+            section(ui, tr("Report||heading over the report about problems"));
+            words(ui, tr(REPORT));
             card(ui, |ui| drop(ui.label(RichText::new(seen.report.trim_end()).font(theme::caption()))));
             ui.horizontal(|ui| {
-                if ui.add(primary("Copy report")).clicked() {
-                    self.said = if copy(&seen.report, None) { "Copied." } else { NOT_COPIED };
+                if ui.add(primary(tr("Copy report"))).clicked() {
+                    self.said = if copy(&seen.report, None) { key("Copied.") } else { NOT_COPIED };
                 }
-                if ui.add(plain("Delete all")).clicked() {
-                    self.said = if log::clear() { "Deleted." } else { STUCK };
+                if ui.add(plain(tr("Delete all"))).clicked() {
+                    self.said = if log::clear() { key("Deleted.") } else { STUCK };
                     again = true;
                 }
             });
             self.say(ui);
         }
-        section(ui, "Recording");
+        section(ui, tr("Recording||heading: whether problems are written down"));
         let mut on = seen.on;
-        if ui.checkbox(&mut on, RichText::new("Keep a list of problems").font(theme::body())).changed() {
+        if ui.checkbox(&mut on, RichText::new(tr("Keep a list of problems")).font(theme::body())).changed() {
             self.said = match log::set_on(on) {
                 false => STUCK,
-                true if !on && !seen.list.is_empty() => "Deleted.",
+                true if !on && !seen.list.is_empty() => key("Deleted."),
                 true => "",
             };
             again = true;
         }
-        words(ui, "Turning it off also deletes the list.");
+        words(ui, tr("Turning it off also deletes the list."));
         if seen.list.is_empty() {
             self.say(ui);
         }
@@ -170,9 +173,9 @@ fn card(ui: &mut Ui, what: impl FnOnce(&mut Ui)) {
 
 fn entry(ui: &mut Ui, e: &Shown) {
     card(ui, |ui| {
-        ui.label(RichText::new(e.place).font(theme::body()));
-        ui.label(RichText::new(e.what).font(theme::body()));
-        ui.label(RichText::new(e.fix).font(theme::body()).color(INK_MUTED));
+        ui.label(RichText::new(tr(e.place)).font(theme::body()));
+        ui.label(RichText::new(tr(e.what)).font(theme::body()));
+        ui.label(RichText::new(tr(e.fix)).font(theme::body()).color(INK_MUTED));
         ui.label(RichText::new(small_print(e)).font(theme::caption()).color(INK_MUTED));
     });
 }
@@ -180,9 +183,10 @@ fn entry(ui: &mut Ui, e: &Shown) {
 fn small_print(e: &Shown) -> String {
     let mut s = e.when.clone();
     if e.times > 1 {
-        s += &format!(", {} times", e.times);
+        s += &format!(", {}", count("{n} times", e.times as usize, &[]));
     }
-    s += &format!("  ·  code {}", e.code);
+    s += "  ·  ";
+    s += &fill("code {code}", &[("code", &e.code)]);
     for more in [&e.detail, &e.spot] {
         if !more.is_empty() {
             s += "  ·  ";

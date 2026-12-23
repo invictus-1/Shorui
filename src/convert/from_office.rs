@@ -1,5 +1,6 @@
 //! DOCX, ODT, PPTX, ODP, XLSX and ODS.
 
+use crate::words::{self, key, tr};
 use std::{collections::HashMap, io::Read, path::Path};
 
 use ole::Ole;
@@ -26,7 +27,7 @@ mod pptx;
 mod xls;
 mod xlsx;
 
-const OLD: &str = "This file was made by a very old version of Office. Save it in a newer format first.";
+const OLD: &str = key("This file was made by a very old version of Office. Save it in a newer format first.");
 
 /// The largest part of a file that is read at all (the same as in `zip.rs`).
 const MOST: u64 = 64 << 20;
@@ -52,11 +53,11 @@ pub fn xls(path: &Path) -> Result<Doc, String> {
 /// `plain`: what to do with plain text under such a name.
 fn old(path: &Path, plain: fn(&Path) -> Result<Doc, String>) -> Result<Doc, String> {
     let mut b = Vec::new();
-    books::files::open(path).and_then(|f| f.take(4000).read_to_end(&mut b)).map_err(|_| "This file can't be opened.")?;
+    books::files::open(path).and_then(|f| f.take(4000).read_to_end(&mut b)).map_err(|_| tr("This file can't be opened."))?;
     let wide = b.starts_with(&[0xff, 0xfe]) || b.starts_with(&[0xfe, 0xff]);
     let text = wide || !b.iter().any(|c| *c < 9 || (14..27).contains(c));
     match any(path) {
-        Err(e) if e == DAMAGED && text && !b.starts_with(b"<") => plain(path),
+        Err(e) if words::is(&e, DAMAGED) && text && !b.starts_with(b"<") => plain(path),
         r => r,
     }
 }
@@ -80,13 +81,13 @@ pub(super) fn any(path: &Path) -> Result<Doc, String> {
     let kind = zip.read("mimetype").map(|m| String::from_utf8_lossy(&m).into_owned()).unwrap_or_default();
     if kind.contains("opendocument") || zip.size("content.xml") > 0 {
         if zip.read_xml("META-INF/manifest.xml").is_some_and(|m| m.find("encryption-data").is_some()) {
-            return Err(LOCKED.into());
+            return Err(tr(LOCKED).into());
         }
         return finish(odf::read(&zip, &kind)?, path);
     }
     let main = rels(&zip, "").into_values().find(|r| r.kind == "officeDocument").map(|r| r.target);
     let known = ["word/document.xml", "ppt/presentation.xml", "xl/workbook.xml"];
-    let main = main.filter(|m| zip.size(m) > 0).or_else(|| known.iter().find(|k| zip.size(k) > 0).map(|k| k.to_string())).ok_or(DAMAGED)?;
+    let main = main.filter(|m| zip.size(m) > 0).or_else(|| known.iter().find(|k| zip.size(k) > 0).map(|k| k.to_string())).ok_or(tr(DAMAGED))?;
     // The name of the main part can be anything, so what is in it decides.
     let head = text(&zip, &main)?;
     let mut doc = match head.as_str() {
@@ -111,23 +112,23 @@ pub(super) fn any(path: &Path) -> Result<Doc, String> {
 fn other(path: &Path) -> Result<Doc, String> {
     let b = read(path, 512 << 20)?;
     if b.starts_with(&ole::MAGIC) {
-        let ole = Ole::open(b).ok_or(DAMAGED)?;
+        let ole = Ole::open(b).ok_or(tr(DAMAGED))?;
         return match () {
-            _ if ole.has("EncryptedPackage") => Err(LOCKED.into()),
+            _ if ole.has("EncryptedPackage") => Err(tr(LOCKED).into()),
             _ if ole.has("WordDocument") => finish(doc::read(&ole)?, path),
             _ if ole.has("Workbook") || ole.has("Book") => finish(xls::read(&ole)?, path),
-            _ if ole.has("PowerPoint Document") => Err(OLD.into()),
-            _ => Err(DAMAGED.into()),
+            _ if ole.has("PowerPoint Document") => Err(tr(OLD).into()),
+            _ => Err(tr(DAMAGED).into()),
         };
     }
     // Excel before 5 had no container.
     if b.len() > 8 && b[0] == 9 && matches!(b[1], 0 | 2 | 4) && b[3] == 0 {
-        return Err(OLD.into());
+        return Err(tr(OLD).into());
     }
     if let Some(d) = xls::xml(&b)? {
         return finish(d, path);
     }
-    by_content(&b, path).unwrap_or_else(|| Err(DAMAGED.into()))
+    by_content(&b, path).unwrap_or_else(|| Err(tr(DAMAGED).into()))
 }
 
 struct Rel {
@@ -158,8 +159,8 @@ fn rels(zip: &Zip, of: &str) -> HashMap<String, Rel> {
 fn text(zip: &Zip, name: &str) -> Result<String, String> {
     match zip.read(name) {
         Some(b) => Ok(book::decode(&b)),
-        None if zip.size(name) > MOST => Err(LARGE.into()),
-        None => Err(DAMAGED.into()),
+        None if zip.size(name) > MOST => Err(tr(LARGE).into()),
+        None => Err(tr(DAMAGED).into()),
     }
 }
 

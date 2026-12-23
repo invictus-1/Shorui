@@ -1,5 +1,6 @@
 //! LibreOffice's formats: text, slides and sheets.
 
+use crate::words::tr;
 use std::{collections::HashMap, rc::Rc};
 
 use super::{Seen, each, fresh, piece, pptx::order, shown, text, weight, xlsx::Grid};
@@ -432,7 +433,7 @@ impl Odf<'_> {
     /// Counts something that is there several times.
     fn many(&mut self, e: &El, times: usize) -> Result<(), String> {
         self.cells = self.cells.saturating_add(if times > 1 { weight(e).saturating_mul(times) } else { 1 });
-        if self.cells > MOST_CELLS { Err(LARGE.into()) } else { Ok(()) }
+        if self.cells > MOST_CELLS { Err(tr(LARGE).into()) } else { Ok(()) }
     }
 
     fn rows(&mut self, e: &El, head: bool, t: &mut Table) -> Result<(), String> {

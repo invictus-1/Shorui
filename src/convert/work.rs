@@ -1,8 +1,9 @@
 //! One conversion, in a process of its own: `shorui --convert <from>... <to>`.
 //!
 //! It answers in lines: "step 0.5", then "made <path>" or "failed <why>", and before "made" a "note
-//! <what>" if something isn't in the new file. The first line it is given is the password of a PDF,
-//! or empty.
+//! <what>" if something isn't in the new file. "refused <why>" instead of "failed" if nothing went wrong
+//! and the file only isn't one for this; "refused password" if it needs one, or another one. The first line
+//! it is given is the password of a PDF, or empty.
 
 use std::{
     cell::{Cell, RefCell},
@@ -24,7 +25,10 @@ use super::{
     kinds::{self, Kind},
     read, to_book, to_office, to_pdf, to_text,
 };
-use crate::books::book;
+use crate::{
+    books::book,
+    words::{self, fill, key, tr},
+};
 
 /// Dots per inch of pages that become pictures.
 const DPI: f32 = 200.0;
@@ -48,7 +52,7 @@ impl Temp {
     fn new() -> Result<Self, String> {
         let stamp = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos());
         let dir = std::env::temp_dir().join(format!("shorui-convert-{}-{stamp}", std::process::id()));
-        std::fs::create_dir(&dir).map_err(|e| format!("Windows' folder for temporary files can't be used: {e}"))?;
+        std::fs::create_dir(&dir).map_err(|e| fill("Windows' folder for temporary files can't be used: {why}", &[("why", &e)]))?;
         Ok(Self(dir))
     }
 }
@@ -67,6 +71,8 @@ pub fn run(args: Vec<OsString>) -> i32 {
         match a.to_str() {
             Some("--a5") => paper = to_pdf::Paper::A5,
             Some("--letter") => paper = to_pdf::Paper::Letter,
+            // What this says is shown as it is in the window that started it.
+            Some(l) if l.starts_with("--lang=") => words::set(words::Lang::from_tag(&l[7..]).unwrap_or(words::Lang::En)),
             _ => files.push(std::path::absolute(&a).unwrap_or(a.into())),
         }
     }
@@ -83,10 +89,45 @@ pub fn run(args: Vec<OsString>) -> i32 {
             0
         }
         Err(e) => {
-            tell(&format!("failed {e}"));
+            tell(&format!("{} {e}", if is_problem(&e) { "failed" } else { "refused" }));
             1
         }
     }
+}
+
+/// Whether the problem log hears of it: not when the file just isn't one for this, or someone has to choose
+/// something else.
+fn is_problem(why: &str) -> bool {
+    const NORMAL: [&str; 24] = [
+        key("There is already a file with that name."),
+        key("This file is too large to convert."),
+        key("This book is too large to convert."),
+        key("This book is too large for a Kindle."),
+        key("This file is too large to be a book."),
+        key("The result would be too large for this kind of file."),
+        key("There is no table in this file."),
+        key("There are no pages in this file."),
+        key("There are no pages to save."),
+        key("This PDF has no pages."),
+        key("There are no pictures in it."),
+        key("There is nothing in this book that can be converted."),
+        key("There is nothing in this file that could be converted."),
+        key("There is nothing to read in this PDF."),
+        key("Shorui can't turn this file into that."),
+        key("Shorui doesn't write this kind of file."),
+        key("Shorui doesn't know this kind of file."),
+        key("This file uses a kind of protection Shorui can't open."),
+        key("Only pictures can be put together into one file."),
+        key("The pages of this book are more than pictures, so they can't be converted."),
+        key("The pictures in this book are AVIF, which Shorui can't convert yet."),
+        key("Windows can't read this picture. For HEIC and AVIF it needs Microsoft's extension from the Store."),
+        key("This file was made by a very old version of Office. Save it in a newer format first."),
+        key("Windows doesn't allow saving in this folder."),
+    ];
+    let books = [book::PROTECTED, book::GONE, super::from_text::LOCKED];
+    // Of many pictures, the name of the one it is about comes first. The numbers are Windows' own in every
+    // language: the file, or its folder, is gone.
+    why != "password" && !NORMAL.iter().chain(&books).any(|k| why.ends_with(tr(k))) && !["(os error 2)", "(os error 3)"].iter().any(|n| why.contains(n))
 }
 
 fn convert(from: &[PathBuf], to: &Path, password: Option<&str>, paper: to_pdf::Paper) -> Result<PathBuf, String> {
@@ -94,18 +135,18 @@ fn convert(from: &[PathBuf], to: &Path, password: Option<&str>, paper: to_pdf::P
     let first = &from[0];
     for f in from {
         if !kinds::can(f, &end) {
-            return Err("Shorui can't turn this file into that.".into());
+            return Err(tr("Shorui can't turn this file into that.").into());
         }
-        let size = std::fs::metadata(f).map_err(|e| format!("The file can't be read: {e}"))?.len();
+        let size = std::fs::metadata(f).map_err(|e| fill("The file can't be read: {why}", &[("why", &e)]))?.len();
         if size > MOST {
-            return Err("This file is too large to convert.".into());
+            return Err(tr("This file is too large to convert.").into());
         }
     }
     if from.len() > 1 && !(from.iter().all(|f| kinds::of(f).is_some_and(|k| k.1 == Kind::Picture)) && matches!(end.as_str(), "pdf" | "cbz")) {
-        return Err("Only pictures can be put together into one file.".into());
+        return Err(tr("Only pictures can be put together into one file.").into());
     }
     if to.exists() {
-        return Err("There is already a file with that name.".into());
+        return Err(tr("There is already a file with that name.").into());
     }
     // A long way goes in two stages, so the bar doesn't start again.
     let shown = Cell::new(-1.0f32);
@@ -133,9 +174,9 @@ fn convert(from: &[PathBuf], to: &Path, password: Option<&str>, paper: to_pdf::P
 
 fn write_error(e: std::io::Error) -> String {
     match e.kind() {
-        std::io::ErrorKind::StorageFull => "The disk is full.".into(),
-        std::io::ErrorKind::PermissionDenied => "Windows doesn't allow saving in this folder.".into(),
-        _ => format!("The new file can't be saved: {e}"),
+        std::io::ErrorKind::StorageFull => tr("The disk is full.").into(),
+        std::io::ErrorKind::PermissionDenied => tr("Windows doesn't allow saving in this folder.").into(),
+        _ => fill("The new file can't be saved: {why}", &[("why", &e)]),
     }
 }
 
@@ -181,7 +222,7 @@ impl Job<'_> {
         }
         let [rows, columns, sheets] = doc.hidden;
         if rows + columns + sheets > 0 {
-            note(&format!("What is hidden in the file was left out (rows: {rows}, columns: {columns}, sheets: {sheets})"));
+            note(&fill("What is hidden in the file was left out (rows: {rows}, columns: {columns}, sheets: {sheets})", &[("rows", &rows), ("columns", &columns), ("sheets", &sheets)]));
         }
         (self.step)(share);
         Ok(doc)
@@ -194,7 +235,7 @@ impl Job<'_> {
             let mut names: Vec<_> = empty.iter().filter_map(|n| self.from[*of.get(*n)?].file_name()).map(|n| n.to_string_lossy()).collect();
             names.dedup();
             names.truncate(20);
-            note(&format!("Some pictures couldn't be read, and their pages are empty: {}", names.join(", ")));
+            note(&fill("Some pictures couldn't be read, and their pages are empty: {files}", &[("files", &names.join(", "))]));
         }
         Ok(())
     }
@@ -255,7 +296,7 @@ impl Job<'_> {
                 let empty = to_pdf::pictures(all, &b.meta.title, out)?;
                 if !empty.is_empty() {
                     let pages: Vec<_> = empty.iter().take(20).map(|n| (n + 1).to_string()).collect();
-                    note(&format!("Some pages couldn't be read and are empty: {}", pages.join(", ")));
+                    note(&fill("Some pages couldn't be read and are empty: {pages}", &[("pages", &pages.join(", "))]));
                 }
                 return Ok(());
             }
@@ -302,7 +343,7 @@ impl Job<'_> {
             "rtf" => to_office::rtf(&doc)?,
             "html" => to_text::html(&doc).into_bytes(),
             "txt" => to_text::text(&doc).into_bytes(),
-            "csv" => to_text::csv(&doc).ok_or("There is no table in this file.")?.into_bytes(),
+            "csv" => to_text::csv(&doc).ok_or(tr("There is no table in this file."))?.into_bytes(),
             "md" => {
                 let (mut text, pictures) = to_text::markdown(&doc);
                 if let Some((first, _)) = pictures.first() {
@@ -322,7 +363,7 @@ impl Job<'_> {
                 }
                 text.into_bytes()
             }
-            _ => return Err("Shorui doesn't write this kind of file.".into()),
+            _ => return Err(tr("Shorui doesn't write this kind of file.").into()),
         };
         (self.step)(0.98);
         std::fs::write(out, bytes).map_err(write_error)
@@ -341,7 +382,7 @@ impl Job<'_> {
                 std::fs::write(dir.join(format!("{n:04}.{end}")), &p.bytes).map_err(write_error)
             })?;
             match n {
-                0 => Err("There are no pages in this file.".into()),
+                0 => Err(tr("There are no pages in this file.").into()),
                 1 => {
                     std::fs::rename(dir.join(format!("0001.{end}")), to).map_err(write_error)?;
                     let _ = std::fs::remove_dir(&dir);
@@ -367,7 +408,7 @@ fn as_kind(p: Picture, jpeg: bool) -> Result<Picture, String> {
     if p.mime == want {
         return Ok(p);
     }
-    let img = crate::books::library::picture(&p.bytes).ok_or("A picture in this file can't be read.")?;
+    let img = crate::books::library::picture(&p.bytes).ok_or(tr("A picture in this file can't be read."))?;
     let mut out = std::io::Cursor::new(Vec::new());
     let done = if jpeg {
         let flat = crate::books::library::on_paper(&img);
@@ -381,7 +422,7 @@ fn as_kind(p: Picture, jpeg: bool) -> Result<Picture, String> {
 
 /// A picture file. Some kinds hold several pages.
 fn look(path: &Path) -> Result<Vec<Picture>, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("The file can't be read: {e}"))?;
+    let bytes = std::fs::read(path).map_err(|e| fill("The file can't be read: {why}", &[("why", &e)]))?;
     let mime = match bytes.get(..12) {
         Some([0xff, 0xd8, 0xff, ..]) => "image/jpeg",
         Some([0x89, b'P', b'N', b'G', ..]) => "image/png",
@@ -389,7 +430,7 @@ fn look(path: &Path) -> Result<Vec<Picture>, String> {
         Some([b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P']) => "image/webp",
         Some([b'B', b'M', ..]) => "image/bmp",
         // The rest is Windows' to read: TIFF, HEIC, AVIF and others, if it knows them.
-        _ => return windows_reads(&bytes).map_err(|_| "Windows can't read this picture. For HEIC and AVIF it needs Microsoft's extension from the Store.".into()),
+        _ => return windows_reads(&bytes).map_err(|_| tr("Windows can't read this picture. For HEIC and AVIF it needs Microsoft's extension from the Store.").into()),
     };
     Ok(vec![Picture { bytes: bytes.into(), mime }])
 }
@@ -397,6 +438,17 @@ fn look(path: &Path) -> Result<Vec<Picture>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_problems_are_noted() {
+        use book::{DAMAGED, GONE, PROTECTED};
+        for why in [PROTECTED, GONE, "There is already a file with that name.", "Shorui can't turn this file into that.", "This book is too large to convert.", "This PDF has no pages.", "The file can't be read: not found (os error 2)", "password", "photo: Windows can't read this picture. For HEIC and AVIF it needs Microsoft's extension from the Store."] {
+            assert!(!is_problem(why), "{why}");
+        }
+        for why in [DAMAGED, "This file is damaged, or too much for Shorui.", "There is no room for temporary files.", "The PDF couldn't be saved."] {
+            assert!(is_problem(why), "{why}");
+        }
+    }
 
     /// Turns a made-up file into another kind, as the process does.
     fn made(name: &str, from: &[u8], end: &str) -> Vec<u8> {

@@ -2,6 +2,7 @@
 //! there is no network code in Shorui. A download only runs if it matches the SHA-256 GitHub gives
 //! and carries the suite's signature for exactly that version.
 
+use crate::words::{fill, tr};
 use std::{
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
@@ -155,7 +156,7 @@ fn latest(asked: bool) -> Result<Option<Release>, String> {
         if asked {
             note(Problem::Reach, Detail::None);
         }
-        return Err("Can't reach GitHub.".into());
+        return Err(tr("Can't reach GitHub.").into());
     };
     let text = String::from_utf8_lossy(&out.stdout);
     let answer = text.rsplit_once('\n');
@@ -166,12 +167,12 @@ fn latest(asked: bool) -> Result<Option<Release>, String> {
     match answer {
         Some((_, "200")) => match release {
             Some(Some(r)) => Ok(Some(r)),
-            Some(None) => Err("The Windows update isn't ready yet. Try again later.".into()),
-            None => Err("Shorui couldn't verify the release information.".into()),
+            Some(None) => Err(tr("The Windows update isn't ready yet. Try again later.").into()),
+            None => Err(tr("Shorui couldn't verify the release information.").into()),
         },
         Some((_, "404")) => Ok(None),
-        Some((_, "403" | "429")) => Err("GitHub is busy. Try again in an hour.".into()),
-        _ => Err("GitHub gave no answer.".into()),
+        Some((_, "403" | "429")) => Err(tr("GitHub is busy. Try again in an hour.").into()),
+        _ => Err(tr("GitHub gave no answer.").into()),
     }
 }
 
@@ -244,13 +245,13 @@ pub fn download(tx: Sender<Update>, ctx: egui::Context) {
 
 /// `made`: the folder and file this run made, for `download` to take away if it fails.
 fn fetch(folder: &Path, made: &mut Vec<PathBuf>) -> Result<(String, Verified), String> {
-    let release = latest(true)?.filter(|r| is_newer(&r.version)).ok_or("There is nothing newer to install.")?;
+    let release = latest(true)?.filter(|r| is_newer(&r.version)).ok_or(tr("There is nothing newer to install."))?;
     let unsaved = |e: &std::io::Error| note(Problem::UpdateSave, e);
     let saving = |e: std::io::Error| {
         unsaved(&e);
-        format!("Can't save the update. {e}")
+        fill("Can't save the update. {why}", &[("why", &e)])
     };
-    let mut parents = hold_folder(folder.parent().ok_or("No update folder.")?, false).map_err(saving)?;
+    let mut parents = hold_folder(folder.parent().ok_or(tr("No update folder."))?, false).map_err(saving)?;
     std::fs::create_dir(folder).map_err(saving)?;
     made.push(folder.to_owned());
     parents.extend(hold_folder(folder, true).map_err(saving)?);
@@ -262,25 +263,25 @@ fn fetch(folder: &Path, made: &mut Vec<PathBuf>) -> Result<(String, Verified), S
     command.arg(release.url());
     if !quietly(|| command.status()).is_ok_and(|s| s.success()) {
         note(Problem::UpdateDownload, Detail::None);
-        return Err("The download failed. Try again.".into());
+        return Err(tr("The download failed. Try again.").into());
     }
     drop(command);
     let verified = pin(file, release.size, parents).map_err(saving)?;
-    let setup = std::fs::read(&verified.path).inspect_err(unsaved).map_err(|e| format!("Can't read the update. {e}"))?;
+    let setup = std::fs::read(&verified.path).inspect_err(unsaved).map_err(|e| fill("Can't read the update. {why}", &[("why", &e)]))?;
     let sum: String = Sha256::digest(&setup).iter().map(|b| format!("{b:02x}")).collect();
     if sum != release.sha256 {
         note(Problem::UpdateRefused, Detail::None);
-        return Err("The download was damaged. Shorui won't open it.".into());
+        return Err(tr("The download was damaged. Shorui won't open it.").into());
     }
     let mut command = curl("=https");
     command.args(["--fail", "--max-time", "30", "--max-filesize", "4000"]).arg(format!("{}.sig", release.url()));
     let Some(sig) = quietly(|| command.output()).ok().filter(|o| o.status.success()) else {
         note(Problem::UpdateDownload, Detail::None);
-        return Err("Can't get the update's signature. Try again.".into());
+        return Err(tr("Can't get the update's signature. Try again.").into());
     };
     if !genuine(&setup, &sig.stdout, &release.version) {
         note(Problem::UpdateRefused, Detail::None);
-        return Err("Shorui couldn't verify the update's signature. It won't open it.".into());
+        return Err(tr("Shorui couldn't verify the update's signature. It won't open it.").into());
     }
     Ok((release.version, verified))
 }

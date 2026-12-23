@@ -4,6 +4,7 @@
 //! `%APPDATA%\Shorui\books`. A book is known by its contents, so one that was moved or renamed
 //! gets its place and marks back when it is added again.
 
+use crate::words::{self, fill, key, tr};
 use std::{
     collections::HashMap,
     io::{Read, Seek, SeekFrom},
@@ -162,9 +163,11 @@ fn an_eleventh_damaged_copy_is_kept() {
 /// Books found in one folder.
 const MOST_FOUND: usize = 20_000;
 const MOST_NOTES: usize = 16 << 20;
-const BUSY: &str = "Another program is holding Shorui's files. Try again in a moment.";
+const BUSY: &str = key("Another program is holding Shorui's files. Try again in a moment.");
 /// `keep_damaged` found all its names taken: nothing more can be kept aside, so nothing is written over.
-const FULL: &str = "Shorui has kept 1000 damaged copies of this in its folder and can't keep more. Move some of the \"damaged\" files out of it, then try again.";
+const FULL: &str = key("Shorui has kept 1000 damaged copies of this in its folder and can't keep more. Move some of the \"damaged\" files out of it, then try again.");
+/// What `render.rs` says of a PDF with it.
+const SECURED: &str = key("It uses a kind of protection Shorui can't open.");
 /// Says that `shelf-check.json` is there but isn't a check Shorui can read.
 const CHECK_DAMAGED: &str = "damaged check";
 
@@ -214,7 +217,7 @@ impl Library {
                 Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) && start.elapsed() < Duration::from_secs(10) => std::thread::sleep(Duration::from_millis(3)),
                 Err(e) => {
                     note(Problem::ShelfSave, &e);
-                    return Err(if e.raw_os_error() == Some(32) { BUSY.into() } else { format!("The bookshelf couldn't be saved: {e}") });
+                    return Err(if e.raw_os_error() == Some(32) { tr(BUSY).into() } else { fill("The bookshelf couldn't be saved: {why}", &[("why", &e)]) });
                 }
             }
         }
@@ -230,7 +233,7 @@ impl Library {
         match std::fs::read(self.dir.join("shelf-check.json")) {
             Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|_| CHECK_DAMAGED.into()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(_) => Err(BUSY.into()),
+            Err(_) => Err(tr(BUSY).into()),
         }
     }
 
@@ -317,7 +320,7 @@ impl Library {
         let _busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
         let _lock = self.lock()?;
         // Read first: falling back to yesterday's copy invalidates the earlier check.
-        let mut s = self.read().ok_or_else(|| if self.dir.join("shelf-damaged-1000.json").exists() { FULL } else { BUSY })?;
+        let mut s = self.read().ok_or_else(|| if self.dir.join("shelf-damaged-1000.json").exists() { tr(FULL) } else { tr(BUSY) })?;
         // A check that can't be understood (a crash, or another program) says nothing: it is kept aside like a
         // damaged shelf, the shelf counts as out of date (so lost copies are written down first), and a fresh
         // check is written with this save. Otherwise no change could ever be saved again.
@@ -325,9 +328,9 @@ impl Library {
             Err(e) if e == CHECK_DAMAGED => {
                 note(Problem::ShelfCheckDamaged, Detail::None);
                 let file = self.dir.join("shelf-check.json");
-                let bytes = std::fs::read(&file).map_err(|_| BUSY)?;
+                let bytes = std::fs::read(&file).map_err(|_| tr(BUSY))?;
                 keep_damaged(&self.dir.join("shelf-check-damaged.json"), &bytes)
-                    .map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { FULL } else { BUSY })?;
+                    .map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { tr(FULL) } else { tr(BUSY) })?;
                 (None, true)
             }
             previous => (previous?, self.out_of_date(&s)),
@@ -356,8 +359,8 @@ impl Library {
         // Publish the counter first. A crash between writes leaves a detectable gap.
         let checkpoint = serde_json::to_vec(&Checkpoint::for_shelf(&s)).map_err(|e| e.to_string())?;
         write_safely(&self.dir.join("shelf-check.json"), &checkpoint, None)
-            .inspect_err(|e| note(Problem::ShelfSave, e)).map_err(|e| format!("The bookshelf couldn't be saved: {e}"))?;
-        write_safely(&self.list(), &b, None).inspect_err(|e| note(Problem::ShelfSave, e)).map_err(|e| format!("The bookshelf couldn't be saved: {e}"))?;
+            .inspect_err(|e| note(Problem::ShelfSave, e)).map_err(|e| fill("The bookshelf couldn't be saved: {why}", &[("why", &e)]))?;
+        write_safely(&self.list(), &b, None).inspect_err(|e| note(Problem::ShelfSave, e)).map_err(|e| fill("The bookshelf couldn't be saved: {why}", &[("why", &e)]))?;
         Ok(out)
     }
 
@@ -420,7 +423,7 @@ impl Library {
         };
         if broke {
             let all = self.own.get().map_or(Ok(Vec::new()), |own| folders(own)).map_err(|e| e.to_string())?;
-            let books = self.read().ok_or(BUSY)?.books;
+            let books = self.read().ok_or(tr(BUSY))?.books;
             // One taken off has no copy after the next start. If it's still there, it may have been
             // put back on the shelf after the list's copy was made.
             let on: Vec<_> = books.iter().filter(|b| !b.hidden).filter_map(|b| b.path.parent()).collect();
@@ -573,7 +576,7 @@ impl Library {
 
     /// Puts books in a category, or takes them out of it.
     pub fn tag(&self, ids: &[&str], tag: &str, on: bool) -> Result<(), String> {
-        let tag = tag_name(tag).ok_or("Give the category a name.")?;
+        let tag = tag_name(tag).ok_or(tr("Give the category a name."))?;
         let ids: std::collections::HashSet<_> = ids.iter().copied().collect();
         self.change(|s| {
             for b in s.books.iter_mut().filter(|b| ids.contains(b.id.as_str())) {
@@ -608,14 +611,14 @@ impl Library {
         let read = |path: &PathBuf| -> Result<(Entry, bool, Option<(String, bool)>), String> {
             let path = files::absolute(path);
             // The list couldn't be written with such a name in it.
-            path.to_str().ok_or("Windows can't write this file name properly. Rename it and add it again.")?;
-            let id = id(&path).ok_or("The file can't be read.")?;
+            path.to_str().ok_or(tr("Windows can't write this file name properly. Rename it and add it again."))?;
+            let id = id(&path).ok_or(tr("The file can't be read."))?;
             let k = known.iter().find(|b| b.id == id);
             if let Some(k) = k.filter(|k| !by_hand && (k.hidden || k.path == path || files::exists(&k.path))) {
                 return Ok((k.clone(), false, None));
             }
             let _trying = (!by_hand).then(|| self.trying(&path));
-            let b = std::panic::catch_unwind(|| book::open(&path)).map_err(|_| book::DAMAGED)??;
+            let b = std::panic::catch_unwind(|| book::open(&path)).map_err(|_| tr(book::DAMAGED))??;
             let format = match book::format(&path) {
                 Some("fbz") => "fb2",
                 Some("azw" | "prc") => "mobi",
@@ -778,7 +781,7 @@ impl Library {
                     if let Ok(saved) = serde_json::from_slice(&b) { return Ok(saved) }
                     shorui_problems::notes_damaged();
                     keep_damaged(&file.with_extension("damaged.json"), &b)
-                        .map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { FULL } else { BUSY })?;
+                        .map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { tr(FULL) } else { tr(BUSY) })?;
                     return Ok(Notes::Null);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Notes::Null),
@@ -786,19 +789,19 @@ impl Library {
             }
         }
         shorui_problems::notes_unread();
-        Err(BUSY.into())
+        Err(tr(BUSY).into())
     }
 
     /// Saves notes. `base` is what the page started from: what another window changed since then
     /// is kept. Gives back what is now saved.
     pub fn set_notes(&self, id: &str, base: &Notes, v: &Notes) -> Result<Notes, String> {
-        let file = self.notes_file(id).ok_or("No such book.")?;
+        let file = self.notes_file(id).ok_or(tr("No such book."))?;
         let _busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
         let _lock = self.lock()?;
         let v = merge(base, v, &self.notes(id)?);
         let b = serde_json::to_vec(&v).map_err(|e| e.to_string())?;
         if b.len() > MOST_NOTES {
-            return Err("Too many notes.".into());
+            return Err(tr("Too many notes.").into());
         }
         write_safely(&file, &b, None).inspect_err(shorui_problems::not_saved).map_err(|e| e.to_string())?;
         Ok(v)
@@ -842,8 +845,10 @@ fn merge(base: &Notes, mine: &Notes, theirs: &Notes) -> Notes {
 /// A file someone wanted to open couldn't be: for the problem log. Not if it is gone, or locked by
 /// whoever made it: nothing went wrong there.
 pub fn unopened(path: &Path, why: &str) {
-    let gone = || why == book::GONE || files::open(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-    if !why.contains("password") && !why.contains("protect") && !gone() {
+    let gone = || words::is(why, book::GONE) || files::open(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    // They are fine, and only not for Shorui, or not without their password.
+    let locked = why == "password" || [crate::convert::from_text::LOCKED, book::PROTECTED, SECURED].iter().any(|k| words::is(why, k));
+    if !locked && !gone() {
         shorui_problems::unreadable();
     }
 }

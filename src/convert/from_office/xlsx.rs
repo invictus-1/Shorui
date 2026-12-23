@@ -1,5 +1,6 @@
 //! Excel: a heading and a table per sheet, with numbers and dates the way Excel shows them.
 
+use crate::words::tr;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::{Rel, Seen, chart, each, exact, fresh, linked, piece, points, rels, text};
@@ -34,7 +35,7 @@ impl Grid {
         }
         *cells += 1 + shown.len() / 200;
         if *cells > MOST_CELLS {
-            return Err(LARGE.into());
+            return Err(tr(LARGE).into());
         }
         let align = f.and_then(|f| f.align).unwrap_or(if number { Align::End } else { Align::Start });
         let mut cell = parts::cell(shown.trim_end(), f.map(|f| f.style).unwrap_or_default(), align);
@@ -123,7 +124,7 @@ pub(super) struct Format {
 }
 
 pub fn read(zip: &Zip, main: &str) -> Result<Doc, String> {
-    let x = zip.read_xml(main).ok_or(DAMAGED)?;
+    let x = zip.read_xml(main).ok_or(tr(DAMAGED))?;
     let links = rels(zip, main);
     let part = |kind: &str| links.values().find(|r| r.kind == kind).map(|r| r.target.clone());
     let late = x.find("workbookPr").and_then(|p| p.attr("date1904")).is_some_and(|d| d == "1" || d == "true");

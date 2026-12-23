@@ -8,6 +8,7 @@ mod css;
 mod html;
 mod markdown;
 pub(super) mod parts;
+pub use parts::LOCKED;
 mod rtf;
 pub(crate) mod simple;
 mod soup;

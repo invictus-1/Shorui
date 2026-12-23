@@ -1,5 +1,6 @@
 //! Word documents.
 
+use crate::words::tr;
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
@@ -596,7 +597,7 @@ impl Word<'_> {
         for c in cells {
             self.cells += 1;
             if self.cells > MOST_CELLS {
-                return Err(LARGE.into());
+                return Err(tr(LARGE).into());
             }
             let pr = c.child("tcPr").unwrap_or(&empty);
             if pr.child("cellDel").is_some() {

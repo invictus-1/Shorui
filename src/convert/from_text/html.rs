@@ -1,5 +1,6 @@
 //! Web pages, as a browser shows them. Menus go, footnotes that are links become real ones.
 
+use crate::words::tr;
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
@@ -935,11 +936,11 @@ pub fn archive(b: &[u8], path: &Path) -> Result<Doc, String> {
     // Each letter is one byte here, so nothing is lost in between.
     let s = encoding_rs::mem::decode_latin1(b);
     let low = s[..s.floor_char_boundary(6000)].to_lowercase();
-    let at = low.find("boundary=").ok_or(parts::DAMAGED)? + 9;
+    let at = low.find("boundary=").ok_or(tr(parts::DAMAGED))? + 9;
     let line = s[at..].trim_start_matches('"');
     let mark = format!("--{}", &line[..line.find(['"', '\r', '\n', ';']).unwrap_or(line.len())]);
     if mark.len() < 4 {
-        return Err(parts::DAMAGED.into());
+        return Err(tr(parts::DAMAGED).into());
     }
     let (mut page_, mut files) = (None, HashMap::new());
     for part in s.split(mark.as_str()).skip(1).take(5000) {
@@ -964,7 +965,7 @@ pub fn archive(b: &[u8], path: &Path) -> Result<Doc, String> {
         }
     }
     files.remove("");
-    page(&decode(&page_.ok_or(parts::DAMAGED)?), &files, path)
+    page(&decode(&page_.ok_or(tr(parts::DAMAGED))?), &files, path)
 }
 
 fn quoted(s: &str) -> Vec<u8> {

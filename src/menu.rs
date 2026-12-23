@@ -9,7 +9,10 @@ use egui::{
     vec2,
 };
 
-use crate::theme::{self, *};
+use crate::{
+    theme::{self, *},
+    words::{self, Lang, tr},
+};
 
 const ROW: f32 = 28.0;
 /// Room left of the text, for the ticks in menus that have some.
@@ -31,20 +34,36 @@ pub fn show(resp: &Response, width: f32, ticks: bool, add: impl FnOnce(&mut Menu
 /// The rows of one menu. In a window too low for it, it scrolls.
 fn fill(ui: &mut Ui, width: f32, ticks: bool, add: impl FnOnce(&mut Menu)) {
     let room = ui.ctx().content_rect().height() - 2.0 * SPACE_4;
+    // The widths were chosen for English. In another language a menu gets the room its words need, up to a limit
+    // for names of files. That is known after its first pass, which nobody sees then.
+    let kept = ui.scope_id().with(("wide", words::lang().tag()));
+    let width = ui.data(|d| d.get_temp(kept)).unwrap_or(width);
     ui.set_width(width);
     ui.set_max_height(room);
     ui.spacing_mut().item_spacing = Vec2::ZERO;
-    egui::ScrollArea::vertical().max_height(room).show(ui, |ui| add(&mut Menu { ui, width, ticks }));
+    let mut need = 0.0;
+    egui::ScrollArea::vertical().max_height(room).show(ui, |ui| add(&mut Menu { ui, width, ticks, need: &mut need }));
+    if words::lang() != Lang::En && need > width && ui.data(|d| d.get_temp::<f32>(kept)).is_none() {
+        ui.data_mut(|d| d.insert_temp(kept, need.min(width * 1.7).ceil()));
+        ui.ctx().request_discard("a menu needs more room for its words");
+    }
 }
 
 pub struct Menu<'a> {
     ui: &'a mut Ui,
     width: f32,
     ticks: bool,
+    /// How wide the longest row would like to be.
+    need: &'a mut f32,
 }
 
 impl Menu<'_> {
     fn row(&mut self, text: &str, key: &str, enabled: bool, color: Color32) -> (Rect, Response) {
+        self.row_with(text, key, enabled, color, 0.0)
+    }
+
+    /// `more`: room for something at the end.
+    fn row_with(&mut self, text: &str, key: &str, enabled: bool, color: Color32, more: f32) -> (Rect, Response) {
         let sense = if enabled { Sense::click() } else { Sense::hover() };
         let (rect, resp) = self.ui.allocate_exact_size(vec2(self.width, ROW), sense);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
@@ -57,6 +76,8 @@ impl Menu<'_> {
         let left = rect.min.x + if self.ticks { TICKS } else { PAD };
         let key = p.text(rect.right_center() - vec2(PAD, 0.0), Align2::RIGHT_CENTER, key, theme::caption(), fade(INK_MUTED));
         let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), theme::body(), fade(color));
+        let whole = p.layout_job(job.clone()).size().x;
+        *self.need = self.need.max(left - rect.min.x + whole + SPACE_2 + key.width() + PAD + more + 1.0);
         job.wrap = egui::text::TextWrapping::truncate_at_width(key.min.x - left - SPACE_2);
         let text = p.layout_job(job);
         p.galley(pos2(left, rect.center().y - text.size().y / 2.0), text, color);
@@ -99,15 +120,15 @@ impl Menu<'_> {
     }
 
     /// An entry with colours to choose from at its end. The entry itself means colour `usual`.
-    pub fn colours(&mut self, text: &str, key: &str, colours: &[(&str, [u8; 3])], usual: usize) -> Option<usize> {
-        let (rect, resp) = self.row(text, key, true, INK);
+    pub fn colours(&mut self, text: &str, key: &str, colours: &[(&'static str, [u8; 3])], usual: usize) -> Option<usize> {
+        let (rect, resp) = self.row_with(text, key, true, INK, SPACE_6 + 22.0 * colours.len() as f32);
         let mut chosen = self.picked(&resp).then_some(usual);
         let right = rect.max.x - PAD - SPACE_6;
         for (i, (name, [r, g, b])) in colours.iter().enumerate() {
             let x = right - 22.0 * (colours.len() - i) as f32;
             let spot = Rect::from_min_size(pos2(x, rect.min.y), vec2(22.0, ROW));
             let one = self.ui.interact(spot, resp.id.with(i), Sense::click());
-            one.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{text}: {name}")));
+            one.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{text}: {}", tr(name))));
             let p = self.ui.painter();
             p.circle_filled(spot.center(), 6.0, Color32::from_rgb(*r, *g, *b));
             if one.hovered() || one.has_focus() {
@@ -129,7 +150,7 @@ impl Menu<'_> {
 
     /// A menu that opens beside this one.
     pub fn sub(&mut self, text: &str, width: f32, ticks: bool, add: impl FnOnce(&mut Menu)) {
-        let (rect, resp) = self.row(text, "", true, INK);
+        let (rect, resp) = self.row_with(text, "", true, INK, 10.0);
         let c = pos2(rect.max.x - PAD - 2.0, rect.center().y);
         let points = vec![c + vec2(-2.0, -4.0), c + vec2(2.0, 0.0), c + vec2(-2.0, 4.0)];
         self.ui.painter().line(points, Stroke::new(1.5, INK_MUTED));
@@ -158,17 +179,17 @@ pub fn edit(field: &Response, text: &str, secret: bool) {
         ctx.send_viewport_cmd(command);
     };
     show(field, 170.0, false, |m| {
-        if m.item_if(some && !secret, "Cut", "Ctrl+X") {
+        if m.item_if(some && !secret, tr("Cut"), "Ctrl+X") {
             run(ViewportCommand::RequestCut);
         }
-        if m.item_if(some && !secret, "Copy", "Ctrl+C") {
+        if m.item_if(some && !secret, tr("Copy"), "Ctrl+C") {
             run(ViewportCommand::RequestCopy);
         }
-        if m.item("Paste", "Ctrl+V") {
+        if m.item(tr("Paste"), "Ctrl+V") {
             run(ViewportCommand::RequestPaste);
         }
         m.line();
-        if m.item_if(!text.is_empty(), "Select all", "Ctrl+A") {
+        if m.item_if(!text.is_empty(), tr("Select all"), "Ctrl+A") {
             let all = CCursorRange::two(CCursor::default(), CCursor::new(text.chars().count()));
             state.cursor.set_char_range(Some(all));
             state.store(ctx, field.id);
@@ -212,7 +233,7 @@ pub fn opens(link: &str) -> bool {
     ["https://", "http://", "mailto:"].iter().any(|k| lower.starts_with(k))
 }
 
-/// What "Copy" puts on the clipboard for a link: the address, for mail without what comes around it.
+/// What tr("Copy") puts on the clipboard for a link: the address, for mail without what comes around it.
 pub fn address(link: &str) -> &str {
     match link.get(..7) {
         Some(k) if k.eq_ignore_ascii_case("mailto:") => link[7..].split('?').next().unwrap_or(""),

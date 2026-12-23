@@ -1,5 +1,6 @@
 //! What the page talks to, the same on Windows and Android: the books' files, the shelf, your marks.
 
+use crate::words::{self, fill, key, tr};
 use std::{
     borrow::Cow,
     path::PathBuf,
@@ -91,8 +92,16 @@ impl Shared {
         (self.tell)(w);
     }
 
+    /// From here on, Shorui speaks the language chosen in the page's settings. On a phone only: Windows has it in
+    /// Shorui's own.
+    #[cfg(target_os = "android")]
+    pub fn speak(&self) {
+        let settings = self.library.notes("reader").unwrap_or_default();
+        words::speak(settings["lang"].as_str().and_then(words::Lang::from_tag));
+    }
+
     fn pdf(&self, id: &str) -> Result<Arc<Pdf>, String> {
-        self.pdf.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|p| p.id == id).ok_or("This PDF isn't open any more.".into())
+        self.pdf.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|p| p.id == id).ok_or(tr("This PDF isn't open any more.").into())
     }
 
     /// What was done to the open PDF goes into its copy now. Waits for one that is already on the way.
@@ -125,7 +134,7 @@ impl Shared {
         let pdf = self.pdf.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let Some(pdf) = pdf else {
             // On a phone Shorui may have been ended meanwhile.
-            return self.wish(Wish::Event(json!({"type": "say", "text": "Nothing was inserted, because the PDF isn't open any more."})));
+            return self.wish(Wish::Event(json!({"type": "say", "text": tr("Nothing was inserted, because the PDF isn't open any more.")})));
         };
         self.wish(Wish::Event(match pdf.insert(file, at) {
             Ok(v) => json!({"type": "pdf", "id": pdf.id, "at": at, "now": v}),
@@ -147,7 +156,7 @@ impl Shared {
         }
         let file = self.out_file();
         let _ = std::fs::remove_file(&file);
-        let ending = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make(&file))).unwrap_or(Err(book::DAMAGED.into())).inspect_err(no_copy)?;
+        let ending = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make(&file))).unwrap_or(Err(tr(book::DAMAGED).into())).inspect_err(no_copy)?;
         self.wish(Wish::SaveFile {
             file,
             #[cfg(windows)]
@@ -186,8 +195,8 @@ impl Shared {
                 return Ok((b.clone(), e.clone()));
             }
         }
-        let e = self.library.find(id).ok_or("This book isn't on the shelf any more.")?;
-        let mut b = std::panic::catch_unwind(|| book::open(&e.path)).unwrap_or(Err(book::DAMAGED.into())).inspect_err(|why| library::unopened(&e.path, why))?;
+        let e = self.library.find(id).ok_or(tr("This book isn't on the shelf any more."))?;
+        let mut b = std::panic::catch_unwind(|| book::open(&e.path)).unwrap_or(Err(tr(book::DAMAGED).into())).inspect_err(|why| library::unopened(&e.path, why))?;
         let edits = Edits::lay(self.library.edited(id, "json").ok_or("?")?, &mut b)?;
         let b = Arc::new(b);
         *open = Some((id.to_string(), b.clone(), edits.clone()));
@@ -232,13 +241,13 @@ impl Shared {
         let before = self.library.shelf().books;
         let (added, bad) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.add_some(files, true))).unwrap_or_else(|_| {
             shorui_problems::unreadable();
-            (Vec::new(), vec![book::DAMAGED.into()])
+            (Vec::new(), vec![tr(book::DAMAGED).into()])
         });
         self.wish(Wish::Event(json!({"type": "shelf", "bad": bad})));
         // A file with other contents than the one that was changed on the shelf.
         let two = |e: &&library::Entry| !before.iter().any(|b| b.id == e.id) && before.iter().any(|b| b.path == e.path && !b.hidden && self.library.is_changed(b));
         if let Some(e) = added.iter().find(two) {
-            self.wish(Wish::Event(json!({"type": "say", "text": format!("\"{}\" isn't the file you changed on the shelf any more. The one with your changes stays beside the new one.", e.title)})));
+            self.wish(Wish::Event(json!({"type": "say", "text": fill("\"{title}\" isn't the file you changed on the shelf any more. The one with your changes stays beside the new one.", &[("title", &e.title)])})));
         }
         if let Some(b) = added.last().filter(|_| read) {
             self.wish(Wish::Event(json!({"type": "read", "id": b.id})));
@@ -266,7 +275,7 @@ impl Shared {
 /// A copy couldn't be made: for the problem log, in the same words whatever is copied and why. Only
 /// some kinds of files could give a number.
 fn no_copy(why: &String) {
-    if why != book::GONE {
+    if !words::is(why, book::GONE) {
         shorui_problems::not_saved(&std::io::Error::other("no number"));
     }
 }
@@ -335,8 +344,13 @@ fn answer(code: u16, mime: &'static str, rules: &'static str, bytes: impl Into<C
     Answer { code, mime, rules, bytes: bytes.into() }
 }
 
+const NO_KINDLE: &str = key("No Kindle found. Plug it in with its USB cable and unlock it. The newest ones (from 2024) don't let PCs copy books like this.");
+
 pub fn fail(why: &str) -> Answer {
-    answer(400, "application/json", BOOK_RULES, json!({"error": why}).to_string().into_bytes())
+    // The page does something else about these. It can't know them by their words, which are in any language.
+    let kindle = [NO_KINDLE, super::kindle::FULL, super::kindle::UNPLUGGED].iter().any(|k| words::is(why, k));
+    let code = if why == "password" { "password" } else if kindle { "kindle" } else { "" };
+    answer(400, "application/json", BOOK_RULES, json!({"error": why, "code": code}).to_string().into_bytes())
 }
 
 fn gone() -> Answer {
@@ -346,17 +360,23 @@ fn gone() -> Answer {
 pub fn serve(s: &Shared, req: &Ask) -> Answer {
     let Some((kind, rest)) = req.path.trim_start_matches('/').split_once('/') else { return gone() };
     match kind {
+        "app" if rest == "index.html" => {
+            #[cfg(target_os = "android")]
+            let html = {
+                s.speak();
+                include_str!("../../android/web/index.html")
+            };
+            #[cfg(windows)]
+            let html = include_str!("../../ui/index.html");
+            answer(200, "text/html; charset=utf-8", APP_RULES, words::page(html, words::lang()).into_bytes())
+        }
         "app" => {
             let (mime, bytes): (_, &'static [u8]) = match rest {
                 // One script, made for old browsers (android/web/build.mjs).
                 #[cfg(target_os = "android")]
-                "index.html" => ("text/html; charset=utf-8", include_bytes!("../../android/web/index.html")),
-                #[cfg(target_os = "android")]
                 "app.js" => ("text/javascript; charset=utf-8", include_bytes!("../../android/web/dist/app.js")),
                 #[cfg(target_os = "android")]
                 "app.css" => ("text/css; charset=utf-8", include_bytes!("../../android/web/dist/app.css")),
-                #[cfg(windows)]
-                "index.html" => ("text/html; charset=utf-8", include_bytes!("../../ui/index.html")),
                 #[cfg(windows)]
                 "style.css" => ("text/css; charset=utf-8", include_bytes!("../../ui/style.css")),
                 #[cfg(windows)]
@@ -509,11 +529,11 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
         "open" => {
             let turn = s.asked.fetch_add(1, SeqCst) + 1;
             let marks = lib.notes(id)?;
-            let e = lib.find(id).ok_or("This book isn't on the shelf any more.")?;
+            let e = lib.find(id).ok_or(tr("This book isn't on the shelf any more."))?;
             if e.format == "pdf" {
                 let edited = lib.edited(id, "pdf").ok_or("?")?;
                 if !files::exists(&e.path) && !edited.is_file() {
-                    return Err(book::GONE.into());
+                    return Err(tr(book::GONE).into());
                 }
                 // It may be the same one again: what was just done to it goes into its copy first. The
                 // one on screen stays open until this one is.
@@ -527,7 +547,7 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
                 let say = move |text: String| tell(Wish::Event(json!({"type": "say", "text": text})));
                 let (p, now) = Pdf::open(id, &e.path, edited, v["password"].as_str(), say).inspect_err(|why| library::unopened(&file, why))?;
                 if s.asked.load(SeqCst) != turn {
-                    return Err("Something else was opened meanwhile.".into());
+                    return Err(tr("Something else was opened meanwhile.").into());
                 }
                 s.set_pdf(Some(p), false)?;
                 change(&|e| e.opened = settings::now())?;
@@ -555,11 +575,11 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
             let part = super::text::base64(v["data"].as_str().unwrap_or("")).ok_or("?")?;
             let file = dir.join(v["n"].as_u64().ok_or("?")?.to_string());
             let mut f = std::fs::OpenOptions::new().create(true).append(true).open(file).inspect_err(shorui_problems::not_saved).map_err(|e| e.to_string())?;
-            std::io::Write::write_all(&mut f, &part).inspect_err(shorui_problems::not_saved).map_err(|e| format!("There is no room for the copy: {e}"))?;
+            std::io::Write::write_all(&mut f, &part).inspect_err(shorui_problems::not_saved).map_err(|e| fill("There is no room for the copy: {why}", &[("why", &e)]))?;
             Ok(Value::Null)
         }
         "book-copy" => {
-            let e = lib.find(id).ok_or(book::GONE)?;
+            let e = lib.find(id).ok_or(tr(book::GONE))?;
             let (b, edits) = s.book(id)?;
             let done = s.hand_out(&e.title, &e.path, false, |to| edits.save(&b, &e.path, &e.format, &lib.drawn(), to));
             let _ = std::fs::remove_dir_all(lib.drawn());
@@ -575,10 +595,10 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
         "pdf-text" | "pdf-find" | "pdf-edit" | "pdf-undo" | "pdf-redo" | "pdf-keep" => s.pdf(id)?.ask(what, v),
         "pdf-copy" => {
             let (name, of) = lib.find(id).map(|e| (e.title, e.path)).unwrap_or_default();
-            let part = if v["pages"].is_array() { " (pages)" } else { "" };
+            let name = if v["pages"].is_array() { fill("{name} (pages)||name for a file with some pages of a PDF", &[("name", &name)]) } else { name };
             let bytes = s.pdf(id)?.copy(v).inspect_err(no_copy)?;
-            let make = |to: &std::path::Path| std::fs::write(to, &bytes).map(|_| "pdf").map_err(|e| format!("There is no room for the copy: {e}"));
-            s.hand_out(&format!("{name}{part}"), &of, v["print"] == true, make).map(|_| Value::Null)
+            let make = |to: &std::path::Path| std::fs::write(to, &bytes).map(|_| "pdf").map_err(|e| fill("There is no room for the copy: {why}", &[("why", &e)]));
+            s.hand_out(&name, &of, v["print"] == true, make).map(|_| Value::Null)
         }
         // Back to the file as it was.
         "forget" => s.pdf(id)?.forget().map(|_| Value::Null),
@@ -609,7 +629,7 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
         }
         #[cfg(windows)]
         "tab" => {
-            let e = lib.find(id).ok_or(book::GONE)?;
+            let e = lib.find(id).ok_or(tr(book::GONE))?;
             if v["anyway"] != true && lib.is_changed(&e) {
                 return Ok(json!({"changed": true}));
             }
@@ -623,7 +643,7 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
         }).map(|_| Value::Null),
         #[cfg(windows)]
         "show" => {
-            let e = lib.find(id).filter(|e| e.path.is_file()).ok_or("The file isn't there any more.")?;
+            let e = lib.find(id).filter(|e| e.path.is_file()).ok_or(tr("The file isn't there any more."))?;
             settings::show_in_folder(&e.path);
             Ok(Value::Null)
         }
@@ -632,7 +652,7 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
             let ids = v["ids"].as_array().into_iter().flatten().filter_map(Value::as_str);
             let books: Vec<_> = ids.filter_map(|i| lib.find(i)).filter(|e| e.path.is_file()).collect();
             if books.is_empty() {
-                return Err("The file isn't there any more.".into());
+                return Err(tr("The file isn't there any more.").into());
             }
             if v["anyway"] != true && books.iter().any(|e| lib.is_changed(e)) {
                 return Ok(json!({"changed": true}));
@@ -642,17 +662,22 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
         }
         #[cfg(windows)]
         "kindle" => {
-            let e = lib.find(id).ok_or("This book isn't on the shelf any more.")?;
-            let to = super::kindle::find().into_iter().next().ok_or("No Kindle found. Plug it in with its USB cable and unlock it. The newest ones (from 2024) don't let PCs copy books like this.")?;
+            let e = lib.find(id).ok_or(tr("This book isn't on the shelf any more."))?;
+            let to = super::kindle::find().into_iter().next().ok_or(tr(NO_KINDLE))?;
             s.send(&e, &to).inspect_err(no_copy)
         }
         "marks" if id != "reader" => lib.set_notes(id, &v["base"], &v["marks"]),
         "settings" => lib.notes("reader"),
-        "set-settings" => lib.set_notes("reader", &v["base"], &v["settings"]),
+        "set-settings" => {
+            let kept = lib.set_notes("reader", &v["base"], &v["settings"]);
+            #[cfg(target_os = "android")]
+            s.speak();
+            kept
+        }
         "link" => {
             let url = v["url"].as_str().unwrap_or("");
             if !(url.starts_with("https://") || url.starts_with("http://")) || url.chars().any(|c| c.is_control() || c.is_whitespace() || c == '"') {
-                return Err("Shorui doesn't open this kind of link.".into());
+                return Err(tr("Shorui doesn't open this kind of link.").into());
             }
             #[cfg(windows)]
             settings::open_url(url);

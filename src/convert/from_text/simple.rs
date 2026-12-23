@@ -1,5 +1,6 @@
 //! Plain text and CSV, where everything has to be worked out from the letters themselves.
 
+use crate::words::tr;
 use std::collections::HashSet;
 
 use super::parts::{self, LARGE, MOST_CELLS, MOST_COLUMNS, Mark, Piece, build, chapter, wide};
@@ -411,7 +412,7 @@ fn rows(s: &str, by: char, most: usize) -> Result<Vec<Vec<String>>, String> {
             c => cur.push(c),
         }
         if cells > MOST_CELLS || row.len() > MOST_COLUMNS {
-            return Err(LARGE.into());
+            return Err(tr(LARGE).into());
         }
     }
     if !cur.is_empty() || !row.is_empty() {
@@ -459,7 +460,7 @@ pub fn csv(s: &str) -> Result<Doc, String> {
     all.retain(|r| r.iter().any(|c| !c.trim().is_empty()));
     let wide = all.iter().map(|r| r.iter().rposition(|c| !c.trim().is_empty()).map_or(0, |i| i + 1)).max().unwrap_or(0);
     if wide * all.len() > MOST_CELLS {
-        return Err(LARGE.into());
+        return Err(tr(LARGE).into());
     }
     let mut doc = Doc::default();
     if wide == 0 {

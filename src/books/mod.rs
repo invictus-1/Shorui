@@ -24,6 +24,7 @@ pub mod text;
 pub mod xml;
 pub mod zip;
 
+use crate::words::tr;
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -219,7 +220,7 @@ impl Books {
                     self.broken += 1;
                     self.failed |= self.broken > 5;
                     if !self.failed {
-                        self.waiting.push(json!({"type": "say", "text": "The page stopped working, so Books was started again."}));
+                        self.waiting.push(json!({"type": "say", "text": tr("The page stopped working, so Books was started again.")}));
                     }
                     out.push(Wish::FullScreen(false));
                     out.push(Wish::Title(String::new()));
@@ -245,6 +246,11 @@ impl Books {
         move || {
             let _ = keep(&s).recv_timeout(std::time::Duration::from_secs(4));
         }
+    }
+
+    /// The language was changed. The page comes again in it when no book is open, or once it's closed.
+    pub fn speak(&self) {
+        self.event(json!({"type": "language"}));
     }
 
     /// Shows a message on the page.
@@ -286,7 +292,7 @@ fn respond(s: &Shared, req: &Request<Vec<u8>>) -> Response<std::borrow::Cow<'sta
     let ask = Ask { path: req.uri().path(), query: req.uri().query(), api: ours.then_some(req.body()) };
     let a = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| serve::serve(s, &ask))).unwrap_or_else(|_| {
         shorui_problems::unreadable();
-        serve::fail(book::DAMAGED)
+        serve::fail(tr(book::DAMAGED))
     });
     let r = a.headers().into_iter().fold(Response::builder().status(a.code).header("content-type", a.mime), |r, (k, v)| r.header(k, v));
     r.body(a.bytes).expect("all of it is valid")

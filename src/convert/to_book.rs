@@ -1,5 +1,6 @@
 //! EPUB, FB2, MOBI and CBZ.
 
+use crate::words::{key, tr};
 use std::{
     collections::HashMap,
     io::{Seek, Write},
@@ -25,8 +26,8 @@ pub struct Pack<W: Write> {
     count: u16,
 }
 
-const LARGE: &str = "The result would be too large for this kind of file.";
-const FULL: &str = "The file couldn't be saved. Is there enough room?";
+const LARGE: &str = key("The result would be too large for this kind of file.");
+const FULL: &str = key("The file couldn't be saved. Is there enough room?");
 
 const SUMS: [u32; 256] = {
     let mut t = [0; 256];
@@ -58,7 +59,7 @@ impl<W: Write> Pack<W> {
         let (how, data) = if squeeze && packed.len() < bytes.len() { (8u16, &packed[..]) } else { (0, bytes) };
         let end = self.at + (30 + name.len() + data.len()) as u64;
         if bytes.len() as u64 > u32::MAX as u64 || end + (self.list.len() as u64) > 0xf000_0000 || self.count == u16::MAX - 1 {
-            return Err(LARGE.into());
+            return Err(tr(LARGE).into());
         }
         // Names in UTF-8, and no time: the same document gives the same file.
         let mut h = Vec::new();
@@ -70,7 +71,7 @@ impl<W: Write> Pack<W> {
         }
         h.extend((name.len() as u16).to_le_bytes());
         h.extend([0; 2]);
-        let put = |out: &mut W, b: &[u8]| out.write_all(b).map_err(|_| FULL.to_string());
+        let put = |out: &mut W, b: &[u8]| out.write_all(b).map_err(|_| tr(FULL).to_string());
         for b in [b"PK\x03\x04", &h[..], name.as_bytes(), data] {
             put(&mut self.out, b)?;
         }
@@ -90,7 +91,7 @@ impl<W: Write> Pack<W> {
         end.extend((self.list.len() as u32).to_le_bytes());
         end.extend((self.at as u32).to_le_bytes());
         end.extend([0; 2]);
-        self.out.write_all(&self.list).and_then(|_| self.out.write_all(&end)).and_then(|_| self.out.flush()).map_err(|_| FULL)?;
+        self.out.write_all(&self.list).and_then(|_| self.out.write_all(&end)).and_then(|_| self.out.flush()).map_err(|_| tr(FULL))?;
         Ok(self.out)
     }
 }
@@ -372,7 +373,7 @@ pub fn epub(doc: &Doc) -> Result<Vec<u8>, String> {
             made.push(page(&name, &format!("<meta name=\"viewport\" content=\"width={w}, height={h}\"/>\n"), &body));
         }
         if made.is_empty() {
-            return Err("None of the pictures could be read.".into());
+            return Err(tr("None of the pictures could be read.").into());
         }
         toc = vec![Entry { depth: 0, title: name.clone(), href: file_name(0) }];
     } else {
@@ -810,7 +811,7 @@ pub fn mobi(doc: &Doc) -> Result<Vec<u8>, String> {
     if comic {
         spine.extend(doc.blocks.iter().filter_map(|b| if let Block::Picture(s) = b { src(s.picture) } else { None }).map(chapter));
         if spine.is_empty() {
-            return Err("None of the pictures could be read.".into());
+            return Err(tr("None of the pictures could be read.").into());
         }
     } else {
         let parts = chapters(doc);
@@ -850,7 +851,7 @@ pub fn cbz(out: &mut (impl Write + Seek), pages: impl Iterator<Item = Result<Pic
         zip.add(&format!("{n:05}.{}", ending(mime)), &bytes, false)?;
     }
     if n == 0 {
-        return Err("There are no pages to save.".into());
+        return Err(tr("There are no pages to save.").into());
     }
     zip.finish().map(|_| ())
 }

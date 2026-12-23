@@ -1,5 +1,6 @@
 //! What every kind of book looks like to the reader: chapters in order, contents, and files.
 
+use crate::words::{key, tr};
 use std::path::Path;
 
 use serde::Serialize;
@@ -69,9 +70,9 @@ pub struct Book {
     pub source: Box<dyn Source>,
 }
 
-pub const PROTECTED: &str = "This book is copy-protected (DRM), so only the shop's own app can open it.";
-pub const GONE: &str = "The file isn't there any more. If it was moved, add it again: your place and notes come back.";
-pub const DAMAGED: &str = "This file is damaged or isn't really a book.";
+pub const PROTECTED: &str = key("This book is copy-protected (DRM), so only the shop's own app can open it.");
+pub const GONE: &str = key("The file isn't there any more. If it was moved, add it again: your place and notes come back.");
+pub const DAMAGED: &str = key("This file is damaged or isn't really a book.");
 
 /// Files that can be books, by the end of their name.
 pub const KINDS: [&str; 9] = ["epub", "azw3", "mobi", "azw", "prc", "cbz", "fb2", "fbz", "txt"];
@@ -102,7 +103,7 @@ pub fn book_format(path: &Path) -> Option<&'static str> {
 
 pub fn open(path: &Path) -> Result<Book, String> {
     if !super::files::exists(path) {
-        return Err(GONE.into());
+        return Err(tr(GONE).into());
     }
     let mut book = match format(path) {
         Some("epub") => super::epub::open(path),
@@ -112,11 +113,11 @@ pub fn open(path: &Path) -> Result<Book, String> {
         Some("pdf") => super::pdf::book(path),
         Some(f) if PAPERS.contains(&f) => crate::convert::read::book(path),
         Some(_) => super::mobi::open(path),
-        None => Err("Shorui doesn't know this kind of book.".into()),
+        None => Err(tr("Shorui doesn't know this kind of book.").into()),
     }?;
     book.spine.truncate(50_000);
     if book.spine.iter().all(|c| c.aside) {
-        return Err(DAMAGED.into());
+        return Err(tr(DAMAGED).into());
     }
     if book.meta.title.is_empty() {
         book.meta.title = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();

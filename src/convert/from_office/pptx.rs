@@ -1,5 +1,6 @@
 //! PowerPoint: a heading per slide, and below it what is on the slide from top to bottom.
 
+use crate::words::tr;
 use std::{collections::HashMap, rc::Rc};
 
 use super::{Rel, Seen, boxes, chart, exact, fresh, linked, points, rels};
@@ -76,7 +77,7 @@ struct Deck<'a> {
 }
 
 pub fn read(zip: &Zip, main: &str) -> Result<Doc, String> {
-    let x = zip.read_xml(main).ok_or(DAMAGED)?;
+    let x = zip.read_xml(main).ok_or(tr(DAMAGED))?;
     let links = rels(zip, main);
     let mut slides: Vec<String> = Vec::new();
     for s in x.all("sldId").into_iter().take(20_000) {
@@ -86,7 +87,7 @@ pub fn read(zip: &Zip, main: &str) -> Result<Doc, String> {
         }
     }
     if slides.is_empty() {
-        return Err(DAMAGED.into());
+        return Err(tr(DAMAGED).into());
     }
     let wide = points(x.find("sldSz").and_then(|s| s.attr("cx"))).unwrap_or(960.0);
     let mut d = Deck { zip, doc: Doc::default(), rels: HashMap::new(), below: Vec::new(), wide, cells: 0, seen: Seen::new() };
@@ -245,7 +246,7 @@ impl Deck<'_> {
                 }
                 self.cells += 1;
                 if self.cells > MOST_CELLS {
-                    return Err(LARGE.into());
+                    return Err(tr(LARGE).into());
                 }
                 let span = |n: &str| c.attr(n).and_then(|s| s.parse::<u16>().ok()).unwrap_or(1).clamp(1, 1000);
                 let mut blocks = c.child("txBody").map(|t| self.text(t, false, None)).unwrap_or_default();

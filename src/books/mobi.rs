@@ -3,6 +3,7 @@
 //! A Palm database of records. Record 0 describes the book, then come the packed text, the
 //! indexes and the pictures. Everything is read into memory once and turned into pages.
 
+use crate::words::tr;
 use std::{
     cell::Cell,
     collections::{BTreeSet, HashMap},
@@ -57,28 +58,28 @@ impl Db {
 pub fn open(path: &Path) -> Result<Book, String> {
     let mut f = super::files::open(path).map_err(|e| e.to_string())?;
     if f.metadata().map_err(|e| e.to_string())?.len() > MOST {
-        return Err("This file is too large to be a book.".into());
+        return Err(tr("This file is too large to be a book.").into());
     }
     let mut bytes = Vec::new();
     f.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     if bytes.starts_with(b"TPZ") || bytes.starts_with(b"\xeaDRMION") || bytes.starts_with(b"CONT") {
-        return Err(PROTECTED.into());
+        return Err(tr(PROTECTED).into());
     }
     if bytes.get(60..68) != Some(b"BOOKMOBI") {
-        return Err(DAMAGED.into());
+        return Err(tr(DAMAGED).into());
     }
     read(bytes)
 }
 
 fn read(bytes: Vec<u8>) -> Result<Book, String> {
-    let n = u16_at(&bytes, 76).ok_or(DAMAGED)?;
+    let n = u16_at(&bytes, 76).ok_or(tr(DAMAGED))?;
     let at: Vec<usize> = (0..n).map_while(|i| u32_at(&bytes, 78 + i * 8).map(|x| x as usize)).collect();
     // One after the other, or records could share their contents.
     if !at.is_sorted() {
-        return Err(DAMAGED.into());
+        return Err(tr(DAMAGED).into());
     }
     let db = Db { bytes, at, left: Cell::new(BUDGET) };
-    let mut head = Head::read(&db, 0).ok_or(DAMAGED)?;
+    let mut head = Head::read(&db, 0).ok_or(tr(DAMAGED))?;
     let resources = head.u32(108) as usize;
     if head.version < 8 {
         // A newer edition of the same book may follow in the same file.
@@ -92,16 +93,16 @@ fn read(bytes: Vec<u8>) -> Result<Book, String> {
         }
     }
     if u16_at(head.rec, 12) != Some(0) {
-        return Err(PROTECTED.into());
+        return Err(tr(PROTECTED).into());
     }
-    let raw = head.text(&db).ok_or(DAMAGED)?;
+    let raw = head.text(&db).ok_or(tr(DAMAGED))?;
     // Old Russian ones say that they are Western.
     head.old = book::old(&raw);
     let mut made = Made::default();
     for i in resources..db.at.len().min(resources.saturating_add(20_000)) {
         match db.rec(i).and_then(resource) {
             Some(f) => {
-                db.spend(f.0.len() + 100).ok_or(DAMAGED)?;
+                db.spend(f.0.len() + 100).ok_or(tr(DAMAGED))?;
                 made.files.insert(format!("img/{}", i - resources + 1), f);
             }
             // The pictures end where the next edition begins.
@@ -110,7 +111,7 @@ fn read(bytes: Vec<u8>) -> Result<Book, String> {
         }
     }
     let toc = if head.version >= 8 { kf8(&db, &head, &raw, &mut made) } else { kf7(&db, &head, &raw, &mut made) };
-    let toc = toc.ok_or(DAMAGED)?;
+    let toc = toc.ok_or(tr(DAMAGED))?;
     let clean = |b: &[u8]| xml::unescape(&head.decode(b)).trim().to_string();
     let say = |id: u32| head.exth.get(&id).map(|v| clean(&v[0])).unwrap_or_default();
     let title = match say(503) {

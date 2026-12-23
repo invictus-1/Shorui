@@ -1,6 +1,7 @@
 //! Copies books to a Kindle on a USB cable. Kindles don't read EPUB, so most books are written as
 //! MOBI (version 6, "KF7") first: the one kind that every Kindle since 2007 opens.
 
+use crate::words::{key, tr};
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
@@ -53,12 +54,15 @@ pub fn find() -> Vec<std::path::PathBuf> {
         .collect()
 }
 
+pub const FULL: &str = key("The Kindle is full.");
+pub const UNPLUGGED: &str = key("The book couldn't be copied. Is the Kindle still plugged in?");
+
 /// Puts a book on the Kindle at `to`, in `documents\Shorui`, as a file with this name. `lay` puts
 /// what was changed on the shelf over it.
 pub fn send(path: &Path, name: &str, to: &Path, lay: Option<&dyn Fn(&mut Book) -> Result<(), String>>) -> Result<(), String> {
     let mut b = book::open(path)?;
     let (bytes, end) = match book::format(path) {
-        Some(f @ ("mobi" | "azw" | "azw3" | "prc" | "pdf")) if lay.is_none() => (std::fs::read(path).map_err(|_| "The book can't be read.")?, f),
+        Some(f @ ("mobi" | "azw" | "azw3" | "prc" | "pdf")) if lay.is_none() => (std::fs::read(path).map_err(|_| tr("The book can't be read."))?, f),
         _ => {
             lay.map_or(Ok(()), |lay| lay(&mut b))?;
             (write_as(&b, name)?, "mobi")
@@ -80,8 +84,8 @@ pub fn send(path: &Path, name: &str, to: &Path, lay: Option<&dyn Fn(&mut Book) -
         done
     };
     put().map_err(|e| match e.kind() {
-        std::io::ErrorKind::StorageFull => "The Kindle is full.".into(),
-        _ => "The book couldn't be copied. Is the Kindle still plugged in?".into(),
+        std::io::ErrorKind::StorageFull => tr(FULL).into(),
+        _ => tr(UNPLUGGED).into(),
     })
 }
 
@@ -461,7 +465,7 @@ fn write_as(b: &Book, name: &str) -> Result<Vec<u8>, String> {
         }
         w.chapter(&c.href);
         if w.out.len() > MOST_TEXT {
-            return Err("This book is too large for a Kindle.".into());
+            return Err(tr("This book is too large for a Kindle.").into());
         }
     }
     if !b.toc.is_empty() {
@@ -559,7 +563,7 @@ fn pack(b: &Book, file: &str, text: &[u8], pictures: &[Vec<u8>], cover: Option<u
     records.push(fcis);
     records.push(b"\xe9\x8e\r\n".to_vec());
     if records.len() > 65_000 {
-        return Err("This book is too large for a Kindle.".into());
+        return Err(tr("This book is too large for a Kindle.").into());
     }
 
     // The same book always gets the same number, so a newer copy replaces the old one's place.
@@ -654,7 +658,7 @@ fn pack(b: &Book, file: &str, text: &[u8], pictures: &[Vec<u8>], cover: Option<u
         at += r.len();
     }
     if at > u32::MAX as usize {
-        return Err("This book is too large for a Kindle.".into());
+        return Err(tr("This book is too large for a Kindle.").into());
     }
     out.extend([0; 2]);
     records.iter().for_each(|r| out.extend(r));

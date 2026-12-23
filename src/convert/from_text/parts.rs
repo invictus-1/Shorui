@@ -1,6 +1,7 @@
 //! What all the readers of documents share: paragraphs become lists and headings here, and what
 //! makes no sense outside the document it came from goes.
 
+use crate::words::{key, tr};
 use std::{
     collections::{HashMap, HashSet},
     io::Read,
@@ -13,9 +14,9 @@ use crate::{
     convert::doc::*,
 };
 
-pub const LARGE: &str = "This file is too large to convert.";
-pub const DAMAGED: &str = "This file is damaged or isn't what its name says.";
-pub const LOCKED: &str = "This file has a password.";
+pub const LARGE: &str = key("This file is too large to convert.");
+pub const DAMAGED: &str = key("This file is damaged or isn't what its name says.");
+pub const LOCKED: &str = key("This file has a password.");
 
 /// Cells in all tables of a document.
 pub const MOST_CELLS: usize = 3_000_000;
@@ -29,21 +30,21 @@ const DEEPEST: usize = 16;
 pub fn safely(f: impl FnOnce() -> Result<Doc, String> + Send) -> Result<Doc, String> {
     std::thread::scope(|s| {
         let t = std::thread::Builder::new().name(crate::books::THREAD.into()).stack_size(64 << 20).spawn_scoped(s, f);
-        t.map_err(|e| e.to_string())?.join().unwrap_or_else(|_| Err(DAMAGED.into()))
+        t.map_err(|e| e.to_string())?.join().unwrap_or_else(|_| Err(tr(DAMAGED).into()))
     })
 }
 
 pub fn read(path: &Path, most: u64) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
-    book_file(path)?.take(most + 1).read_to_end(&mut bytes).map_err(|_| "This file can't be read.")?;
+    book_file(path)?.take(most + 1).read_to_end(&mut bytes).map_err(|_| tr("This file can't be read."))?;
     if bytes.len() as u64 > most {
-        return Err(LARGE.into());
+        return Err(tr(LARGE).into());
     }
     Ok(bytes)
 }
 
 fn book_file(path: &Path) -> Result<std::fs::File, String> {
-    crate::books::files::open(path).map_err(|_| "This file can't be opened.".into())
+    crate::books::files::open(path).map_err(|_| tr("This file can't be opened.").into())
 }
 
 /// `book::decode`, and the two it doesn't know: mail's old Japanese and UTF-16 without a mark.
@@ -547,7 +548,7 @@ pub fn finish(mut doc: Doc, path: &Path) -> Result<Doc, String> {
     let mut clean = Clean { code: tally.code <= half, gaps: gaps == 1 || gaps * 3 <= pairs, tally, loose: Vec::new() };
     doc.blocks = clean.blocks(std::mem::take(&mut doc.blocks), 0, false);
     if doc.blocks.is_empty() && doc.pictures.is_empty() {
-        return Err("There is nothing in this file that could be converted.".into());
+        return Err(tr("There is nothing in this file that could be converted.").into());
     }
     fill(&mut doc, path);
     Ok(doc)

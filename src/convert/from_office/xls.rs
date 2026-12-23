@@ -1,5 +1,6 @@
 //! Excel 97 to 2003 (and 5 and 95): one long row of small records. And Excel's XML of 2003.
 
+use crate::words::tr;
 use std::collections::{HashMap, HashSet};
 
 use super::{
@@ -221,7 +222,7 @@ fn link(r: &[u8]) -> Option<String> {
 }
 
 pub fn read(ole: &Ole) -> Result<Doc, String> {
-    let b = ole.read("Workbook").or_else(|| ole.read("Book")).ok_or(DAMAGED)?;
+    let b = ole.read("Workbook").or_else(|| ole.read("Book")).ok_or(tr(DAMAGED))?;
     let mut book = Book { b: &b, new: true, page: 1252, late: false, shared: Vec::new(), formats: Vec::new() };
     let mut own: HashMap<u16, String> = HashMap::new();
     let (mut fonts, mut looks, mut sheets): (Vec<Style>, Vec<(u16, u16, u8)>, Vec<(usize, String)>) = Default::default();
@@ -229,7 +230,7 @@ pub fn read(ole: &Ole) -> Result<Doc, String> {
     while let Some((kind, r)) = all.next() {
         match kind {
             0x809 => book.new = n16(r, 0) != Some(0x500),
-            0x2f => return Err(LOCKED.into()),
+            0x2f => return Err(tr(LOCKED).into()),
             0x42 => book.page = n16(r, 0).unwrap_or(1252) as i32,
             0x22 => book.late = n16(r, 0) == Some(1),
             0x31 => {
@@ -269,7 +270,7 @@ pub fn read(ole: &Ole) -> Result<Doc, String> {
         book.formats.push(Format { code, style: fonts.get(font as usize).copied().unwrap_or_default(), align });
     }
     if sheets.is_empty() {
-        return Err(DAMAGED.into());
+        return Err(tr(DAMAGED).into());
     }
     let mut doc = Doc::default();
     let mut cells = 0;

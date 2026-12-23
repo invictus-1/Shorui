@@ -1,5 +1,6 @@
 //! Books that Shorui reads already (EPUB, MOBI, AZW3, FB2, comics, Aozora text), as documents.
 
+use crate::words::{key, tr};
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
@@ -22,7 +23,7 @@ const MOST_PICTURES: usize = 1 << 30;
 /// ask for the same one many times over.
 const MOST_NOTE: usize = 8000;
 const MOST_NOTES: usize = 20 << 20;
-const LARGE: &str = "This book is too large to convert.";
+const LARGE: &str = key("This book is too large to convert.");
 
 /// A book as a document.
 pub fn doc(b: &Book) -> Result<Doc, String> {
@@ -30,7 +31,7 @@ pub fn doc(b: &Book) -> Result<Doc, String> {
         let mut doc = Doc { meta: b.meta.clone(), vertical: b.rtl, ..Default::default() };
         let mut left = MOST_PICTURES;
         pages(b, &mut |p| {
-            left = left.checked_sub(p.bytes.len()).ok_or(LARGE)?;
+            left = left.checked_sub(p.bytes.len()).ok_or(tr(LARGE))?;
             if !doc.blocks.is_empty() {
                 doc.blocks.push(Block::PageBreak);
             }
@@ -65,7 +66,7 @@ pub fn pages(b: &Book, each: &mut dyn FnMut(Picture) -> Result<(), String>) -> R
         match (&found[..], letters) {
             ([], 0) => {}
             ([one], 0..=20) if !one.starts_with("data:") && !one.contains("://") => all.push(resolve(&c.href, &unquote(one))),
-            _ => return Err("The pages of this book are more than pictures, so they can't be converted.".into()),
+            _ => return Err(tr("The pages of this book are more than pictures, so they can't be converted.").into()),
         }
     }
     let mut some = false;
@@ -76,11 +77,11 @@ pub fn pages(b: &Book, each: &mut dyn FnMut(Picture) -> Result<(), String>) -> R
                 some = true;
                 each(Picture { bytes: f.bytes.into(), mime })?;
             }
-            _ if f.mime == "image/avif" => return Err("The pictures in this book are AVIF, which Shorui can't convert yet.".into()),
+            _ if f.mime == "image/avif" => return Err(tr("The pictures in this book are AVIF, which Shorui can't convert yet.").into()),
             _ => {}
         }
     }
-    if some { Ok(()) } else { Err(book::DAMAGED.into()) }
+    if some { Ok(()) } else { Err(tr(book::DAMAGED).into()) }
 }
 
 // ---- what elements look like -------------------------------------------------------------------------
@@ -548,7 +549,7 @@ impl<'a> Reader<'a> {
             let Some(page) = self.load(&c.href) else { continue };
             total += c.size.max(self.book.source.get(&c.href).map_or(0, |f| f.bytes.len() as u64)) as usize;
             if total > MOST_TEXT {
-                return Err(LARGE.into());
+                return Err(tr(LARGE).into());
             }
             self.scan(page.body(), &c.href, &mut (n as u32, 0), &mut Default::default());
         }
@@ -631,7 +632,7 @@ impl<'a> Reader<'a> {
             doc.blocks.splice(0..0, [Block::Heading(1, t(&doc.meta.title)), Block::Para(t(&doc.meta.author), Align::End)]);
         }
         if doc.blocks.is_empty() && doc.cover.is_none() {
-            return Err("There is nothing in this book that can be converted.".into());
+            return Err(tr("There is nothing in this book that can be converted.").into());
         }
         Ok(doc)
     }

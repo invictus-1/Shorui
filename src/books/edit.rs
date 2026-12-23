@@ -3,6 +3,7 @@
 //! The file itself stays as it is. What changed is kept beside it (`edited/<id>.json`) and laid
 //! over the book whenever it opens. "Save a copy" makes a file with everything in it.
 
+use crate::words::{fill, key, tr};
 use std::{
     collections::HashMap,
     fs::File as Disk,
@@ -25,7 +26,7 @@ use crate::{
     settings::write_safely,
 };
 
-const MOVED: &str = "This part of the book can't be edited.";
+const MOVED: &str = key("This part of the book can't be edited.");
 /// How much the steps back may hold.
 const MOST_STEPS: usize = 24 << 20;
 const MOST_BOXES: usize = 200;
@@ -156,7 +157,7 @@ impl Edits {
         let stamp = library::stamp(&file);
         let work = Work::read(&file).map_err(|e| {
             notes_unread();
-            format!("Your changes to this book can't be read: {e}")
+            fill("Your changes to this book can't be read: {why}", &[("why", &e)])
         })?;
         let me = Arc::new(Self { file, state: Mutex::new(State { base: work.clone(), work, stamp, ..Default::default() }) });
         struct Nothing;
@@ -189,7 +190,7 @@ impl Edits {
     fn keep(&self, s: &mut State) -> Result<(), String> {
         let bad = |e: std::io::Error| {
             shorui_problems::not_saved(&e);
-            format!("Your change couldn't be saved: {e}")
+            fill("Your change couldn't be saved: {why}", &[("why", &e)])
         };
         if let Some(d) = self.file.parent() {
             let _ = std::fs::create_dir_all(d);
@@ -262,14 +263,14 @@ impl Edits {
         match v["do"].as_str().unwrap_or("") {
             what @ ("get" | "text") => {
                 if b.kind != Kind::Flow || !b.spine.iter().any(|c| c.href == href) {
-                    return Err(MOVED.into());
+                    return Err(tr(MOVED).into());
                 }
-                let f = b.source.get(href).ok_or(MOVED)?;
+                let f = b.source.get(href).ok_or(tr(MOVED))?;
                 let text = book::decode(&f.bytes);
-                let p = find(&text, v["tag"].as_str().unwrap_or(""), v["n"].as_u64().unwrap_or(u64::MAX) as usize).ok_or(MOVED)?;
+                let p = find(&text, v["tag"].as_str().unwrap_or(""), v["n"].as_u64().unwrap_or(u64::MAX) as usize).ok_or(tr(MOVED))?;
                 // The page must mean the same words.
                 if letters(&plain(&text[p.inside.clone()])) != letters(v["old"].as_str().unwrap_or("")) {
-                    return Err(MOVED.into());
+                    return Err(tr(MOVED).into());
                 }
                 if what == "get" {
                     return Ok(json!({"inside": &text[p.inside], "xml": f.mime.contains("xhtml")}));
@@ -281,7 +282,7 @@ impl Edits {
                         let (open, name) = twin(&text[p.all.start..p.inside.start]);
                         [&text[..p.all.end], "\n", &open, new, "</", &name, ">", &text[p.all.end..]].concat()
                     }
-                    _ if p.inside.is_empty() && p.inside.end == p.all.end => return Err(MOVED.into()), // <p/>
+                    _ if p.inside.is_empty() && p.inside.end == p.all.end => return Err(tr(MOVED).into()), // <p/>
                     _ => [&text[..p.inside.start], new, &text[p.inside.end..]].concat(),
                 };
                 self.act(Step::File(href.into(), Some(in_utf8(out))))?;
@@ -290,7 +291,7 @@ impl Edits {
                 let mut left: Vec<_> = b.spine.iter().map(|c| Some(&c.href)).collect();
                 let order: Vec<String> = v["order"].as_array().into_iter().flatten().filter_map(|n| left.get_mut(n.as_u64()? as usize)?.take().cloned()).collect();
                 if order.is_empty() {
-                    return Err("A comic can't be without pages.".into());
+                    return Err(tr("A comic can't be without pages.").into());
                 }
                 let same = order.len() == b.spine.len() && order.iter().zip(&b.spine).all(|(a, b)| *a == b.href);
                 self.act(Step::Order((!same).then_some(order)))?;
@@ -298,13 +299,13 @@ impl Edits {
             "boxes" if b.kind == Kind::Images && b.spine.iter().any(|c| c.href == href) => {
                 let boxes = v["boxes"].as_array().cloned().unwrap_or_default();
                 if boxes.len() > MOST_BOXES {
-                    return Err("There is too much text on this page.".into());
+                    return Err(tr("There is too much text on this page.").into());
                 }
                 self.act(Step::Boxes(href.into(), boxes))?;
             }
             "undo" => at = self.step(true)?,
             "redo" => at = self.step(false)?,
-            _ => return Err(MOVED.into()),
+            _ => return Err(tr(MOVED).into()),
         }
         let mut now = self.now(b);
         now["at"] = at;
@@ -314,7 +315,7 @@ impl Edits {
     /// The whole book with its changes, as a new file. Pages of a comic that text was put on come
     /// from the folder `drawn`, named after their place in the file. Says what kind of file it is.
     pub fn save(&self, b: &Book, path: &Path, format: &str, drawn: &Path, to: &Path) -> Result<&'static str, String> {
-        let full = |e: std::io::Error| format!("There is no room for the copy: {e}");
+        let full = |e: std::io::Error| fill("There is no room for the copy: {why}", &[("why", &e)]);
         let work = self.lock().work.clone();
         let mut out = BufWriter::new(Disk::create(to).map_err(full)?);
         if b.kind == Kind::Images {
@@ -323,7 +324,7 @@ impl Edits {
             let order = work.order.unwrap_or_else(|| b.spine.iter().map(|c| c.href.clone()).collect());
             for (n, href) in order.iter().enumerate() {
                 let Some(i) = place.get(href.as_str()) else { continue };
-                let own = work.boxes.contains_key(href).then(|| std::fs::read(drawn.join(i.to_string()))).transpose().map_err(|_| "A page with your text is missing. Try again.")?;
+                let own = work.boxes.contains_key(href).then(|| std::fs::read(drawn.join(i.to_string()))).transpose().map_err(|_| tr("A page with your text is missing. Try again."))?;
                 let ending = if own.is_some() { "jpg" } else { href.rsplit('.').next().filter(|e| e.len() < 5).unwrap_or("jpg") };
                 let Some(bytes) = own.or_else(|| Some(b.source.get(href)?.bytes)) else { continue };
                 zip.add(&format!("{:05}.{ending}", n + 1), &bytes, false)?;
@@ -344,13 +345,13 @@ impl Edits {
             for n in z.names().filter(|n| *n != "mimetype" && !n.ends_with('/')) {
                 let bytes = match changed.remove(&n.to_lowercase()) {
                     Some(t) => t.clone().into_bytes(),
-                    None => z.read(n).ok_or(book::DAMAGED)?,
+                    None => z.read(n).ok_or(tr(book::DAMAGED))?,
                 };
                 let picture = book::mime(n).starts_with("image/") && !n.ends_with(".svg");
                 zip.add(n, &bytes, !picture)?;
             }
             if !changed.is_empty() {
-                return Err("A chapter you changed has no place in this file, so no copy was made.".into());
+                return Err(tr("A chapter you changed has no place in this file, so no copy was made.").into());
             }
             zip.finish()?;
             return Ok("epub");

@@ -1,5 +1,6 @@
 //! What can be turned into what.
 
+use crate::words::key;
 use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -63,26 +64,26 @@ pub const READS: [(&str, Kind); 45] = [
     ("dng", Kind::Picture),
 ];
 
-/// Everything it writes: the end of the name, what people call it, and what it's good for.
+/// Everything it writes: the end of the name, what people call it, and what it's good for. Both are keys for `tr`.
 pub const WRITES: [(&str, &str, &str); 14] = [
-    ("pdf", "PDF", "Looks the same everywhere, ready to print"),
-    ("epub", "EPUB", "For e-readers, phones and the bookshelf"),
-    ("mobi", "MOBI", "For Kindles, old ones too"),
-    ("fb2", "FB2", "An ebook as one plain file"),
-    ("cbz", "CBZ", "Pages as pictures, for comic readers"),
-    ("docx", "Word", "DOCX, to edit in Word, Google Docs or LibreOffice"),
-    ("odt", "ODT", "To edit in LibreOffice"),
-    ("rtf", "RTF", "Opens in almost any word processor"),
-    ("html", "Web page", "One HTML file with everything in it"),
-    ("md", "Markdown", "Plain text that keeps headings, lists and links"),
-    ("txt", "Text", "Only the words"),
-    ("csv", "CSV", "The tables, for spreadsheets"),
-    ("jpg", "JPG", "Every page as a picture"),
-    ("png", "PNG", "Every page as a picture, sharper and larger"),
+    ("pdf", "PDF", key("Looks the same everywhere, ready to print")),
+    ("epub", "EPUB", key("For e-readers, phones and the bookshelf")),
+    ("mobi", "MOBI", key("For Kindles, old ones too")),
+    ("fb2", "FB2", key("An ebook as one plain file")),
+    ("cbz", "CBZ", key("Pages as pictures, for comic readers")),
+    ("docx", "Word", key("DOCX, to edit in Word, Google Docs or LibreOffice")),
+    ("odt", "ODT", key("To edit in LibreOffice")),
+    ("rtf", "RTF", key("Opens in almost any word processor")),
+    ("html", key("Web page"), key("One HTML file with everything in it")),
+    ("md", "Markdown", key("Plain text that keeps headings, lists and links")),
+    ("txt", key("Text||kind of file"), key("Only the words")),
+    ("csv", "CSV", key("The tables, for spreadsheets")),
+    ("jpg", "JPG", key("Every page as a picture")),
+    ("png", "PNG", key("Every page as a picture, sharper and larger")),
 ];
 
 /// Where a new heading starts in `WRITES`, for the window.
-pub const GROUPS: [(&str, std::ops::Range<usize>); 3] = [("Read", 0..5), ("Edit", 5..12), ("Pictures", 12..14)];
+pub const GROUPS: [(&str, std::ops::Range<usize>); 3] = [(key("Read||heading over kinds of files that are good for reading"), 0..5), (key("Edit||heading over kinds of files that are good for editing"), 5..12), (key("Pictures||heading over kinds of files that are pictures"), 12..14)];
 
 fn ending(path: &Path) -> String {
     let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();

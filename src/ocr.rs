@@ -8,6 +8,7 @@
 //! Recognition runs on its own thread, so a slow page never holds up rendering. The PDFium worker
 //! renders the page, hands the pixels over, and gets the result back as [`Req::Ocr`].
 
+use crate::words::{fill, tr};
 use std::{
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -242,16 +243,16 @@ fn load(kind: Kind, status: &SharedStatus) -> Option<Box<dyn Engine>> {
             }
             Err(e) => {
                 // Not for the problem log: it's only started when someone reads a scan.
-                set(status, format!("Neural OCR didn't start, so Windows OCR is reading instead. {e}"), true);
+                set(status, fill("Neural OCR didn't start, so Windows OCR is reading instead. {why}", &[("why", &e)]), true);
             }
         }
     } else {
-        set(status, "Windows OCR, in the languages installed in Windows.", false);
+        set(status, tr("Windows OCR, in the languages installed in Windows."), false);
     }
     match Windows::new() {
         Some(w) => Some(Box::new(w)),
         None => {
-            set(status, "No OCR language is installed in Windows.", true);
+            set(status, tr("No OCR language is installed in Windows."), true);
             None
         }
     }

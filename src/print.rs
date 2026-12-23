@@ -1,6 +1,7 @@
 //! Printing through Windows GDI. PDFium draws each page straight onto the printer's device
 //! context, so text and vector art stay sharp at the printer's own resolution.
 
+use crate::words::tr;
 use std::path::PathBuf;
 
 use windows::{
@@ -63,10 +64,10 @@ pub fn run(job: Job, pages: u32, mut render: impl FnMut(u32, HDC, i32, i32) -> b
             // Closed while the dialog was open, or a range past its end.
             Job::Dialog { dc, from, .. } if from >= pages => {
                 let _ = DeleteDC(HDC(dc as _));
-                return Err("Those pages aren't there any more.".into());
+                return Err(tr("Those pages aren't there any more.").into());
             }
             Job::Dialog { dc, from, to } => (HDC(dc as _), from, to.min(pages - 1), None),
-            Job::File { .. } if pages == 0 => return Err("The document has no pages.".into()),
+            Job::File { .. } if pages == 0 => return Err(tr("The document has no pages.").into()),
             Job::File { printer, output, pages: count } => {
                 let dc = CreateDCW(w!("WINSPOOL"), &HSTRING::from(printer), PCWSTR::null(), None);
                 (dc, 0, count.clamp(1, pages) - 1, Some(HSTRING::from(output.as_os_str())))
@@ -74,7 +75,7 @@ pub fn run(job: Job, pages: u32, mut render: impl FnMut(u32, HDC, i32, i32) -> b
         };
         if dc.is_invalid() {
             failed(WIN32_ERROR(0));
-            return Err("The printer isn't available.".into());
+            return Err(tr("The printer isn't available.").into());
         }
         let info = DOCINFOW {
             cbSize: std::mem::size_of::<DOCINFOW>() as i32,
@@ -86,7 +87,7 @@ pub fn run(job: Job, pages: u32, mut render: impl FnMut(u32, HDC, i32, i32) -> b
             let why = GetLastError();
             failed(why);
             let _ = DeleteDC(dc);
-            return Err(if why == ERROR_CANCELLED { "It was cancelled." } else { "The printer refused the job." }.into());
+            return Err(if why == ERROR_CANCELLED { tr("It was cancelled.") } else { tr("The printer refused the job.") }.into());
         }
         let (w, h) = (GetDeviceCaps(Some(dc), HORZRES), GetDeviceCaps(Some(dc), VERTRES));
         let mut count = 0;
@@ -102,6 +103,6 @@ pub fn run(job: Job, pages: u32, mut render: impl FnMut(u32, HDC, i32, i32) -> b
         }
         EndDoc(dc);
         let _ = DeleteDC(dc);
-        if count == 0 { Err("The printer stopped.".into()) } else { Ok(count) }
+        if count == 0 { Err(tr("The printer stopped.").into()) } else { Ok(count) }
     }
 }

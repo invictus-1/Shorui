@@ -1,4 +1,4 @@
-//! The "Convert files" window, and the processes behind it.
+//! The tr("Convert files") window, and the processes behind it.
 
 use std::{
     io::{BufRead, BufReader, Write},
@@ -20,6 +20,7 @@ use super::{
 use crate::{
     settings,
     theme::{self, *},
+    words::{self, count, fill, tr},
 };
 
 #[derive(Clone, PartialEq)]
@@ -43,7 +44,8 @@ enum News {
     Step(f32),
     Note(String),
     Made(PathBuf),
-    Failed(String),
+    /// Why, and whether the problem log hears of it.
+    Failed(String, bool),
 }
 
 /// The conversion that is running.
@@ -170,7 +172,8 @@ impl Window {
                             Some(("step", v)) => News::Step(v.parse().unwrap_or(0.0)),
                             Some(("note", what)) => News::Note(what.into()),
                             Some(("made", p)) => News::Made(p.into()),
-                            Some(("failed", why)) => News::Failed(why.into()),
+                            Some(("failed", why)) => News::Failed(why.into(), true),
+                            Some(("refused", why)) => News::Failed(why.into(), false),
                             _ => continue,
                         };
                         if let News::Step(_) | News::Note(_) = news {
@@ -184,7 +187,7 @@ impl Window {
                         let _ = c.wait();
                     }
                     // No last word: the file brought it down.
-                    let last = last.unwrap_or(News::Failed("This file is damaged, or too much for Shorui.".into()));
+                    let last = last.unwrap_or(News::Failed(tr("This file is damaged, or too much for Shorui.").into(), true));
                     let _ = tell.send((id, last));
                     ctx.request_repaint();
                     // If it was stopped, its browser holds on to this for some seconds.
@@ -199,7 +202,7 @@ impl Window {
             Err(e) => {
                 // Without its number: one of them only comes when hundreds of pictures go into one file.
                 shorui_problems::note(shorui_problems::Problem::ConvertStart, shorui_problems::Detail::None);
-                let _ = self.news.0.send((id, News::Failed(format!("{UNSTARTED}: {e}"))));
+                let _ = self.news.0.send((id, News::Failed(fill("The conversion didn't start: {why}", &[("why", &e)]), false)));
                 ctx.request_repaint();
             }
         }
@@ -231,9 +234,9 @@ impl Window {
                     continue;
                 }
                 News::Made(p) => State::Made(p, job.notes.join(". ")),
-                News::Failed(why) if why == "password" => State::Locked(String::new(), job.tried),
-                News::Failed(why) => {
-                    if is_problem(&why) {
+                News::Failed(why, _) if why == "password" => State::Locked(String::new(), job.tried),
+                News::Failed(why, problem) => {
+                    if problem {
                         shorui_problems::note(shorui_problems::Problem::Convert, shorui_problems::Detail::None);
                     }
                     clear(&job.to);
@@ -253,12 +256,11 @@ impl Window {
             if !self.going && !self.open {
                 let made = std::mem::take(&mut self.made);
                 let bad = self.files.iter().filter(|f| matches!(f.state, State::Failed(_) | State::Locked(..))).count();
-                let good = if made == 1 { "1 file converted".to_string() } else { format!("{made} files converted") };
                 let less = self.files.iter().any(|f| matches!(&f.state, State::Made(_, less) if !less.is_empty()));
                 return Some(match bad {
-                    0 if less => format!("{good}. Something was left out: Ctrl+E shows what."),
-                    0 => format!("{good}."),
-                    _ => format!("{good}, {bad} not. Ctrl+E shows why."),
+                    0 if less => count("{n} files converted. Something was left out: Ctrl+E shows what.", made, &[]),
+                    0 => count("{n} files converted.", made, &[]),
+                    _ => count("{n} files converted, {bad} not. Ctrl+E shows why.", made, &[("bad", &bad)]),
                 });
             }
         }
@@ -282,9 +284,9 @@ impl Window {
             ui.set_width(wide);
             ui.spacing_mut().item_spacing.y = SPACE_2;
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Convert files").font(theme::title()));
+                ui.label(RichText::new(tr("Convert files")).font(theme::title()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if !self.files.is_empty() && ui.add(plain("Add files")).clicked() {
+                    if !self.files.is_empty() && ui.add(plain(tr("Add files"))).clicked() {
                         self.ask();
                     }
                 });
@@ -301,19 +303,19 @@ impl Window {
             ui.add_space(SPACE_3);
             ui.horizontal(|ui| {
                 if self.busy() {
-                    if ui.add(plain("Stop")).clicked() {
+                    if ui.add(plain(tr("Stop"))).clicked() {
                         self.stop();
                     }
                 } else {
                     let n = self.files.iter().filter(|f| f.state == State::Waiting && kinds::can(&f.path, self.to)).count();
-                    let text = if n > 1 { format!("Convert {n} files") } else { "Convert".into() };
+                    let text = if n > 1 { count("Convert {n} files", n, &[]) } else { tr("Convert||button").into() };
                     if ui.add_enabled(n > 0, primary(&text)).clicked() {
                         (self.going, self.made) = (true, 0);
                         ctx.request_repaint();
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    close |= ui.add(plain(if self.busy() { "Hide" } else { "Close" })).clicked();
+                    close |= ui.add(plain(if self.busy() { tr("Hide||button, the work goes on") } else { tr("Close||button") })).clicked();
                 });
             });
         });
@@ -324,7 +326,7 @@ impl Window {
 
     fn ask(&mut self) {
         let all: Vec<_> = kinds::READS.iter().map(|r| r.0).chain(["zip"]).collect();
-        if let Some(files) = rfd::FileDialog::new().add_filter("Documents, books and pictures", &all).pick_files() {
+        if let Some(files) = rfd::FileDialog::new().add_filter(tr("Documents, books and pictures"), &all).pick_files() {
             self.show(files);
         }
     }
@@ -333,8 +335,8 @@ impl Window {
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 120.0), Sense::click());
         let line = Stroke::new(1.0, if resp.hovered() { ACCENT_BRIGHT } else { LINE_STRONG });
         ui.painter().rect(rect, CornerRadius::same(RADIUS_MD), BG_100, line, StrokeKind::Inside);
-        ui.painter().text(rect.center() - vec2(0.0, 11.0), Align2::CENTER_CENTER, "Drop files here, or click to choose", theme::body(), INK);
-        ui.painter().text(rect.center() + vec2(0.0, 13.0), Align2::CENTER_CENTER, "PDFs, ebooks, Word, Excel, PowerPoint, web pages, text, pictures", theme::caption(), INK_MUTED);
+        ui.painter().text(rect.center() - vec2(0.0, 11.0), Align2::CENTER_CENTER, tr("Drop files here, or click to choose"), theme::body(), INK);
+        ui.painter().text(rect.center() + vec2(0.0, 13.0), Align2::CENTER_CENTER, tr("PDFs, ebooks, Word, Excel, PowerPoint, web pages, text, pictures"), theme::caption(), INK_MUTED);
         if resp.clicked() {
             self.ask();
         }
@@ -360,7 +362,7 @@ impl Window {
             let busy = matches!(f.state, State::Working(_));
             if !busy {
                 let x = Rect::from_center_size(pos2(right - 10.0, mid), vec2(24.0, 24.0));
-                let resp = ui.interact(x, Id::unique(("convert-x", i)), Sense::click()).on_hover_text("Take off the list");
+                let resp = ui.interact(x, Id::unique(("convert-x", i)), Sense::click()).on_hover_text(tr("Take off the list"));
                 theme::paint_icon(ui.painter(), x.center(), Icon::Close, if resp.hovered() { INK } else { INK_MUTED });
                 if resp.clicked() {
                     gone = Some(i);
@@ -373,8 +375,8 @@ impl Window {
             };
             match &mut f.state {
                 State::Waiting if !kinds::can(&f.path, self.to) => {
-                    let name = WRITES.iter().find(|w| w.0 == self.to).map_or("", |w| w.1);
-                    note(ui, &format!("Not to {name}"), INK_MUTED);
+                    let name = WRITES.iter().find(|w| w.0 == self.to).map_or("", |w| tr(w.1));
+                    note(ui, &fill("Not to {kind}||what a file can't become: Not to PDF", &[("kind", &name)]), INK_MUTED);
                 }
                 State::Waiting => {}
                 State::Working(v) => {
@@ -391,17 +393,19 @@ impl Window {
                         ui.painter().galley(pos2(rect.min.x + SPACE_3, rect.min.y + 36.0), g, INK_MUTED);
                         ui.interact(row, Id::unique(("convert-less", i)), Sense::hover()).on_hover_text(less.as_str());
                     }
-                    let show = Rect::from_min_max(pos2(right - 96.0, mid - 13.0), pos2(right, mid + 13.0));
+                    let wide = width(ui, tr("Show in folder"), theme::label()).max(88.0) + 8.0;
+                    let show = Rect::from_min_max(pos2(right - wide, mid - 13.0), pos2(right, mid + 13.0));
                     let resp = ui.interact(show, Id::unique(("convert-show", i)), Sense::click()).on_hover_text(p.display().to_string());
-                    ui.painter().text(show.right_center(), Align2::RIGHT_CENTER, "Show in folder", theme::label(), if resp.hovered() { INK } else { ACCENT_BRIGHT });
+                    ui.painter().text(show.right_center(), Align2::RIGHT_CENTER, tr("Show in folder"), theme::label(), if resp.hovered() { INK } else { ACCENT_BRIGHT });
                     if resp.clicked() {
                         settings::show_in_folder(p);
                     }
                     right = show.min.x - SPACE_3;
                 }
                 State::Locked(text, wrong) => {
-                    let field = Rect::from_min_size(pos2(rect.min.x + SPACE_3, rect.min.y + 36.0), vec2(230.0, 24.0));
-                    let hint = if *wrong { "Not that one. Try again" } else { "This PDF has a password" };
+                    let hint = if *wrong { tr("Not that one. Try again") } else { tr("This PDF has a password") };
+                    let wide = (width(ui, hint, theme::body()) + 20.0).clamp(230.0, rect.width() - 2.0 * SPACE_3);
+                    let field = Rect::from_min_size(pos2(rect.min.x + SPACE_3, rect.min.y + 36.0), vec2(wide, 24.0));
                     let resp = ui.put(field, egui::TextEdit::singleline(text).password(true).hint_text(hint).font(theme::body()));
                     if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !text.is_empty() && self.job.is_none() {
                         unlock = Some((i, std::mem::take(text)));
@@ -430,13 +434,13 @@ impl Window {
             for (group, range) in GROUPS {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                    side(ui, group);
+                    side(ui, tr(group));
                     for (end, name, what) in &WRITES[range] {
                         let fits = self.files.is_empty() || self.files.iter().any(|f| kinds::can(&f.path, end));
                         let on = self.to == *end;
-                        let text = RichText::new(*name).font(theme::label());
+                        let text = RichText::new(tr(name)).font(theme::label());
                         let button = if on { egui::Button::new(text.color(ON_ACCENT)).fill(ACCENT) } else { egui::Button::new(text) };
-                        if ui.add_enabled(fits, button).on_hover_text(*what).on_disabled_hover_text("Not from these files").clicked() && !on {
+                        if ui.add_enabled(fits, button).on_hover_text(tr(what)).on_disabled_hover_text(tr("Not from these files")).clicked() && !on {
                             self.to = end;
                             // The same files again, as something else.
                             for f in &mut self.files {
@@ -446,26 +450,27 @@ impl Window {
                     }
                 });
             }
-            let what = WRITES.iter().find(|w| w.0 == self.to).map_or("", |w| w.2);
+            let what = WRITES.iter().find(|w| w.0 == self.to).map_or("", |w| tr(w.2));
             // Pages of a PDF become pictures as they are. The rest is set anew.
             let anew = |f: &File| match kinds::of(&f.path) {
                 Some((_, Kind::Office | Kind::Slides)) => true,
                 Some((_, Kind::Pdf)) => !matches!(self.to, "cbz" | "jpg" | "png" | "txt" | "csv"),
                 _ => false,
             };
-            let simpler = if self.files.iter().any(|f| kinds::can(&f.path, self.to) && anew(f)) { ". Keeps text and pictures, not the exact layout" } else { "" };
+            let simpler = self.files.iter().any(|f| kinds::can(&f.path, self.to) && anew(f));
+            let what = if simpler { fill("{what}. Keeps text and pictures, not the exact layout||what: For Kindles, old ones too", &[("what", &what)]) } else { what.into() };
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 side(ui, "");
-                ui.label(RichText::new(format!("{what}{simpler}")).font(theme::caption()).color(INK_MUTED));
+                ui.add(egui::Label::new(RichText::new(what).font(theme::caption()).color(INK_MUTED)).wrap());
             });
             ui.add_space(SPACE_1);
             let row = |ui: &mut Ui| ui.spacing_mut().item_spacing.x = SPACE_3;
             let printed = |f: &File| !matches!(kinds::of(&f.path), Some((_, Kind::Picture | Kind::Comic)));
             if self.to == "pdf" && self.files.iter().any(printed) {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    side(ui, "Paper");
+                    side(ui, tr("Paper||size of the pages of a PDF: A4, A5, Letter"));
                     row(ui);
                     for (i, (name, _)) in PAPERS.iter().enumerate() {
                         ui.radio_value(&mut self.paper, i, RichText::new(*name).font(theme::body()));
@@ -473,21 +478,21 @@ impl Window {
                 });
             }
             if self.can_join() {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     side(ui, "");
-                    ui.checkbox(&mut self.together, RichText::new("Put all pictures into one file").font(theme::body()));
+                    ui.checkbox(&mut self.together, RichText::new(tr("Put all pictures into one file")).font(theme::body()));
                 });
             }
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                side(ui, "Save");
+                side(ui, tr("Save||followed by: beside the original / in another folder"));
                 row(ui);
-                if ui.radio(self.folder.is_none(), RichText::new("beside the original").font(theme::body())).clicked() {
+                if ui.radio(self.folder.is_none(), RichText::new(tr("beside the original||follows: Save")).font(theme::body())).clicked() {
                     self.folder = None;
                 }
                 let name = self.folder.as_ref().map(|f| f.file_name().map_or(f.display().to_string(), |n| n.to_string_lossy().into_owned()));
-                let text = name.map_or("in another folder".into(), |n| format!("in {}", n.chars().take(30).collect::<String>()));
+                let text = name.map_or(tr("in another folder||follows: Save").into(), |n| fill("in {folder}||follows: Save", &[("folder", &n.chars().take(30).collect::<String>())]));
                 if ui.radio(self.folder.is_some(), RichText::new(text).font(theme::body())).clicked() {
                     self.folder = rfd::FileDialog::new().pick_folder().or(self.folder.take());
                 }
@@ -496,43 +501,16 @@ impl Window {
     }
 }
 
-/// How much room the words on the left have.
-const SIDE: f32 = 62.0;
-
-fn side(ui: &mut Ui, text: &str) {
-    let (rect, _) = ui.allocate_exact_size(vec2(SIDE, 28.0), Sense::hover());
-    ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, text, theme::label(), INK_MUTED);
+fn width(ui: &Ui, text: &str, font: egui::FontId) -> f32 {
+    ui.painter().layout_no_wrap(text.into(), font, INK).size().x
 }
 
-const UNSTARTED: &str = "The conversion didn't start";
-
-/// Whether the problem log hears of it: not when the file just isn't one for this, or someone has to
-/// choose something else. These are parts of what work.rs and the others say.
-fn is_problem(why: &str) -> bool {
-    const NORMAL: [&str; 20] = [
-        "password",
-        "already a file",
-        "too large",
-        "no table",
-        "no pages",
-        "no pictures",
-        "nothing in this",
-        "nothing to read",
-        "into that",
-        "kind of file",
-        "kind of protection",
-        "Only pictures",
-        "more than pictures",
-        "AVIF",
-        "copy-protected",
-        "very old version",
-        "isn't there any more",
-        "(os error 2)", // the file, or its folder, is gone
-        "(os error 3)",
-        "allow saving",
-    ];
-    // The start has an entry of its own.
-    !why.starts_with(UNSTARTED) && !NORMAL.iter().any(|n| why.contains(n))
+/// Words on the left, all with the room the longest one needs.
+fn side(ui: &mut Ui, text: &str) {
+    let all = GROUPS.map(|g| tr(g.0)).into_iter().chain([tr("Paper||size of the pages of a PDF: A4, A5, Letter"), tr("Save||followed by: beside the original / in another folder")]);
+    let wide = all.map(|t| width(ui, t, theme::label()) + 6.0).fold(62.0, f32::max);
+    let (rect, _) = ui.allocate_exact_size(vec2(wide, 28.0), Sense::hover());
+    ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, text, theme::label(), INK_MUTED);
 }
 
 /// Takes away half of a result. The name was free before, so it is ours.
@@ -560,7 +538,7 @@ fn begin(from: &[PathBuf], to: &Path, paper: &str, password: &str, temp: &Path) 
     }
     std::fs::create_dir_all(temp)?;
     let mut c = Command::new(std::env::current_exe()?);
-    c.env("TEMP", temp).env("TMP", temp).arg("--convert").args(Some(paper).filter(|p| !p.is_empty())).args(from).arg(to);
+    c.env("TEMP", temp).env("TMP", temp).arg("--convert").arg(format!("--lang={}", words::lang().tag())).args(Some(paper).filter(|p| !p.is_empty())).args(from).arg(to);
     c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(BELOW_NORMAL);
     let mut c = shorui_problems::quietly(|| c.spawn())?;
     if let Some(mut i) = c.stdin.take() {
@@ -591,16 +569,5 @@ mod tests {
         w.open = false;
         w.show(vec!["C:/made up/d.pdf".into()]);
         assert_eq!(w.files.len(), 1);
-    }
-
-    #[test]
-    fn only_problems_are_noted() {
-        use crate::books::book::{DAMAGED, GONE, PROTECTED};
-        for why in [PROTECTED, GONE, "There is already a file with that name.", "Shorui can't turn this file into that.", "This book is too large to convert.", "This PDF has no pages.", "The file can't be read: not found (os error 2)"] {
-            assert!(!is_problem(why), "{why}");
-        }
-        for why in [DAMAGED, "This file is damaged, or too much for Shorui.", "There is no room for temporary files.", "The PDF couldn't be saved."] {
-            assert!(is_problem(why), "{why}");
-        }
     }
 }

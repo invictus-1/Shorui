@@ -1,6 +1,7 @@
 //! Web pages as they really are, made into a tree much like a browser would: tags that are never
 //! closed, or closed in the wrong order, quotes left out, and everything in one line.
 
+use crate::words::tr;
 use std::{collections::HashMap, sync::LazyLock};
 
 use super::parts::LARGE;
@@ -270,7 +271,7 @@ pub fn parse(s: &str) -> Result<El, String> {
     let mut rest = s;
     while !rest.is_empty() {
         if m.left == 0 {
-            return Err(LARGE.into());
+            return Err(tr(LARGE).into());
         }
         let Some(lt) = rest.find('<') else {
             m.add(Node::Text(unescape(rest, false)));

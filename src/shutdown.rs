@@ -1,6 +1,7 @@
 //! Windows signs out, restarts or shuts down. With unsaved changes Shorui asks it to wait, and its own window
 //! asks about them. When Windows ends Shorui anyway, tabs, pages and the window's place are saved first.
 
+use crate::words::tr;
 use std::{
     ffi::c_void,
     sync::{
@@ -9,14 +10,12 @@ use std::{
     },
 };
 
-use windows::core::{PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR};
 
 use crate::settings::Settings;
 
 const WM_QUERYENDSESSION: u32 = 0x11;
 const WM_ENDSESSION: u32 = 0x16;
-/// What Windows shows under Shorui's name.
-const WHY: PCWSTR = w!("Unsaved changes in a PDF");
 
 static UNSAVED: AtomicBool = AtomicBool::new(false);
 /// Windows asked, and the window doesn't know it yet.
@@ -63,7 +62,9 @@ pub fn listen(hwnd: isize, ctx: egui::Context) {
     unsafe extern "system" fn heard(hwnd: *mut c_void, msg: u32, w: usize, l: isize, _: usize, _: usize) -> isize {
         match answer(msg, w, UNSAVED.load(Ordering::Relaxed)) {
             Answer::Wait => {
-                unsafe { ShutdownBlockReasonCreate(hwnd, WHY) };
+                // What Windows shows under Shorui's name. It takes a copy.
+                let why = HSTRING::from(tr("Unsaved changes in a PDF"));
+                unsafe { ShutdownBlockReasonCreate(hwnd, PCWSTR(why.as_ptr())) };
                 HELD.store(hwnd as isize, Ordering::Relaxed);
                 ASKED.store(true, Ordering::Relaxed);
                 if let Some(ctx) = CTX.get() {

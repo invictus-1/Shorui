@@ -1,5 +1,6 @@
 //! EPUB 2 and 3.
 
+use crate::words::tr;
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
@@ -34,20 +35,20 @@ impl Source for Epub {
 }
 
 pub fn open(path: &Path) -> Result<Book, String> {
-    read_zip(Zip::open(path).ok_or(DAMAGED)?)
+    read_zip(Zip::open(path).ok_or(tr(DAMAGED))?)
 }
 
 pub fn read_zip(zip: Zip) -> Result<Book, String> {
     let read = |name: &str| zip.read_xml(name);
     let encryption = read("META-INF/encryption.xml");
     if protected(&zip, encryption.as_ref()) {
-        return Err(PROTECTED.into());
+        return Err(tr(PROTECTED).into());
     }
     let opf_path = read("META-INF/container.xml")
         .and_then(|c| c.find("rootfile").and_then(|r| r.attr("full-path").map(unquote)))
         .or_else(|| zip.names().find(|n| n.to_lowercase().ends_with(".opf")).map(String::from))
-        .ok_or(DAMAGED)?;
-    let opf = read(&opf_path).ok_or(DAMAGED)?;
+        .ok_or(tr(DAMAGED))?;
+    let opf = read(&opf_path).ok_or(tr(DAMAGED))?;
     let package = opf.child("package").unwrap_or(&opf);
 
     struct Item {

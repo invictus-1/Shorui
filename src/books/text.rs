@@ -1,5 +1,6 @@
 //! Plain text (with Aozora Bunko's furigana marks) and FB2, turned into pages like an EPUB's.
 
+use crate::words::tr;
 use std::{collections::HashMap, io::Read, path::Path};
 
 use super::{
@@ -48,7 +49,7 @@ impl Made {
 fn read(path: &Path, most: u64) -> Result<Vec<u8>, String> {
     let mut f = super::files::open(path).map_err(|e| e.to_string())?;
     if f.metadata().map_err(|e| e.to_string())?.len() > most {
-        return Err("This file is too large to be a book.".into());
+        return Err(tr("This file is too large to be a book.").into());
     }
     let mut bytes = Vec::new();
     f.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
@@ -248,14 +249,14 @@ fn plain(line: &str) -> String {
 
 pub fn open_fb2(path: &Path) -> Result<Book, String> {
     let bytes = if read(path, MOST)?.starts_with(b"PK") {
-        let zip = Zip::open(path).ok_or(DAMAGED)?;
-        let name = zip.names().find(|n| n.to_lowercase().ends_with(".fb2")).map(String::from).ok_or(DAMAGED)?;
-        zip.read(&name).ok_or(DAMAGED)?
+        let zip = Zip::open(path).ok_or(tr(DAMAGED))?;
+        let name = zip.names().find(|n| n.to_lowercase().ends_with(".fb2")).map(String::from).ok_or(tr(DAMAGED))?;
+        zip.read(&name).ok_or(tr(DAMAGED))?
     } else {
         read(path, MOST)?
     };
     let doc = xml::parse(&decode(&bytes));
-    let fb = doc.child("FictionBook").ok_or(DAMAGED)?;
+    let fb = doc.child("FictionBook").ok_or(tr(DAMAGED))?;
     let info = fb.find("title-info");
     let get = |name: &str| info.and_then(|i| i.child(name)).map(|e| e.text()).unwrap_or_default();
     let authors = info.map(|i| i.els().filter(|e| e.name == "author").collect::<Vec<_>>()).unwrap_or_default();

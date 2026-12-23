@@ -1,5 +1,6 @@
 //! PDF, printed by the browser engine that comes with Windows, or straight from pictures.
 
+use crate::words::{key, tr};
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
@@ -56,16 +57,16 @@ impl Paper {
     }
 }
 
-const FAILED: &str = "The PDF couldn't be made.";
-const MISSING: &str = "This needs Microsoft's WebView2, which is missing on this PC.";
-const STUCK: &str = "Making the PDF got stuck.";
-const MEMORY: &str = "There isn't enough memory to make this PDF.";
-const WRITE: &str = "The PDF couldn't be saved.";
+const FAILED: &str = key("The PDF couldn't be made.");
+const MISSING: &str = key("This needs Microsoft's WebView2, which is missing on this PC.");
+const STUCK: &str = key("Making the PDF got stuck.");
+const MEMORY: &str = key("There isn't enough memory to make this PDF.");
+const WRITE: &str = key("The PDF couldn't be saved.");
 
 /// Prints a page of our own (`to_text::html`). It can't run scripts or ask the internet for
 /// anything. A thread of its own does it, as WebView2 wants one that handles messages.
 pub fn print(html: &str, title: &str, paper: Paper, out: &Path, work: &Work) -> Result<(), String> {
-    wry::webview_version().map_err(|_| MISSING)?;
+    wry::webview_version().map_err(|_| tr(MISSING))?;
     std::thread::scope(|s| {
         let (say, said) = channel();
         let run = move || unsafe {
@@ -76,11 +77,11 @@ pub fn print(html: &str, title: &str, paper: Paper, out: &Path, work: &Work) -> 
             }
             done
         };
-        let t = std::thread::Builder::new().name(THREAD.into()).spawn_scoped(s, run).map_err(|_| FAILED)?;
+        let t = std::thread::Builder::new().name(THREAD.into()).spawn_scoped(s, run).map_err(|_| tr(FAILED))?;
         for p in said {
             (work.step)(p);
         }
-        t.join().unwrap_or_else(|_| Err(FAILED.into()))
+        t.join().unwrap_or_else(|_| Err(tr(FAILED).into()))
     })
 }
 
@@ -118,7 +119,7 @@ impl Folder {
         let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_nanos());
         let dir = std::env::temp_dir().join(format!("Shorui-print-{}-{now}", std::process::id()));
         // Fails if there is one already, so this is ours.
-        std::fs::create_dir(&dir).map_err(|_| "There is no room for temporary files.")?;
+        std::fs::create_dir(&dir).map_err(|_| tr("There is no room for temporary files."))?;
         Ok(Self(dir))
     }
 }
@@ -205,7 +206,7 @@ impl Browser<'_> {
     unsafe fn print(&mut self, folder: &Path, paper: Paper, out: &Path) -> Result<(), String> {
         unsafe {
             let start = Instant::now();
-            let view = self.start(folder).map_err(|e| if e.is_empty() { FAILED.to_string() } else { e })?;
+            let view = self.start(folder).map_err(|e| if e.is_empty() { tr(FAILED).to_string() } else { e })?;
             let (tell, loaded) = channel();
             let done = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
                 let mut ok = Default::default();
@@ -215,11 +216,11 @@ impl Browser<'_> {
                 let _ = tell.send(ok.as_bool());
                 Ok(())
             }));
-            view.add_NavigationCompleted(&done, &mut 0).map_err(|_| FAILED)?;
+            view.add_NavigationCompleted(&done, &mut 0).map_err(|_| tr(FAILED))?;
             (self.part, self.served) = ((0.02, 0.3, 5.0, Instant::now()), Some(0));
-            view.Navigate(&HSTRING::from(HOME)).map_err(|_| FAILED)?;
+            view.Navigate(&HSTRING::from(HOME)).map_err(|_| tr(FAILED))?;
             if !self.wait(&loaded)? {
-                return Err(FAILED.into());
+                return Err(tr(FAILED).into());
             }
             // Laying out and writing the pages says nothing until it's done.
             self.served = None;
@@ -261,8 +262,8 @@ impl Browser<'_> {
                 let _ = tell.send(r.and(env.ok_or_else(|| E_POINTER.into())));
                 Ok(())
             }));
-            CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &HSTRING::from(folder), &ICoreWebView2EnvironmentOptions::from(options), &made).map_err(|_| MISSING)?;
-            let env = self.wait(&env)?.map_err(|_| MISSING)?;
+            CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &HSTRING::from(folder), &ICoreWebView2EnvironmentOptions::from(options), &made).map_err(|_| tr(MISSING))?;
+            let env = self.wait(&env)?.map_err(|_| tr(MISSING))?;
             self.env = Some(env.clone());
 
             let (tell, control) = channel();
@@ -348,7 +349,7 @@ impl Browser<'_> {
                 return Ok(a);
             }
             if self.failed.get() {
-                return Err(MEMORY.into());
+                return Err(tr(MEMORY).into());
             }
             self.look()?;
             unsafe { MsgWaitForMultipleObjectsEx(None, 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
@@ -391,13 +392,13 @@ impl Browser<'_> {
             _ => 1.0 - (-start.elapsed().as_secs_f32() / time).exp(),
         };
         // An error if nobody listens any more.
-        self.say.send(from + (to - from) * done.min(1.0)).map_err(|_| FAILED)?;
+        self.say.send(from + (to - from) * done.min(1.0)).map_err(|_| tr(FAILED))?;
         let before = self.busy.clone();
         unsafe { self.times() };
         let worked: u64 = self.busy.iter().map(|(id, t)| t.saturating_sub(before.get(id).copied().unwrap_or(0))).sum();
         // In steps of 100 nanoseconds. A browser that does nothing uses a little, too.
         self.still = if worked > 200_000 { 0 } else { self.still + 1 };
-        if self.still > STILL { Err(STUCK.into()) } else { Ok(()) }
+        if self.still > STILL { Err(tr(STUCK).into()) } else { Ok(()) }
     }
 
     unsafe fn times(&mut self) -> Option<()> {
@@ -437,12 +438,12 @@ impl Browser<'_> {
 
     /// Takes the PDF from the browser piece by piece.
     unsafe fn save(&mut self, view: &ICoreWebView2, stream: &str, out: &Path) -> Result<(), String> {
-        let mut f = File::create(out).map_err(|_| WRITE)?;
+        let mut f = File::create(out).map_err(|_| tr(WRITE))?;
         loop {
-            let v = unsafe { self.call(view, "IO.read", json!({"handle": stream, "size": 1 << 20}))? }.ok_or(FAILED)?;
-            let data = v["data"].as_str().ok_or(FAILED)?;
-            let bytes = if v["base64Encoded"] == true { base64(data).ok_or(FAILED)?.into() } else { Cow::Borrowed(data.as_bytes()) };
-            f.write_all(&bytes).map_err(|_| WRITE)?;
+            let v = unsafe { self.call(view, "IO.read", json!({"handle": stream, "size": 1 << 20}))? }.ok_or(tr(FAILED))?;
+            let data = v["data"].as_str().ok_or(tr(FAILED))?;
+            let bytes = if v["base64Encoded"] == true { base64(data).ok_or(tr(FAILED))?.into() } else { Cow::Borrowed(data.as_bytes()) };
+            f.write_all(&bytes).map_err(|_| tr(WRITE))?;
             if v["eof"] == true {
                 break;
             }
@@ -453,9 +454,9 @@ impl Browser<'_> {
 
     /// For an old WebView2: without page numbers and bookmarks.
     unsafe fn simple(&mut self, view: &ICoreWebView2, paper: Paper, out: &Path) -> Result<(), String> {
-        let no = |_| FAILED.to_string();
+        let no = |_| tr(FAILED).to_string();
         unsafe {
-            let env = self.env.clone().ok_or(FAILED)?;
+            let env = self.env.clone().ok_or(tr(FAILED))?;
             let s = env.cast::<ICoreWebView2Environment6>().and_then(|e| e.CreatePrintSettings()).map_err(no)?;
             let [width, height, top, side, bottom] = paper.inches();
             s.SetPageWidth(width).and_then(|_| s.SetPageHeight(height)).map_err(no)?;
@@ -468,7 +469,7 @@ impl Browser<'_> {
                 Ok(())
             }));
             view.cast::<ICoreWebView2_7>().and_then(|v| v.PrintToPdf(&HSTRING::from(out), &s, &done)).map_err(no)?;
-            if self.wait(&answer)? { Ok(()) } else { Err(FAILED.into()) }
+            if self.wait(&answer)? { Ok(()) } else { Err(tr(FAILED).into()) }
         }
     }
 
@@ -535,15 +536,15 @@ fn finish(out: &Path) -> Option<()> {
 /// A PDF with a page for each picture, as large as the picture. JPEGs go in as they are, the others
 /// without loss. A picture that can't be read leaves an empty page. Gives which those are, from 0.
 pub fn pictures(pages: impl Iterator<Item = Result<Picture, String>>, title: &str, out: &Path) -> Result<Vec<usize>, String> {
-    let mut pdf = Pdf::new(out).map_err(|_| WRITE)?;
+    let mut pdf = Pdf::new(out).map_err(|_| tr(WRITE))?;
     let mut empty = Vec::new();
     let done = pages.into_iter().enumerate().try_for_each(|(n, p)| {
-        if !pdf.add(&p?.bytes).map_err(|_| WRITE)? {
+        if !pdf.add(&p?.bytes).map_err(|_| tr(WRITE))? {
             empty.push(n);
         }
         Ok(())
     });
-    let done = done.and_then(|_| if pdf.some { pdf.end(title).map_err(|_| WRITE.into()) } else { Err("There are no pictures in it.".into()) });
+    let done = done.and_then(|_| if pdf.some { pdf.end(title).map_err(|_| tr(WRITE).into()) } else { Err(tr("There are no pictures in it.").into()) });
     if done.is_err() {
         drop(pdf);
         let _ = std::fs::remove_file(out);
