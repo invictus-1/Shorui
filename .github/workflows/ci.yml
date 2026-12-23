@@ -31,4 +31,11 @@ jobs:
         with:
           cache-on-failure: true
 
+      # The setup carries the finished Shorui, so that has to be there first. Without its slow last step: only the tests need it.
+      - run: cargo build --locked --release -p shorui
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
+
       - run: cargo test --locked --workspace
