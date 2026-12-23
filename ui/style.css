@@ -5,10 +5,16 @@
   --ink: #f2effa; --muted: #a69fbd;
   --accent: #7c3aed; --bright: #a78bfa; --deep: #2e1065; --danger: #ff6b81;
   color-scheme: dark;
-  font: 14px/1.45 "Segoe UI", "Yu Gothic UI", sans-serif;
+  --face: "Segoe UI", "Yu Gothic UI", sans-serif;
+  font: 14px/1.45 var(--face);
   color: var(--ink);
   background: var(--bg-000);
 }
+/* The same character looks different in Chinese and Japanese. This is the language of the app: a book's pages are
+   documents of their own, with the book's. */
+:root:lang(zh) { --face: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Yu Gothic UI", sans-serif; }
+:root:lang(ja) { --face: "Segoe UI", "Yu Gothic UI", "Yu Gothic", "Meiryo", sans-serif; }
+:root:lang(ko) { --face: "Segoe UI", "Malgun Gothic", "Yu Gothic UI", sans-serif; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { height: 100%; margin: 0; overflow: hidden; user-select: none; }
@@ -178,7 +184,7 @@ small { display: block; font-size: 12px; color: var(--muted); overflow: hidden; 
 .edit.wide { width: 560px; max-width: calc(100vw - 24px); }
 .write { min-height: 72px; max-height: 45vh; overflow-y: auto; margin: 8px 8px 0; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--bg-100); font: 16px/1.6 Georgia, "Yu Mincho", serif; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .write a { color: var(--bright); }
-.chip { display: inline-block; padding: 0 8px; margin: 0 2px; border-radius: 6px; background: var(--deep); font: 12px/20px "Segoe UI", sans-serif; }
+.chip { display: inline-block; padding: 0 8px; margin: 0 2px; border-radius: 6px; background: var(--deep); font: 12px/20px var(--face); }
 .list.thumbs small { margin-top: 4px; }
 .thumbs .picked .thumb { box-shadow: 0 0 0 3px var(--bright); }
 .pagetools { display: flex; align-items: center; flex: none; padding: 4px 8px; border-top: 1px solid var(--line); background: var(--bg-200); }

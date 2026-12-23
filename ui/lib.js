@@ -5,6 +5,55 @@ export const droid = location.protocol === 'https:';
 /** What Android's own bars and the camera cover, in pixels. */
 export const insets = { top: 0, bottom: 0 };
 
+// ---- the words, in the chosen language -------------------------------------------------------------
+// The English text is the key. The engine puts the table into the page (lang/). What isn't in it stays English.
+
+const WORDS = (() => { try { return JSON.parse(document.getElementById('words').textContent) ?? {}; } catch { return {}; } })();
+/** The language of the app: en, de, es, ru, zh, ja or ko. A book has its own. */
+export const lang = WORDS.lang || 'en';
+
+/** Which form a number takes: Russian has three, Chinese, Japanese and Korean one. */
+const form = {
+  ru: (n) => (n % 10 === 1 && n % 100 !== 11 ? 0 : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? 1 : 2),
+  zh: () => 0, ja: () => 0, ko: () => 0,
+}[lang] ?? ((n) => (n === 1 ? 0 : 1));
+
+const intl = (options) => { try { const f = new Intl.NumberFormat(lang, options); return (n) => f.format(n); } catch { return null; } };
+const share = intl({ style: 'percent' }) ?? ((p) => `${Math.round(p * 100)}%`), tenths = intl({ minimumFractionDigits: 1, maximumFractionDigits: 1 }) ?? ((n) => n.toFixed(1));
+/** A number as the language writes it. */
+export const number = intl() ?? String;
+export const decimal = (n) => tenths(n);
+/** 0.08 arrives as 0.0799999. */
+export const percent = (p) => share(Math.floor(p * 100 + 0.001) / 100);
+
+const fill = (text, values) => text.replace(/\{(\w+)\}/g, (all, k) => (values[k] == null ? all : typeof values[k] === 'number' ? number(values[k]) : values[k]));
+/** Without what comes after ||, which only tells two meanings of one word apart. */
+const english = (key) => key.split('||')[0];
+
+/** A text in the chosen language. `values` go where {name} stands; numbers of pages go in as text, without a 1,000. */
+export const t = (key, values = {}) => fill(WORDS.table?.[key] ?? english(key), values);
+
+/** The same for `n` things. The key is the plural, `one` the English for a single one. */
+export function tn(key, n, { one, ...values }) {
+  const has = WORDS.table?.[key], all = { n, ...values };
+  if (!has) return fill(english(n === 1 ? WORDS.en?.[key]?.[0] ?? one : key), all);
+  const forms = [].concat(has);
+  return fill(forms[Math.min(form(n), forms.length - 1)], all);
+}
+
+export const pageName = (i) => t('Page {n}', { n: String(i + 1) });
+
+const DENSE = ['zh', 'ja', 'ko'].includes(lang);
+/** Whole sentences, one after the other. */
+export const sentences = (...all) => all.filter(Boolean).join(lang === 'zh' || lang === 'ja' ? '' : ' ');
+
+/** A key or two as they are called on the keyboard. */
+const keys = (s) => s.replace('Ctrl', t('Ctrl||key')).replace('Enter', t('Enter||key')).replace('Backspace', t('Backspace||key'));
+/** A tip with its shortcut. */
+export const withKey = (text, key) => `${text}  ${keys(key)}`;
+
+// -----------------------------------------------------------------------------------------------------
+
 export function el(tag, props = {}, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
@@ -90,8 +139,22 @@ export async function api(name, data = {}) {
   // Android's WebView doesn't hand over what is posted. A header can only come from a script, too.
   const r = await fetch('/api/' + name, droid ? { headers: { 'x-shorui': encodeURIComponent(JSON.stringify(data)) } } : { method: 'POST', body: JSON.stringify(data) });
   const v = await r.json().catch(() => null);
-  if (!r.ok) throw refusal(v?.error ?? 'Something went wrong.');
+  if (!r.ok) throw refusal(v?.error ?? t('Something went wrong.'));
   return v;
+}
+
+/** Loads the page again, for another language. What is known of `where` it was comes back with it. */
+export function again(where) {
+  history.replaceState(null, '', '#' + encodeURIComponent(JSON.stringify(where)));
+  location.reload();
+}
+
+/** Where the page was before `again`, once. */
+export function cameFrom() {
+  const said = location.hash.slice(1);
+  if (!said) return null;
+  history.replaceState(null, '', location.pathname);
+  try { return JSON.parse(decodeURIComponent(said)); } catch { return null; }
 }
 
 /** Ask something of Shorui's window. */
@@ -119,7 +182,7 @@ export function say(text, action) {
   clearTimeout(sayTimer);
   const hide = () => box.replaceChildren();
   box.replaceChildren(el('div', { className: 'say' }, el('span', {}, text), action && el('button', { onclick: () => { hide(); action.do(); } }, action.name)));
-  sayTimer = setTimeout(hide, Math.max(4000, text.length * 70));
+  sayTimer = setTimeout(hide, Math.max(4000, text.length * (DENSE ? 150 : 70)));
 }
 
 export const hush = () => document.getElementById('says').replaceChildren();
@@ -189,7 +252,7 @@ export function menu(x, y, items) {
   const all = items.filter(Boolean), rich = all.some((i) => i.key || 'on' in Object(i));
   const list = el('div', { className: rich ? 'menu rich' : 'menu', role: 'menu' }, all.map((i) => (i === '-' ? el('hr') : i instanceof Node ? i
     : el('button', { role: 'on' in i ? 'menuitemcheckbox' : 'menuitem', 'aria-checked': 'on' in i && String(i.on), className: i.danger ? 'danger' : '', onclick: () => { closePopup(); i.do(); } },
-      rich && el('i', {}, i.on && icon('check')), el('span', {}, i.name), i.key && el('kbd', {}, i.key)))));
+      rich && el('i', {}, i.on && icon('check')), el('span', {}, i.name), i.key && el('kbd', {}, keys(i.key))))));
   list.addEventListener('keydown', (e) => {
     const d = { ArrowDown: 1, ArrowUp: -1 }[e.key];
     if (!d) return;
@@ -204,11 +267,9 @@ export function menu(x, y, items) {
 /** Asks for a name. */
 export function askName(x, y, label, value, done) {
   const input = el('input', { type: 'text', value, 'aria-label': label, placeholder: label, maxLength: 60, spellcheck: false });
-  popup(x, y, el('form', { className: 'naming', onsubmit: (e) => { e.preventDefault(); const v = input.value.trim(); closePopup(); if (v) done(v); } }, input, el('button', { className: 'main' }, 'OK')), { kind: 'high' });
+  popup(x, y, el('form', { className: 'naming', onsubmit: (e) => { e.preventDefault(); const v = input.value.trim(); closePopup(); if (v) done(v); } }, input, el('button', { className: 'main' }, t('OK'))), { kind: 'high' });
   input.focus();
   input.select();
 }
 
-// 0.08 arrives as 0.0799999.
-export const percent = (p) => `${Math.floor(p * 100 + 0.001)}%`;
 export const bookUrl = (id, href) => `/book/${id}/${href.split('/').map(encodeURIComponent).join('/')}`;

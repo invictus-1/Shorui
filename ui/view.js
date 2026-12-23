@@ -7,17 +7,17 @@
 // Book pages sit in a frame without scripts (see src/books/mod.rs). All that happens in there is
 // done from here.
 
-import { LOCK, bookUrl, droid, el } from './lib.js';
+import { LOCK, bookUrl, droid, el, pageName, t } from './lib.js';
 import { paint } from './write.js';
 
 export const PAPERS = {
-  white: { name: 'White', bg: '#ffffff', ink: '#1a1820', link: '#5b21b6', dark: false },
-  sepia: { name: 'Sepia', bg: '#f4ead7', ink: '#3d3024', link: '#7a3e12', dark: false },
-  dark: { name: 'Dark', bg: '#14121b', ink: '#d9d4e6', link: '#a78bfa', dark: true },
-  black: { name: 'Black', bg: '#000000', ink: '#b9b4c6', link: '#a78bfa', dark: true },
+  white: { name: t('White'), bg: '#ffffff', ink: '#1a1820', link: '#5b21b6', dark: false },
+  sepia: { name: t('Sepia'), bg: '#f4ead7', ink: '#3d3024', link: '#7a3e12', dark: false },
+  dark: { name: t('Dark'), bg: '#14121b', ink: '#d9d4e6', link: '#a78bfa', dark: true },
+  black: { name: t('Black'), bg: '#000000', ink: '#b9b4c6', link: '#a78bfa', dark: true },
 };
 export const FONTS = {
-  book: ["The book's own", ''],
+  book: [t("The book's own"), ''],
   serif: ['Georgia', 'Georgia, "Yu Mincho", "BIZ UDMincho", serif'],
   sitka: ['Sitka', '"Sitka Text", Sitka, Georgia, "Yu Mincho", serif'],
   sans: ['Segoe UI', '"Segoe UI", "Yu Gothic UI", "Yu Gothic", sans-serif'],
@@ -26,7 +26,7 @@ export const FONTS = {
 };
 if (droid) {
   for (const k of Object.keys(FONTS)) delete FONTS[k];
-  Object.assign(FONTS, { book: ["The book's own", ''], serif: ['With serifs', 'serif'], sans: ['Without serifs', 'sans-serif'], mono: ['Typewriter', 'monospace'] });
+  Object.assign(FONTS, { book: [t("The book's own"), ''], serif: [t('With serifs'), 'serif'], sans: [t('Without serifs'), 'sans-serif'], mono: [t('Typewriter'), 'monospace'] });
 }
 export const COLORS = { yellow: '255, 216, 77', green: '134, 239, 172', pink: '249, 168, 212', purple: '167, 139, 250' };
 
@@ -35,8 +35,9 @@ export const INKS = {
   violet: ['#a78bfa', '#5b21b6'], blue: ['#7cb7ff', '#1d4ed8'], teal: ['#5eead4', '#115e59'], green: ['#86efac', '#166534'],
   amber: ['#fbbf24', '#92400e'], orange: ['#fb923c', '#9a3412'], pink: ['#f9a8d4', '#be185d'], red: ['#fb7185', '#be123c'],
 };
+export const INK_NAMES = { violet: t('violet'), blue: t('blue'), teal: t('teal'), green: t('green'), amber: t('amber'), orange: t('orange'), pink: t('pink'), red: t('red') };
 /** What can have a colour of its own. Off, one of INKS, or any colour. */
-export const KINDS = { head: 'Headings', bold: 'Bold', italic: 'Italic', under: 'Underlined', link: 'Links', speech: 'Speech' };
+export const KINDS = { head: t('Headings'), bold: t('Bold'), italic: t('Italic'), under: t('Underlined'), link: t('Links'), speech: t('Speech||what is said in quotation marks') };
 export const inkOf = (v, dark) => INKS[v]?.[dark ? 0 : 1] ?? (/^#[0-9a-f]{6}$/i.test(v) ? v : null);
 
 /** Browsers before 2022 can't colour words without changing the page: marks are drawn over it, and
@@ -245,7 +246,7 @@ export class Flow {
 
   async load(chapter, token) {
     const make = () => {
-      const f = el('iframe', { sandbox: LOCK, title: 'Book page', tabIndex: -1 });
+      const f = el('iframe', { sandbox: LOCK, title: t('Book page'), tabIndex: -1 });
       f.style.visibility = 'hidden';
       return f;
     };
@@ -894,8 +895,8 @@ export class Pages {
   }
 
   async picture(i) {
-    const img = el('img', { alt: `Page ${i + 1}`, draggable: false, src: bookUrl(this.book.entry.id, this.book.spine[i].href) });
-    try { await (img.decode ? img.decode() : new Promise((done, bad) => { img.onload = done; img.onerror = bad; })); } catch { return { node: el('div', { className: 'broken' }, "This page can't be shown."), w: 700, h: 1000 }; }
+    const img = el('img', { alt: pageName(i), draggable: false, src: bookUrl(this.book.entry.id, this.book.spine[i].href) });
+    try { await (img.decode ? img.decode() : new Promise((done, bad) => { img.onload = done; img.onerror = bad; })); } catch { return { node: el('div', { className: 'broken' }, t("This page can't be shown.")), w: 700, h: 1000 }; }
     const boxes = this.book.edits?.boxes[this.book.spine[i].href];
     return { node: boxes ? await shown(written(img, boxes), img.alt) : img, w: img.naturalWidth || 700, h: img.naturalHeight || 1000 };
   }
@@ -922,7 +923,7 @@ export class Pages {
     const src = bookUrl(this.book.entry.id, this.book.spine[i].href) + (d.contentType === 'text/html' ? '?html' : '');
     // A frame that is moved loads again, so it's only made when it's shown.
     const make = () => {
-      const f = el('iframe', { sandbox: LOCK, title: `Page ${i + 1}`, tabIndex: -1, src });
+      const f = el('iframe', { sandbox: LOCK, title: pageName(i), tabIndex: -1, src });
       f.style.cssText = `width:${w}px;height:${h}px;transform-origin:0 0;background:#fff`;
       f.onload = () => {
         const doc = f.contentDocument;
@@ -1020,5 +1021,6 @@ export class Pages {
   selection() { return null; }
   unselect() {}
   idPage() { return 0; }
+  /** Kept with a bookmark, so always English. */
   snippet() { return `Page ${this.chapter + 1}`; }
 }
