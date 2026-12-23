@@ -685,7 +685,7 @@ dependencies = [
 
 [[package]]
 name = "shorui-problems"
-version = "1.5.1"
+version = "1.6.0"
 
 [[package]]
 name = "simd-adler32"
