@@ -61,6 +61,7 @@ const askPassword = (again) => new Promise((done) => {
 export async function open(id, onleave) {
   const turn = ++opening;
   let b;
+  await working; // a note may just have been written
   try { b = await unlock(id); } catch (e) {
     if (turn !== opening) return; // something else was opened meanwhile
     throw e;
@@ -74,6 +75,12 @@ export async function open(id, onleave) {
   const m = b.marks && typeof b.marks === 'object' ? b.marks : {};
   marks = { bookmarks: [], highlights: [], rtl: null, ...m };
   if (book.kind === 'images') { book.all = book.spine; lay(book.edits); }
+  if (book.kind === 'pdf') {
+    const n = b.spine.length, order = marks.order ? marks.order.split(',').map(Number) : null;
+    Object.assign(book, { pages: order?.length === n && b.pdf.changed ? order : count(n), past: [], next: [] });
+    // Without changes it is the file itself again.
+    if (order && !b.pdf.changed) { follow(order, book.pages); marks.order = null; }
+  }
   found = null;
   trail = [];
   zoom = 1;
@@ -103,8 +110,10 @@ function shut() {
 export async function close(anyway) {
   if (!book) return;
   const b = book, turn = ++opening;
+  closePopup(); // what was typed there belongs to this book
   // Writing a large one takes a moment.
   const wait = setTimeout(() => say('Keeping your changes.'), 500);
+  await working;
   try { await api('close', { anyway: anyway === true }); } catch (e) {
     if (turn === opening && book === b) say(e.message, { name: 'Leave without them', do: () => close(true) });
     return;
@@ -415,8 +424,10 @@ const swatches = (on, pick) => Object.entries(COLORS).map(([name, c]) =>
 function highlight(sel, color) {
   const { at, ...place } = sel;
   const h = { ...place, color, note: '', in: current()?.title ?? '', at: Date.now() };
-  // One that covers others takes their place.
-  marks.highlights = marks.highlights.filter((m) => m.chapter !== h.chapter || m.start < h.start || m.end > h.end);
+  // One that covers others takes their place, and their notes.
+  const under = (m) => m.chapter === h.chapter && m.start >= h.start && m.end <= h.end;
+  h.note = inOrder(marks.highlights.filter(under)).map((m) => m.note).filter(Boolean).join('\n\n');
+  marks.highlights = marks.highlights.filter((m) => !under(m));
   marks.highlights.push(h);
   localColor = color;
   closePopup();
@@ -572,10 +583,40 @@ const PENS = { black: '26, 24, 32', red: '225, 29, 72', blue: '37, 99, 235', gre
 const rgb = (s) => s.split(',').map(Number);
 let penColor = 'red', penWidth = 2;
 
-/** What a change to the PDF did (src/books/pdf.rs, `state`). */
-function applied(v, quiet) {
+/** Bookmarks go along with their pages, whose numbers in the file are `was` and then `now`. Those of
+ * pages that are gone come back with them. */
+function follow(was, now) {
+  const at = new Map(now.map((p, i) => [p, i])), all = [...marks.bookmarks.map((m) => [m, was[m.chapter] ?? now[m.chapter]]), ...(book.gone ?? [])];
+  book.gone = all.filter(([, p]) => !at.has(p));
+  marks.bookmarks = all.filter(([, p]) => at.has(p)).map(([m, p]) => (at.get(p) === m.chapter ? m : { ...m, chapter: at.get(p), text: `Page ${at.get(p) + 1}` }));
+}
+
+/** The first pages of a file by their numbers. Pages put into a PDF have numbers from OTHERS on. */
+const count = (n) => Array.from({ length: n }, (_, i) => i);
+const OTHERS = 1e6;
+
+/** For a PDF: the order of its pages is kept with the marks, for when it goes back to the file itself. */
+function reorder(was, now) {
+  const { bookmarks, order } = marks;
+  follow(was, now);
+  marks.order = now.every((p, i) => p === i) ? null : now.join();
+  if ((order ?? null) !== marks.order || canon(bookmarks) !== canon(marks.bookmarks)) saveMarks();
+}
+
+/** What a change to the PDF did (src/books/pdf.rs, `state`). `how`: the pages after it, from those before. */
+function applied(v, quiet, how = (pages) => pages) {
   if (!v || !book) return;
   Object.assign(book.pdf, { undo: v.undo, redo: v.redo, changed: v.changed });
+  const b = book, was = b.pages;
+  if (how === 'undo' || how === 'redo') {
+    const [from, to] = how === 'undo' ? [b.past, b.next] : [b.next, b.past];
+    to.push(was);
+    b.pages = from.pop() ?? was;
+  } else {
+    b.past.push(was);
+    b.next = [];
+    b.pages = how(was);
+  }
   if (v.spine) {
     Object.assign(book, { spine: v.spine, toc: v.toc });
     book.places = new Map(v.spine.map((c, i) => [c.href, i]));
@@ -584,13 +625,27 @@ function applied(v, quiet) {
   moved(true);
   if (v.spine && !ui.panel.hidden) showPanel(ui.panel.dataset.tab, true);
   if (v.note && !quiet) say(v.note, v.undo && v.note !== 'Undone.' && { name: 'Undo', do: () => step('undo') });
+  if (v.spine && b.pages.length === v.spine.length) reorder(was, b.pages);
 }
 
 /** From the window: a PDF was put into this one. */
-export const pdfNow = (e) => { if (book?.entry.id === e.id) applied(e.now); };
+export const pdfNow = (e) => {
+  if (book?.entry.id !== e.id) return;
+  const first = Math.max(OTHERS, ...book.pages.map((p) => p + 1)), more = (e.now?.spine?.length ?? 0) - book.pages.length;
+  applied(e.now, false, (pages) => [...pages.slice(0, e.at), ...count(Math.max(0, more)).map((i) => first + i), ...pages.slice(e.at)]);
+};
 
-const editPdf = (what, quiet) => ask('pdf-edit', what).then((v) => applied(v, quiet), (e) => say(e.message));
-const step = (way) => (book.kind === 'pdf' ? ask(`pdf-${way}`).then((v) => applied(v, !!ui.pen), (e) => say(e.message)) : settings.editing && change({ do: way }));
+/** A PDF isn't left before this is done. */
+let working = Promise.resolve();
+/** Changes the PDF. False if it didn't work. */
+function editPdf(what, quiet) {
+  const b = book, gone = new Set(what.pages), rest = (pages, from, to) => pages.slice(from, to).filter((_, i) => !gone.has(from + i));
+  const how = { delete: (p) => rest(p, 0), move: (p) => [...rest(p, 0, what.before), ...what.pages.map((i) => p[i]), ...rest(p, what.before)] }[what.do];
+  const done = ask('pdf-edit', what).then((v) => { if (book === b) applied(v, quiet, how); return !!v; }, (e) => { say(e.message); return false; });
+  working = done.catch(() => {});
+  return done;
+}
+const step = (way) => (book.kind === 'pdf' ? ask(`pdf-${way}`).then((v) => applied(v, !!ui.pen, way), (e) => say(e.message)) : settings.editing && change({ do: way }));
 document.addEventListener('visibilitychange', () => { if (document.hidden && book?.kind === 'pdf') ask('pdf-keep').catch(() => {}); });
 
 function pen(on) {
@@ -624,8 +679,9 @@ function pen(on) {
 /** A note to write on a page. */
 function writeNote(at, x, y) {
   const text = el('textarea', { placeholder: 'Write a note', rows: 3 });
-  const done = () => { const t = text.value.trim(); closePopup(); if (t) editPdf({ do: 'note', page: at.page, at: [at.x, at.y], text: t }); };
-  popup(x, y, el('div', { className: 'edit' }, text, el('div', { className: 'bar' }, el('span', { className: 'gap' }), el('button', { onclick: closePopup }, 'Cancel'), el('button', { className: 'main', onclick: done }, 'Add'))), { above: true, kind: 'high' });
+  let drop = false;
+  const done = () => { const t = text.value.trim(); if (t && !drop) editPdf({ do: 'note', page: at.page, at: [at.x, at.y], text: t }); };
+  popup(x, y, el('div', { className: 'edit' }, text, el('div', { className: 'bar' }, el('span', { className: 'gap' }), el('button', { onclick: () => { drop = true; closePopup(); } }, 'Cancel'), el('button', { className: 'main', onclick: closePopup }, 'Add'))), { above: true, kind: 'high', onclose: done });
   text.focus();
 }
 
@@ -670,9 +726,23 @@ function original(x, y) {
   const pdf = book.kind === 'pdf';
   popup(x, y, el('div', { className: 'ask' }, el('p', {}, `Throw away everything you ${pdf ? 'marked and ' : ''}changed in this ${pdf ? 'PDF' : book.kind === 'images' ? 'comic' : 'book'}? The file itself was never touched.`),
     el('div', { className: 'row' }, el('button', { onclick: closePopup }, 'Cancel'), el('button', { className: 'main', onclick: async () => {
-      const { id } = book.entry, back = leave;
+      const b = book, { id } = b.entry, back = leave, was = new Map();
       closePopup();
-      try { await ask(pdf ? 'forget' : 'book-forget'); await open(id, back); } catch (e) { say(e.message); trouble(e); }
+      try {
+        const texts = (then) => Promise.all([...new Set([...marks.highlights, ...marks.bookmarks].map((m) => m.chapter))].map(async (c) => then(c, words(textOf(await chapterDoc(b, c))))));
+        await working;
+        if (b.kind === 'flow') await texts((c, text) => was.set(c, text)).catch(() => {});
+        await ask(pdf ? 'forget' : 'book-forget');
+        if (book !== b) return;
+        // What was marked stays with its words or its page.
+        if (b.kind === 'flow') await texts((c, text) => was.has(c) && shift(c, was.get(c), text)).catch(() => {});
+        else {
+          const now = pdf ? b.pages : b.order, all = [...now, ...(b.gone ?? []).map(([, p]) => p)].filter((p) => p < OTHERS);
+          reorder(now, count(Math.max(...all) + 1));
+        }
+        await saving;
+        await open(id, back);
+      } catch (e) { say(e.message); trouble(e); }
     } }, 'Throw away'))));
 }
 
@@ -756,7 +826,7 @@ function pageList() {
       iconButton('trash', 'Delete', () => {
         if (p.length >= n) return say(`A ${pdf ? 'PDF' : 'comic'} can't be without pages.`);
         picked = new Set();
-        edit({ do: 'delete', pages: p }).then(() => say('Deleted.', { name: 'Undo', do: () => step('undo') }));
+        edit({ do: 'delete', pages: p }).then((ok) => ok && say('Deleted.', { name: 'Undo', do: () => step('undo') }));
       }),
     ] : [el('span', {}, droid ? 'Tap pages to change them' : 'Click pages to change them')]).concat(!pdf ? [] : iconButton('plus', p.length ? `Insert a PDF before page ${p[0] + 1}` : 'Insert a PDF at the end', () => tell('insert', { at: p.length ? p[0] : n }))).filter(Boolean));
   }
@@ -821,12 +891,9 @@ function lay(now) {
   book.spine = order.map((i) => book.all[i]);
   book.places = new Map(book.spine.map((c, i) => [c.href, i]));
   if (!was) return;
-  const to = (i) => order.indexOf(was[i]);
-  const here = to(view.chapter);
-  if (marks.bookmarks.length) {
-    marks.bookmarks = marks.bookmarks.map((b) => ({ ...b, chapter: to(b.chapter), text: `Page ${to(b.chapter) + 1}` })).filter((b) => b.chapter >= 0);
-    saveMarks();
-  }
+  const here = order.indexOf(was[view.chapter]), { bookmarks } = marks;
+  follow(was, order);
+  if (canon(bookmarks) !== canon(marks.bookmarks)) saveMarks();
   return here < 0 ? Math.min(view.chapter, order.length - 1) : here;
 }
 
@@ -839,11 +906,22 @@ function shift(chapter, a, b) {
   while (start < most && a[start] === b[start]) start++;
   while (end < most - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
   const to = (x) => (x <= start ? x : x >= a.length - end ? x + b.length - a.length : Math.min(x, b.length - end));
+  /** Where `said` is now, if `at` isn't it: between two changes words are looked for, the nearest ones that are the same. */
+  const near = (said, at) => {
+    if (b.substr(at, said.length) === said) return at;
+    const on = b.indexOf(said, Math.max(start, at)), back = b.lastIndexOf(said, at);
+    const fits = [back, on].filter((i) => i >= start && i <= b.length - end).sort((x, y) => Math.abs(x - at) - Math.abs(y - at));
+    return fits.length ? fits[0] : -1;
+  };
   let any = false;
   const all = (list, keys) => list.map((m) => {
-    if (m.chapter !== chapter || keys.every((k) => to(m[k]) === m[k])) return m;
+    if (m.chapter !== chapter) return m;
+    const [k] = keys, long = m.end - m[k] || 40, now = Object.fromEntries(keys.map((key) => [key, to(m[key])]));
+    const there = near(a.substr(m[k], long), now[k]);
+    if (there >= 0 && there !== now[k]) { now[k] = there; if (m.end) now.end = there + long; }
+    if (keys.every((key) => now[key] === m[key])) return m;
     any = true;
-    return { ...m, ...Object.fromEntries(keys.map((k) => [k, to(m[k])])) };
+    return { ...m, ...now };
   });
   const highlights = all(marks.highlights, ['start', 'end']).filter((h) => h.end > h.start), bookmarks = all(marks.bookmarks, ['offset']);
   if (any) { Object.assign(marks, { highlights, bookmarks }); saveMarks(); }

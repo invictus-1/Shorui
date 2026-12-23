@@ -119,7 +119,7 @@ impl Shared {
         let pdf = self.pdf.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let Some(pdf) = pdf else { return };
         self.wish(Wish::Event(match pdf.insert(file, at) {
-            Ok(v) => json!({"type": "pdf", "id": pdf.id, "now": v}),
+            Ok(v) => json!({"type": "pdf", "id": pdf.id, "at": at, "now": v}),
             Err(e) => json!({"type": "say", "text": e}),
         }));
     }
