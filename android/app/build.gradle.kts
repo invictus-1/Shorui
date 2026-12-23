@@ -38,6 +38,10 @@ android {
         }
     }
     buildTypes {
+        getByName("debug") {
+            // SHORUI_TEST_COPY=1: a test copy (io.github.invictus1.shorui.test) beside the real Shorui, with its own books.
+            if (System.getenv("SHORUI_TEST_COPY") != null) applicationIdSuffix = ".test"
+        }
         getByName("release") {
             isMinifyEnabled = false
             signingConfig = signingConfigs.findByName("release")
