@@ -28,6 +28,10 @@ use crate::{
 pub const TILE: u32 = 1024;
 /// How many parsed pages stay loaded for fast re-rendering.
 const PAGE_CACHE: usize = 24;
+/// How many of those may be scans: PDFium keeps their pictures unpacked, 10 MB and more each.
+const SCAN_CACHE: usize = if cfg!(windows) { 8 } else { 2 };
+/// How much of a document's plain text is kept for searching.
+const LETTERS: usize = if cfg!(windows) { 64 << 20 } else { 16 << 20 };
 /// Undo history: how many steps, and how much memory whole-document snapshots may hold.
 const UNDO_STEPS: usize = 40;
 const UNDO_BYTES: usize = if cfg!(windows) { 512 << 20 } else { 96 << 20 };
@@ -423,6 +427,11 @@ struct Doc {
     redo: Vec<Step>,
     /// Recognised text of scanned pages, kept so each page is read once.
     ocr: HashMap<u32, Arc<Recognised>>,
+    /// The letters of pages read so far, as `normalise` gives them, and whether OCR had its say: a search opens only
+    /// pages that have the word.
+    letters: HashMap<u32, (String, bool)>,
+    /// How many bytes those are.
+    lettered: usize,
     /// True while the page order is still the file's, so recognised text can go in the disk cache.
     pristine: bool,
     cache_loaded: bool,
@@ -431,6 +440,11 @@ struct Doc {
 }
 
 impl Doc {
+    fn forget_letters(&mut self) {
+        self.letters.clear();
+        self.lettered = 0;
+    }
+
     /// Most of a big file is still only on the disk: it has to be there, and be the same.
     fn whole(&self) -> Result<(), PdfiumError> {
         let Some((mut f, stamp)) = self.file.as_ref().and_then(|(f, s)| Some((f.try_clone().ok()?, *s))) else { return Ok(()) };
@@ -763,8 +777,21 @@ fn create_annot(page: &PdfPage<'static>, spec: &AnnotSpec) -> Result<(), PdfiumE
     Ok(())
 }
 
+/// Whether a page shows a picture of more than two million dots. A scan's comes among the first things on it.
+fn is_scan(page: &PdfPage<'static>) -> bool {
+    let b = page.bindings();
+    let handle = b.get_handle_from_page(page);
+    let (mut w, mut h) = (0, 0);
+    // SAFETY: the page is open, and lets go of none of its things meanwhile. Anything but a picture answers 0.
+    (0..unsafe { b.FPDFPage_CountObjects(handle) }.min(20)).any(|k| unsafe {
+        b.FPDFImageObj_GetImagePixelSize(b.FPDFPage_GetObject(handle, k), &mut w, &mut h) != 0 && u64::from(w) * u64::from(h) > 2_000_000
+    })
+}
+
 /// Reads a page's characters, links and annotations, mapped into top-left page points.
 fn extract(page: &PdfPage<'static>) -> Option<PageText> {
+    #[cfg(all(test, windows))]
+    tests::EXTRACTED.fetch_add(1, Ordering::Relaxed);
     // Recover the page-to-view transform (rotation, crop offset) from three probe points.
     const S: f32 = 8.0;
     let config = PdfRenderConfig::new()
@@ -993,9 +1020,11 @@ fn run(
             } else if job.next >= pages {
                 w.send(Resp::SearchDone { id: job.id, stamp: job.stamp });
                 search = None;
+            } else if w.lacks(job) {
+                job.next += 1;
             } else {
                 let page = job.next;
-                match w.page_text(job.id, page, false) {
+                match w.searched(job, |w| w.page_text(job.id, page, false)) {
                     Some(Text::Reading) => {
                         job.waiting = true;
                         w.send(Resp::SearchReading { id: job.id, stamp: job.stamp, page });
@@ -1055,9 +1084,33 @@ impl Worker {
             t.ocr_checked = true;
         }
         let text = Arc::new(t);
+        if let Some(d) = self.docs.get_mut(&id).filter(|d| d.lettered < LETTERS && !d.letters.contains_key(&page)) {
+            let letters: String = normalise(text.chars.iter().copied(), false).into_iter().map(|c| c.0).collect();
+            d.lettered += letters.len();
+            d.letters.insert(page, (letters, text.ocr_checked));
+        }
         self.texts.push_front(((id, page), text.clone()));
         self.texts.truncate(64);
         Some(Text::Ready(text))
+    }
+
+    /// True if the next page of a search was read before and doesn't have the word.
+    fn lacks(&self, job: &SearchJob) -> bool {
+        let want_ocr = self.gens.ocr.load(Ordering::Relaxed);
+        let Some((letters, checked)) = self.docs.get(&job.id).and_then(|d| d.letters.get(&job.next)) else { return false };
+        let query: String = job.query.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
+        (*checked || !want_ocr) && !letters.contains(&query)
+    }
+
+    /// The text of a page opened only for a search doesn't push out the pages someone is looking at.
+    fn searched<T>(&mut self, job: &SearchJob, read: impl FnOnce(&mut Self) -> T) -> T {
+        let key = (job.id, job.next);
+        let open = self.pages.iter().any(|(k, _)| *k == key);
+        let text = read(self);
+        if !open {
+            self.pages.retain(|(k, _)| *k != key);
+        }
+        text
     }
 
     /// A page's text as it is now, without waiting for OCR.
@@ -1132,6 +1185,9 @@ impl Worker {
             }
         }
         d.ocr.insert(page, r);
+        if let Some((letters, _)) = d.letters.remove(&page) {
+            d.lettered -= letters.len();
+        }
         self.texts.retain(|(k, _)| *k != (id, page));
         if self.text_waiters.remove(&(id, page)) {
             if let Some(Text::Ready(text)) = self.page_text(id, page, true) {
@@ -1217,6 +1273,12 @@ impl Worker {
             let p = self.docs.get(&id)?.doc.pages().get(page as PdfPageIndex).ok()?;
             self.pages.push_front(((id, page), p));
             self.pages.truncate(PAGE_CACHE);
+            let mut scans = 0;
+            self.pages.retain(|(_, p)| {
+                let scan = is_scan(p);
+                scans += usize::from(scan);
+                !scan || scans <= SCAN_CACHE
+            });
         }
         self.pages.front().map(|(_, p)| p)
     }
@@ -1275,6 +1337,8 @@ impl Worker {
                             undo: Vec::new(),
                             redo: Vec::new(),
                             ocr: HashMap::new(),
+                            letters: HashMap::new(),
+                            lettered: 0,
                             pristine: true,
                             cache_loaded: false,
                             key: None,
@@ -1385,6 +1449,7 @@ impl Worker {
                     // Everything read by the old engine goes; pages are read again on demand.
                     for d in self.docs.values_mut() {
                         d.ocr.clear();
+                        d.forget_letters();
                         d.cache_loaded = false;
                     }
                     self.texts.clear();
@@ -1740,6 +1805,7 @@ impl Worker {
         if all {
             // Pages may have moved, so recognised text no longer lines up with page numbers.
             d.ocr.clear();
+            d.forget_letters();
             d.layout += 1;
             d.pristine = false;
             self.copying.take_if(|c| c.id == id);
@@ -2042,6 +2108,68 @@ mod tests {
         assert_eq!(hits("one\r\ntwo", "onetwo", false), 0);
         assert_eq!(hits("日本 語", "日本語", false), 0);
         assert_eq!(hits("日本\r\nabc", "日本 abc", false), 1);
+    }
+
+    pub static EXTRACTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// Every page is read once, however often it is searched, until the pages change.
+    #[test]
+    fn find_reads_each_page_once() {
+        let words: Vec<String> = (0..100).map(|k| format!("Page number{k}")).collect();
+        let mut pages: Vec<_> = words.iter().map(|w| Page::Text(w)).collect();
+        pages[50] = Page::Scan(64);
+        let file = testing::file("find.pdf", &pages, false, 0);
+        let d = Desk::open(&file);
+        d.turn.2.ocr.store(true, Ordering::Relaxed);
+        let result = Some((vec!['O', 'l', 'd'], vec![[0.0, 0.0, 5.0, 5.0]; 3]));
+        d.ask(Req::Ocr { id: d.id, page: 50, epoch: 0, kind: Kind::Windows, result });
+        // The pages with a hit, and how many were read for it.
+        let search = |text: &str, case| {
+            let before = EXTRACTED.load(Ordering::Relaxed);
+            d.ask(Req::Search { id: d.id, query: text.into(), stamp: u64::MAX, case, whole: false });
+            let all = d.until(|r| matches!(r, Resp::SearchDone { .. }));
+            let hits: Vec<u32> = all.iter().filter_map(|r| if let Resp::Hits { page, .. } = r { Some(*page) } else { None }).collect();
+            (hits, EXTRACTED.load(Ordering::Relaxed) - before)
+        };
+        assert_eq!(search("nowhere", false), (vec![], 100));
+        assert_eq!(search("not there", false), (vec![], 0));
+        assert_eq!(search("NUMBER42", false).0, [42]);
+        assert_eq!(search("NUMBER42", true), (vec![], 0));
+        assert_eq!(search("old", false).0, [50]);
+        // Marks change no letters. Moved pages do.
+        d.edit(Edit::Note { page: 3, at: [10.0, 10.0], text: "mine".into() });
+        assert_eq!(search("not there", false), (vec![], 0));
+        d.edit(Edit::Delete { pages: vec![0] });
+        d.turn.2.ocr.store(false, Ordering::Relaxed);
+        assert_eq!(search("number42", false).0, [41]);
+        // Another engine may read other letters.
+        d.ask(Req::OcrEngine(Kind::Latin));
+        d.ask(Req::OcrEngine(Kind::Windows));
+        assert_eq!(search("not there", false), (vec![], 99));
+    }
+
+    /// Pages of text all stay open, and only the last few scans.
+    #[test]
+    fn few_scans_stay_open() {
+        let mut kinds = vec![Page::Text("words"); 12];
+        kinds.extend([Page::Scan(1500); 12]);
+        let file = testing::file("mixed.pdf", &kinds, false, 0);
+        let d = Desk::open(&file);
+        let open = || {
+            let id = d.id;
+            let mut all: Vec<u32> = pages::call(move |w| w.pages.iter().filter(|(k, _)| k.0 == id).map(|(k, _)| k.1).collect()).unwrap();
+            all.sort();
+            all
+        };
+        for page in 0..24 {
+            d.ask(Req::Tile { id: d.id, page, scale: 0.2, tx: 0, ty: 0, stamp: u64::MAX });
+            d.until(|r| matches!(r, Resp::Tile { .. }));
+        }
+        assert_eq!(open(), (0..12).chain(24 - SCAN_CACHE as u32..24).collect::<Vec<_>>());
+        // A search leaves them open, and none of its own.
+        d.ask(Req::Search { id: d.id, query: "words".into(), stamp: u64::MAX, case: false, whole: false });
+        d.until(|r| matches!(r, Resp::SearchDone { .. }));
+        assert_eq!(open().len(), 12 + SCAN_CACHE - 1);
     }
 
     #[test]
