@@ -538,19 +538,58 @@ struct SearchJob {
     waiting: bool,
 }
 
-/// Drops carriage returns and turns every whitespace run into one space (lower-casing too,
-/// unless `case`), keeping each output character's index in the input.
+/// PDFium's signs for a word split at the end of a line.
+fn split_sign(c: char) -> bool {
+    matches!(c, '\u{2}' | '\u{fffe}' | '\u{ffff}')
+}
+
+/// Japanese and Chinese letters and their punctuation, which are written without spaces.
+pub fn cjk(c: char) -> bool {
+    matches!(c, '\u{3001}'..='\u{30ff}' | '\u{31f0}'..='\u{31ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{ff01}'..='\u{ff9f}' | '\u{20000}'..='\u{3ffff}')
+}
+
+/// Turns every whitespace run into one space (lower-casing too, unless `case`), keeping each output character's
+/// index in the input. A word split at the end of a line comes out whole, and so does Japanese and Chinese text
+/// that goes on in the next line.
 fn normalise(chars: impl Iterator<Item = char>, case: bool) -> Vec<(char, usize)> {
+    let chars: Vec<char> = chars.collect();
+    let line_end = |c: Option<&char>| matches!(c, Some('\r' | '\n'));
     let mut out: Vec<(char, usize)> = Vec::new();
-    for (i, c) in chars.enumerate() {
-        if c.is_whitespace() {
-            if out.last().is_some_and(|l| l.0 != ' ') {
-                out.push((' ', i));
+    let mut i = 0;
+    while i < chars.len() {
+        let (c, at) = (chars[i], i);
+        i += 1;
+        if split_sign(c) || c == '\u{ad}' {
+            while line_end(chars.get(i)) {
+                i += 1;
+            }
+        } else if c.is_whitespace() {
+            while chars.get(i).is_some_and(|c| c.is_whitespace()) {
+                i += 1;
+            }
+            let goes_on = out.last().is_some_and(|l| cjk(l.0)) && chars.get(i).is_some_and(|c| cjk(*c)) && chars[at..i].iter().any(|c| line_end(Some(c)));
+            if !goes_on && out.last().is_some_and(|l| l.0 != ' ') {
+                out.push((' ', at));
             }
         } else if case {
-            out.push((c, i));
+            out.push((c, at));
         } else {
-            out.push((c.to_lowercase().next().unwrap_or(c), i));
+            out.push((c.to_lowercase().next().unwrap_or(c), at));
+        }
+    }
+    out
+}
+
+/// Text as it is copied: words split at the end of a line are whole again.
+fn copied(chars: &[char]) -> String {
+    let mut out = String::new();
+    let mut split = false;
+    for &c in chars {
+        if split_sign(c) {
+            split = true;
+        } else if !(split && matches!(c, '\r' | '\n')) {
+            split = false;
+            out.push(c);
         }
     }
     out
@@ -559,7 +598,7 @@ fn normalise(chars: impl Iterator<Item = char>, case: bool) -> Vec<(char, usize)
 /// Up to `n` characters of page text, each whitespace run shown as one space.
 fn snippet(chars: &[char], n: usize, from_end: bool) -> String {
     let mut out: Vec<char> = Vec::new();
-    let clean = |c: char| if c.is_whitespace() || c == '\u{fffe}' || c == '\u{ffff}' { ' ' } else { c };
+    let clean = |c: char| if c.is_whitespace() || split_sign(c) { ' ' } else { c };
     let it: Box<dyn Iterator<Item = &char>> = if from_end { Box::new(chars.iter().rev()) } else { Box::new(chars.iter()) };
     for &c in it.take(n) {
         let c = clean(c);
@@ -1132,7 +1171,7 @@ impl Worker {
             let start = if page == from.0 { from.1 as usize } else { 0 };
             let end = if page == to.0 { (to.1 as usize + 1).min(text.chars.len()) } else { text.chars.len() };
             if start < end {
-                out.extend(text.chars[start..end].iter().filter(|c| **c != '\u{fffe}' && **c != '\u{ffff}'));
+                out += &copied(&text.chars[start..end]);
             }
             if page != to.0 && !out.ends_with('\n') {
                 out.push_str("\r\n");
@@ -1449,9 +1488,16 @@ impl Worker {
             }
             Edit::Markup { kind, from, to, color } => {
                 // Line rectangles come from the cached page text, converted to page space.
-                let mut specs = Vec::new();
+                let (mut specs, mut unread) = (Vec::new(), 0);
                 for page in from.0..=to.0.min(pages_len.saturating_sub(1)) {
-                    let Some(text) = self.text(id, page) else { continue };
+                    let text = match self.page_text(id, page, false) {
+                        Some(Text::Ready(text)) => text,
+                        Some(Text::Reading) => {
+                            unread += 1;
+                            continue;
+                        }
+                        None => continue,
+                    };
                     if text.boxes.is_empty() {
                         continue;
                     }
@@ -1465,6 +1511,15 @@ impl Worker {
                     if !rects.is_empty() {
                         specs.push(AnnotSpec::Markup { page, kind, rects, color });
                     }
+                }
+                if unread > 0 {
+                    // A part of it would look like all of it.
+                    let text = if unread == 1 {
+                        "Nothing was marked, as 1 of these pages is still being read. Try again in a moment.".into()
+                    } else {
+                        format!("Nothing was marked, as {unread} of these pages are still being read. Try again in a moment.")
+                    };
+                    return self.send(Resp::Notice { text, error: true });
                 }
                 if specs.is_empty() {
                     return;
@@ -1940,6 +1995,59 @@ mod tests {
         assert!(pages::extract(d.id, vec![0]).is_err_and(|e| e.contains("would have holes")));
         assert!(pages::bytes(d.id).is_err_and(|e| e.contains("would have holes")));
         d.ask(Req::Close { id: d.id });
+    }
+
+    /// A page with these letters, each in a box of its own on one line.
+    fn page_of(text: &str) -> PageText {
+        let chars: Vec<char> = text.chars().collect();
+        let boxes = (0..chars.len()).map(|k| [k as f32 * 10.0, 0.0, k as f32 * 10.0 + 9.0, 10.0]).collect();
+        PageText { chars, boxes, marks: Vec::new(), notes: Vec::new(), links: Vec::new(), ocr: false, ocr_checked: true, m: [0.0, 0.0, 1.0, 0.0, 0.0, 1.0] }
+    }
+
+    #[test]
+    fn find_ignores_line_ends() {
+        let hits = |text: &str, query: &str, whole: bool| {
+            let query = normalise(query.chars(), false).into_iter().map(|c| c.0).collect();
+            find(&page_of(text), &SearchJob { id: 0, query, stamp: 0, next: 0, case: false, whole, waiting: false }).len()
+        };
+        assert_eq!(hits("日本\r\n語の本", "日本語", false), 1);
+        assert_eq!(hits("これは、\r\n本です", "は、本", false), 1);
+        for sign in ['\u{2}', '\u{ad}', '\u{fffe}', '\u{ffff}'] {
+            assert_eq!(hits(&format!("an Exam{sign}\r\nple of it"), "example", true), 1, "{sign:?}");
+            assert_eq!(hits(&format!("an exam{sign}ple of it"), "example", true), 1, "{sign:?}");
+        }
+        // Between other words a line end is a space, as before, and a space in Japanese text stays one.
+        assert_eq!(hits("one\r\ntwo", "one two", true), 1);
+        assert_eq!(hits("one\r\ntwo", "onetwo", false), 0);
+        assert_eq!(hits("日本 語", "日本語", false), 0);
+        assert_eq!(hits("日本\r\nabc", "日本 abc", false), 1);
+    }
+
+    #[test]
+    fn copied_words_are_whole() {
+        let chars = |t: &str| t.chars().collect::<Vec<_>>();
+        assert_eq!(copied(&chars("an exam\u{2}\r\nple\r\nof it")), "an example\r\nof it");
+        assert_eq!(copied(&chars("exam\u{fffe}ple")), "example");
+        assert!(!copied(&chars("a\u{2}\u{ffff}\r\nb\u{2}")).contains(|c: char| c.is_control() && c != '\r' && c != '\n'));
+    }
+
+    #[test]
+    fn a_highlight_waits_for_scans_to_be_read() {
+        let file = testing::file("scans.pdf", &[Page::Text("read"), Page::Scan(64), Page::Scan(64)], false, 0);
+        let d = Desk::open(&file);
+        d.turn.2.ocr.store(true, Ordering::Relaxed);
+        let mark = || d.edit(Edit::Markup { kind: Markup::Highlight, from: (0, 0), to: (2, u32::MAX), color: [1, 2, 3] });
+        // As the OCR thread says it. The first page is read already.
+        let read = |page| {
+            let result = Some((vec!['o', 'l', 'd'], vec![[0.0, 0.0, 5.0, 5.0]; 3]));
+            d.ask(Req::Ocr { id: d.id, page, epoch: 0, kind: Kind::Windows, result });
+        };
+        read(1);
+        let all = mark();
+        assert!(failure(&all).is_some_and(|e| e.contains("1 of these pages is still being read")));
+        assert!(!all.iter().any(|r| matches!(r, Resp::Edited { .. })));
+        read(2);
+        assert!(matches!(&mark()[..], [Resp::Edited { pages: Some(p), .. }, Resp::EditDone { .. }] if *p == [0, 1, 2]));
     }
 
     /// The text of a scan is kept for the file it was read from, not for the one another program put there.

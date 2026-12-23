@@ -24,7 +24,7 @@ pub fn scan_name(path: &Path) -> bool {
     let Some((id, end)) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.split_once('-')) else {
         return false;
     };
-    matches!(end, "windows.bin" | "latin.bin" | "cjk.bin") && id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+    matches!(end, "windows.bin" | "windows2.bin" | "latin.bin" | "cjk.bin") && id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// A scan cache as `ocr::cache_store` writes it: the mark, then one record for each page (its number, how many
