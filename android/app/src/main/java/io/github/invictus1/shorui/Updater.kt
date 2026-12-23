@@ -38,7 +38,7 @@ import javax.net.ssl.TrustManagerFactory
  */
 class Updater(private val activity: Activity, private val page: (JSONObject) -> Unit) {
     private val data: File = activity.filesDir
-    private val feed = "https://api.github.com/repos/invictus-1/Shorui/releases?per_page=10"
+    private val feed = "https://api.github.com/repos/invictus-1/Shorui/releases?per_page=30"
     private val downloads = "https://github.com/invictus-1/Shorui/releases/download/"
     private val debug = activity.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
     private val state = File(data, "update.json")
