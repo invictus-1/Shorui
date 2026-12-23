@@ -87,13 +87,14 @@ impl Pdf {
         let file = if edited.is_file() { &edited } else { path };
         let (doc, sheets) = pages::open(file, password.map(String::from))?;
         let me = Arc::new(Self { id: id.into(), doc, edited, changes: AtomicU64::new(0), kept: AtomicU64::new(0), saving: Mutex::new(stamp), tell: Box::new(tell), told: AtomicBool::new(false) });
-        Ok((me.clone(), me.state(Some(&sheets), &[], false, false, "")))
+        Ok((me.clone(), me.state(0, Some(&sheets), &[], false, false, "")))
     }
 
-    fn state(&self, sheets: Option<&pages::Sheets>, redraw: &[u32], undo: bool, redo: bool, note: &'static str) -> Value {
+    /// `seen` comes back with a change that was made for the pages as they are now.
+    fn state(&self, seen: u64, sheets: Option<&pages::Sheets>, redraw: &[u32], undo: bool, redo: bool, note: &'static str) -> Value {
         // The page has to know that one: there is nothing to undo about it.
         let code = if note == "Undone." { "undone" } else { "" };
-        let mut v = json!({"pages": redraw, "undo": undo, "redo": redo, "note": tr(note), "code": code, "changed": self.edited.is_file() || self.changes.load(SeqCst) > 0});
+        let mut v = json!({"seen": seen, "pages": redraw, "undo": undo, "redo": redo, "note": tr(note), "code": code, "changed": self.edited.is_file() || self.changes.load(SeqCst) > 0});
         if let Some(s) = sheets {
             (v["sizes"], v["spine"], v["toc"]) = (json!(s.sizes), json!(spine(s.sizes.len())), json!(toc(&s.outline)));
         }
@@ -136,8 +137,8 @@ impl Pdf {
         Ok(())
     }
 
-    fn after(self: &Arc<Self>, c: Option<pages::Changes>) -> Value {
-        let Some(c) = c else { return Value::Null };
+    fn after(self: &Arc<Self>, (c, said): (Option<pages::Changes>, Option<String>)) -> Value {
+        let Some(c) = c else { return said.map_or(Value::Null, |s| json!({"said": s})) };
         let n = self.changes.fetch_add(1, SeqCst) + 1;
         let me = Arc::downgrade(self);
         let _ = std::thread::Builder::new().name("keep".into()).spawn(move || {
@@ -149,12 +150,14 @@ impl Pdf {
                 }
             }
         });
-        self.state(c.sheets.as_ref(), &c.pages, c.undo, c.redo, c.note)
+        let mut v = self.state(c.seen, c.sheets.as_ref(), &c.pages, c.undo, c.redo, c.note);
+        v["said"] = json!(said);
+        v
     }
 
     /// Puts another PDF in before page `at`.
     pub fn insert(self: &Arc<Self>, path: &Path, at: u32) -> Result<Value, String> {
-        Ok(self.after(pages::edit(self.doc, Edit::Insert { path: path.into(), at })?))
+        Ok(self.after(pages::edit(self.doc, Edit::Insert { path: path.into(), at }, None)?))
     }
 
     /// As a file to save: all of it, or some pages.
@@ -214,7 +217,9 @@ impl Pdf {
                 let hits: Vec<_> = hits.into_iter().map(|(page, f)| json!({"page": page, "rects": f.rects, "before": f.before, "matched": f.matched, "after": f.after})).collect();
                 Ok(json!({"hits": hits, "next": next}))
             }
-            "pdf-edit" => Ok(self.after(pages::edit(self.doc, change(v).ok_or(tr(DAMAGED))?)?)),
+            "pdf-edit" => Ok(self.after(pages::edit(self.doc, change(v).ok_or(tr(DAMAGED))?, v["seen"].as_u64())?)),
+            // Which of these have hidden edges.
+            "pdf-cropped" => Ok(json!(pages::cropped(self.doc, numbers(&v["pages"]).ok_or(tr(DAMAGED))?)?)),
             "pdf-undo" => Ok(self.after(pages::history(self.doc, true)?)),
             "pdf-redo" => Ok(self.after(pages::history(self.doc, false)?)),
             "pdf-keep" => self.keep().map(|_| Value::Null),
@@ -229,6 +234,15 @@ fn num(v: &Value) -> u32 {
 
 fn list(v: &Value) -> Vec<u32> {
     v.as_array().into_iter().flatten().map(num).collect()
+}
+
+/// A number of a page, and nothing else.
+fn number(v: &Value) -> Option<u32> {
+    v.as_u64()?.try_into().ok()
+}
+
+fn numbers(v: &Value) -> Option<Vec<u32>> {
+    v.as_array()?.iter().map(number).collect()
 }
 
 fn point(v: &Value) -> Option<[f32; 2]> {
@@ -248,6 +262,12 @@ fn change(v: &Value) -> Option<Edit> {
         "rotate" => Edit::Rotate { pages, clockwise: v["right"] == true },
         "delete" => Edit::Delete { pages },
         "move" => Edit::Move { pages, before: num(&v["before"]) },
+        "crop" => {
+            let ([l, t], [r, b]) = (point(&v["frame"])?, point(&json!([v["frame"][2], v["frame"][3]]))?);
+            Edit::Crop { page: number(&v["page"])?, frame: [l, t, r, b], pages: numbers(&v["pages"])? }
+        }
+        "uncrop" => Edit::Uncrop { pages: numbers(&v["pages"])? },
+        "blank" => Edit::Blank { page: number(&v["page"])?, after: v["after"] == true },
         "note" => Edit::Note { page, at: point(&v["at"])?, text: v["text"].as_str()?.into() },
         "ink" => Edit::Ink { page, points: v["points"].as_array()?.iter().map(point).collect::<Option<_>>()?, color: color(&v["color"])?, width: (v["width"].as_f64()? as f32).clamp(0.1, 60.0) },
         "erase" => Edit::RemoveAnnot { page, at: point(&v["at"])? },
@@ -274,6 +294,17 @@ mod tests {
         let c = |v: Value| change(&v);
         assert!(matches!(c(json!({"do": "rotate", "pages": [1, 2], "right": true})), Some(Edit::Rotate { pages, clockwise: true }) if pages == [1, 2]));
         assert!(matches!(c(json!({"do": "underline", "from": [0, 3], "to": [1, 4], "color": [1, 2, 300]})), Some(Edit::Markup { kind: Markup::Underline, from: (0, 3), to: (1, 4), color: [1, 2, 255] })));
+        assert!(matches!(c(json!({"do": "crop", "page": 2, "frame": [1, 2.5, 100, 200], "pages": [0, 2]})), Some(Edit::Crop { page: 2, frame: [1.0, 2.5, 100.0, 200.0], pages }) if pages == [0, 2]));
+        assert!(matches!(c(json!({"do": "uncrop", "pages": [4]})), Some(Edit::Uncrop { pages }) if pages == [4]));
+        assert!(matches!(c(json!({"do": "blank", "page": 3, "after": true})), Some(Edit::Blank { page: 3, after: true })));
+        // A number that is missing, too large or none isn't page 1.
+        for frame in [json!([1, 2, 3]), json!([1, 2, null, 4]), json!([1, 2, 1e300, 4]), json!("all"), Value::Null] {
+            assert!(c(json!({"do": "crop", "page": 0, "frame": frame, "pages": [0]})).is_none(), "{frame}");
+        }
+        for page in [json!(-1), json!(0.5), json!("0"), json!(5e9), Value::Null] {
+            assert!(c(json!({"do": "crop", "page": page, "frame": [1, 2, 100, 200], "pages": [0]})).is_none(), "{page}");
+            assert!(c(json!({"do": "blank", "page": page})).is_none() && c(json!({"do": "uncrop", "pages": [0, page]})).is_none(), "{page}");
+        }
         assert!(c(json!({"do": "format C:"})).is_none() && c(json!({"do": "note", "at": [1], "text": ""})).is_none() && c(Value::Null).is_none());
     }
 }

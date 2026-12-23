@@ -54,7 +54,7 @@ Each release also has `Shorui-<version>.apk`: books, comics, PDFs and documents 
 
 - Android 5 or newer (6 or newer for PDFs), with "Android System WebView" 51 or newer. If yours is older, Shorui says so, and the Play Store has the update.
 - It asks for no permission to your files. Add single books, which are copied, or pick a folder, which is read where it is.
-- PDFs: highlight, underline, strike out, notes, pen, find, page previews, print, and save a copy. With Editing on, pages can be turned, moved, deleted, saved as a new PDF, and other PDFs put in. Scans are shown, but not read with OCR.
+- PDFs: highlight, underline, strike out, notes, pen, find, page previews, print, and save a copy. With Editing on, pages can be turned, cropped, moved, deleted, saved as a new PDF, and blank pages and other PDFs put in. Scans are shown, but not read with OCR.
 - Home shows your recent books. Tap a card to keep reading or Bookshelf to search, sort and browse folders. The gear opens Settings, including reading options, volume keys, Editing, Problems and About.
 - Tap the sides or swipe to turn pages, tap the middle for the menu, hold a word to highlight it. The volume buttons can turn pages.
 - It looks for updates once a day, which can be turned off, and Android asks you before anything is installed.

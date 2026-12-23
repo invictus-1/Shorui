@@ -41,6 +41,8 @@ pub struct Sheets {
 /// After a change. `sheets`: the pages themselves are others now. Otherwise only those in `pages`
 /// look different.
 pub struct Changes {
+    /// Which state of the pages this is. A later edit says for which one it was meant.
+    pub seen: u64,
     pub sheets: Option<Sheets>,
     pub pages: Vec<u32>,
     pub note: &'static str,
@@ -170,28 +172,48 @@ pub fn find_from(id: DocId, query: &str, case: bool, whole: bool, next: u32) -> 
     })?
 }
 
-fn outcome(said: Vec<Resp>) -> Result<Option<Changes>, String> {
-    let (mut out, mut bad) = (None, None);
-    for r in said {
+/// What was changed, if anything, and what there is to say besides the note.
+type Outcome = Result<(Option<Changes>, Option<String>), String>;
+
+fn outcome(all: Vec<Resp>) -> Outcome {
+    let (mut out, mut said, mut bad) = (None, None, None);
+    for r in all {
         match r {
-            Resp::Edited { sizes, outline, pages, note, can_undo, can_redo, .. } => {
+            Resp::Edited { epoch, sizes, outline, pages, note, can_undo, can_redo, .. } => {
                 let sheets = pages.is_none().then_some(Sheets { sizes, outline });
-                out = Some(Changes { sheets, pages: pages.unwrap_or_default(), note, undo: can_undo, redo: can_redo });
+                out = Some(Changes { seen: epoch, sheets, pages: pages.unwrap_or_default(), note, undo: can_undo, redo: can_redo });
             }
             Resp::EditFailed { error } | Resp::Notice { text: error, error: true } => bad = Some(error),
+            Resp::Notice { text, .. } => said = Some(text),
             _ => {}
         }
     }
-    bad.map_or(Ok(out), Err)
+    bad.map_or(Ok((out, said)), Err)
 }
 
-/// `None` if there was nothing to change.
-pub fn edit(id: DocId, edit: Edit) -> Result<Option<Changes>, String> {
-    outcome(call(move |w| w.apart(|w| w.edit(id, edit, NOW)))?)
+/// `seen`: the state of the pages it was made for ([`Changes::seen`], 0 at first). `None`: as they are now.
+pub fn edit(id: DocId, edit: Edit, seen: Option<u64>) -> Outcome {
+    let seen = seen.unwrap_or(NOW);
+    outcome(call(move |w| {
+        // None of these pages exist, or not any more. The rest of the edits say so by themselves.
+        let pages = match &edit {
+            Edit::Crop { pages, .. } | Edit::Uncrop { pages } => Some(pages.clone()),
+            _ => None,
+        };
+        if pages.is_some_and(|p| w.still(id, seen, p).is_empty()) {
+            return vec![Resp::EditFailed { error: NOT_THERE.into() }];
+        }
+        w.apart(|w| w.edit(id, edit, seen))
+    })?)
 }
 
-pub fn history(id: DocId, undo: bool) -> Result<Option<Changes>, String> {
+pub fn history(id: DocId, undo: bool) -> Outcome {
     outcome(call(move |w| w.apart(|w| w.history(id, undo)))?)
+}
+
+/// Which of these pages have hidden edges. Each has to be read for it, so a long PDF is asked about in parts.
+pub fn cropped(id: DocId, pages: Vec<u32>) -> Result<Vec<u32>, String> {
+    call(move |w| w.cropped(id, &pages))
 }
 
 /// The whole PDF as it is now. The second one says whether anyone can open it: a copy of one with
