@@ -45,6 +45,8 @@ pub struct Entry {
     pub offset: u32,
     /// Taken off the shelf by hand: a folder brings it back only when asked to.
     pub hidden: bool,
+    /// When that was.
+    pub removed: u64,
     /// Categories, as you named them.
     pub tags: Vec<String>,
 }
@@ -379,10 +381,15 @@ impl Library {
         for dir in folders(own).unwrap_or_default().into_iter().filter(|d| !books.is_empty() && !missing.contains(d)) {
             let Some(file) = only_copy(own, &dir) else { continue };
             // A week says nothing about whether this was someone's only copy.
+            let made = file.metadata().and_then(|m| m.modified()).ok();
+            let old = made.and_then(|t| t.elapsed().ok()).is_some_and(|a| a > Duration::from_secs(7 * 86_400));
             let gone = match books.iter().find(|b| b.path == file) {
-                Some(b) => b.hidden && id(&file).as_ref() == Some(&b.id),
+                // A copy that is newer than that was added again since. An older list doesn't know.
+                Some(b) => b.hidden && id(&file).as_ref() == Some(&b.id) && match b.removed {
+                    0 => old,
+                    at => made.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).is_some_and(|t| t.as_secs() <= at),
+                },
                 None => {
-                    let old = file.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > Duration::from_secs(7 * 86_400));
                     old && books.iter().any(|b| !b.hidden && b.path.file_name() == file.file_name()
                         && b.path.parent().is_some_and(|p| only_copy(own, p).as_ref() == Some(&b.path))
                         && identical(&file, &b.path))
@@ -597,15 +604,15 @@ impl Library {
     /// from a folder. `now`: the same for all books that come together.
     pub fn add_all(&self, paths: &[PathBuf], by_hand: bool, now: u64) -> Vec<Result<Entry, String>> {
         let known = self.shelf().books;
-        // The book, and whether that is news.
-        let read = |path: &PathBuf| -> Result<(Entry, bool), String> {
+        // The book, whether that is news, and which one it was before if the file has other contents now.
+        let read = |path: &PathBuf| -> Result<(Entry, bool, Option<(String, bool)>), String> {
             let path = files::absolute(path);
             // The list couldn't be written with such a name in it.
             path.to_str().ok_or("Windows can't write this file name properly. Rename it and add it again.")?;
             let id = id(&path).ok_or("The file can't be read.")?;
             let k = known.iter().find(|b| b.id == id);
             if let Some(k) = k.filter(|k| !by_hand && (k.hidden || k.path == path || files::exists(&k.path))) {
-                return Ok((k.clone(), false));
+                return Ok((k.clone(), false, None));
             }
             let _trying = (!by_hand).then(|| self.trying(&path));
             let b = std::panic::catch_unwind(|| book::open(&path)).map_err(|_| book::DAMAGED)??;
@@ -614,8 +621,12 @@ impl Library {
                 Some("azw" | "prc") => "mobi",
                 f => f.unwrap_or(""),
             };
+            let cover = self.make_cover(&id, &b);
+            // The one without changes first: the other one stays anyway.
+            let before = known.iter().filter(|k| k.id != id && k.path == path && k.title == b.meta.title).min_by_key(|k| self.is_changed(k));
+            let before = before.map(|k| (k.id.clone(), self.same(k, &id, &path, &b)));
             let e = Entry {
-                cover: self.make_cover(&id, &b),
+                cover,
                 id,
                 format: format.into(),
                 path,
@@ -627,7 +638,7 @@ impl Library {
                 added: now,
                 ..Default::default()
             };
-            Ok((e, true))
+            Ok((e, true, before))
         };
         let found: Vec<_> = paths.iter().map(read).collect();
         // Nobody asked for those in a folder.
@@ -649,7 +660,7 @@ impl Library {
         }
         let good: Vec<_> = found.iter().map(|f| f.is_ok()).collect();
         let saved = self.change(|s| {
-            let mut put = |(e, new): (Entry, bool)| match s.books.iter_mut().find(|b| b.id == e.id) {
+            let mut put = |(e, new, before): (Entry, bool, Option<(String, bool)>)| match s.books.iter_mut().find(|b| b.id == e.id) {
                 Some(b) if new => {
                     // Known by its contents: your place in it stays.
                     let Entry { added, opened, progress, finished, chapter, offset, .. } = *b;
@@ -660,16 +671,25 @@ impl Library {
                 Some(b) => b.clone(),
                 None => {
                     // The same file with other contents, from a program that tidies books, say.
-                    if let Some(b) = s.books.iter_mut().find(|b| b.path == e.path && b.title == e.title) {
-                        if let (Some(old), Some(new)) = (self.file("marks", &b.id, "json"), self.file("marks", &e.id, "json")) {
-                            if !new.exists() {
-                                let _ = std::fs::copy(old, new);
+                    if let Some((b, same)) = before.and_then(|(id, same)| Some((s.books.iter_mut().find(|b| b.id == id)?, same))) {
+                        let e = if same {
+                            if let (Some(old), Some(new)) = (self.file("marks", &b.id, "json"), self.file("marks", &e.id, "json")) {
+                                if !new.exists() {
+                                    let _ = std::fs::copy(old, new);
+                                }
                             }
+                            let Entry { added, opened, progress, finished, chapter, offset, .. } = *b;
+                            Entry { added, opened, progress, finished, chapter, offset, tags: b.tags.clone(), ..e }
+                        } else {
+                            e
+                        };
+                        // What was changed in the old one doesn't fit the new one, so it stays beside it.
+                        if self.is_changed(b) {
+                            s.books.push(e.clone());
+                        } else {
+                            *b = e.clone();
                         }
-                        let Entry { added, opened, progress, finished, chapter, offset, .. } = *b;
-                        let tags = std::mem::take(&mut b.tags);
-                        *b = Entry { added, opened, progress, finished, chapter, offset, tags, ..e };
-                        return b.clone();
+                        return e;
                     }
                     s.books.push(e.clone());
                     e
@@ -678,6 +698,29 @@ impl Library {
             found.into_iter().map(|f| f.map(&mut put)).collect()
         });
         saved.unwrap_or_else(|e| good.into_iter().map(|ok| Err(if ok { e.clone() } else { book::DAMAGED.into() })).collect())
+    }
+
+    /// Whether something was changed in this book on the shelf.
+    pub fn is_changed(&self, e: &Entry) -> bool {
+        self.edited(&e.id, "pdf").is_some_and(|f| f.is_file()) || self.edited(&e.id, "json").is_some_and(|f| super::edit::changed(&f))
+    }
+
+    /// Whether a file that has other contents than `old` is still the same book. One that has its title
+    /// from inside is. Of the others only the file has the same name.
+    fn same(&self, old: &Entry, id: &str, path: &Path, b: &Book) -> bool {
+        if path.file_stem().is_none_or(|s| s.to_string_lossy() != b.meta.title) {
+            return true;
+        }
+        if b.kind != book::Kind::Flow {
+            return self.cover(&old.id).is_some_and(|c| self.cover(id) == Some(c));
+        }
+        let Ok(marks) = self.notes(&old.id) else { return true };
+        let bare = |t: &str| t.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        let words: Vec<_> = marks["highlights"].as_array().into_iter().flatten().filter_map(|h| h["text"].as_str()).map(bare).filter(|t| !t.is_empty()).collect();
+        words.is_empty() || b.spine.iter().filter_map(|c| b.source.get(&c.href)).any(|f| {
+            let text = bare(&super::xml::parse(&book::decode(&f.bytes)).text());
+            words.iter().any(|w| text.contains(w))
+        })
     }
 
     /// Book files in a folder that aren't on the shelf yet.
@@ -1200,7 +1243,7 @@ mod tests {
             n.sort();
             n.concat()
         };
-        let hide = |l: &Library, title: &str, off: bool| l.change(|s| s.books.iter_mut().filter(|b| b.title == title).for_each(|b| b.hidden = off)).unwrap();
+        let hide = |l: &Library, title: &str, off: bool| l.change(|s| s.books.iter_mut().filter(|b| b.title == title).for_each(|b| (b.hidden, b.removed) = (off, if off { crate::settings::now() } else { 0 }))).unwrap();
         // A start of the app, with everything that follows.
         let start = || {
             let lib = Library::new(data.clone());
@@ -1355,6 +1398,64 @@ mod tests {
         }
         let _ = lib.add_all(std::slice::from_ref(&c), true, 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Another file with the name of the old one doesn't get its marks. What was changed in the old one stays.
+    #[test]
+    fn another_book_in_the_same_place() {
+        let dir = std::env::temp_dir().join(format!("shorui-shelf-other-{}", std::process::id()));
+        let lib = Library::new(dir.join("data"));
+        let file = dir.join("manual.txt");
+        let put = |t: &str| {
+            std::fs::write(&file, t).unwrap();
+            lib.add_all(std::slice::from_ref(&file), true, 1).remove(0).unwrap()
+        };
+        let a = put("The boats lay still along the wall.");
+        lib.change(|s| s.books[0].progress = 0.5).unwrap();
+        let marks = serde_json::json!({"highlights": [{"text": "boats lay  still", "start": 4, "end": 19}]});
+        lib.set_notes(&a.id, &Notes::Null, &marks).unwrap();
+        // The same words are still in it: the same text, changed.
+        let b = put("The boats lay\nstill along the old wall.");
+        assert!(b.id != a.id && b.progress == 0.5 && lib.notes(&b.id).unwrap() == marks && lib.shelf().books.len() == 1);
+        // Something else altogether.
+        let c = put("How to clean the pump.");
+        assert!(c.progress == 0.0 && lib.notes(&c.id).unwrap().is_null() && lib.shelf().books.len() == 1);
+        // The marks come back with their file.
+        assert_eq!(lib.notes(&put("The boats lay\nstill along the old wall.").id).unwrap(), marks);
+        // Changed on the shelf, and then by another program: both are there.
+        let c = put("How to clean the pump.");
+        let edited = lib.edited(&c.id, "json").unwrap();
+        std::fs::create_dir_all(edited.parent().unwrap()).unwrap();
+        std::fs::write(edited, r#"{"files": {"0.xhtml": "x"}}"#).unwrap();
+        for text in ["How to clean the pumps.", "How to clean the big pumps."] {
+            let d = put(text);
+            let ids: Vec<_> = lib.shelf().books.into_iter().map(|b| b.id).collect();
+            assert_eq!(ids, [c.id.clone(), d.id]);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An older list still has a book as taken off that was added again since: its copy is the only one.
+    #[test]
+    fn a_book_added_again_keeps_its_copy() {
+        let dir = std::env::temp_dir().join(format!("shorui-shelf-again-{}", std::process::id()));
+        let own = dir.join("own");
+        std::fs::create_dir_all(own.join("1")).unwrap();
+        let file = own.join("1/a.txt");
+        std::fs::write(&file, "One").unwrap();
+        std::fs::write(dir.join("b.txt"), "Two").unwrap();
+        let lib = Library::new(dir.join("data"));
+        lib.add_all(&[file.clone(), dir.join("b.txt")], true, 1).into_iter().for_each(|e| drop(e.unwrap()));
+        let off = |at: u64| lib.change(|s| (s.books[0].hidden, s.books[0].removed) = (true, at)).unwrap();
+        for before in [0, 1] {
+            off(before);
+            lib.tidy(own.clone());
+            assert!(file.exists(), "{before}");
+        }
+        off(crate::settings::now());
+        lib.tidy(own.clone());
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Counts turns, not time, so it says the same on a busy PC.

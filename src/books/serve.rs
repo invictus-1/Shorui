@@ -146,12 +146,6 @@ impl Shared {
         self.library.out().join(format!("out-{}", std::process::id()))
     }
 
-    /// Whether this book was changed on the shelf. The file itself doesn't have it.
-    #[cfg(windows)]
-    fn changed(&self, e: &library::Entry) -> bool {
-        self.library.edited(&e.id, "pdf").is_some_and(|f| f.is_file()) || self.library.edited(&e.id, "json").is_some_and(|f| edit::changed(&f))
-    }
-
     /// Copies a book to the Kindle at `to`, with what was changed on the shelf. Only what was done to the
     /// pages of a comic can't go along: then the answer has `plain`.
     #[cfg(windows)]
@@ -165,7 +159,7 @@ impl Shared {
         let lay: &dyn Fn(&mut Book) -> Result<(), String> = &|b| edits.clone().map_or(Ok(()), |f| Edits::lay(f, b).map(|_| ()));
         let pdf = self.library.edited(&e.id, "pdf").filter(|f| f.is_file());
         super::kindle::send(pdf.as_deref().unwrap_or(&e.path), &name, to, edits.is_some().then_some(lay))?;
-        Ok(json!({"plain": comic && self.changed(e)}))
+        Ok(json!({"plain": comic && self.library.is_changed(e)}))
     }
 
     fn book(&self, id: &str) -> Result<(Arc<Book>, Arc<Edits>), String> {
@@ -218,11 +212,17 @@ impl Shared {
 
     /// Adds these books, and opens the last of them when `read`.
     pub fn add(&self, files: &[PathBuf], read: bool) {
+        let before = self.library.shelf().books;
         let (added, bad) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.add_some(files, true))).unwrap_or_else(|_| {
             shorui_problems::unreadable();
             (Vec::new(), vec![book::DAMAGED.into()])
         });
         self.wish(Wish::Event(json!({"type": "shelf", "bad": bad})));
+        // A file with other contents than the one that was changed on the shelf.
+        let two = |e: &&library::Entry| !before.iter().any(|b| b.id == e.id) && before.iter().any(|b| b.path == e.path && !b.hidden && self.library.is_changed(b));
+        if let Some(e) = added.iter().find(two) {
+            self.wish(Wish::Event(json!({"type": "say", "text": format!("\"{}\" isn't the file you changed on the shelf any more. The one with your changes stays beside the new one.", e.title)})));
+        }
         if let Some(b) = added.last().filter(|_| read) {
             self.wish(Wish::Event(json!({"type": "read", "id": b.id})));
         }
@@ -539,8 +539,8 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
                 (e.progress, e.chapter, e.offset) = (0.0, 0, 0);
             }
         }),
-        "remove" => change(&|e| e.hidden = true),
-        "restore" => change(&|e| e.hidden = false),
+        "remove" => change(&|e| (e.hidden, e.removed) = (true, settings::now())),
+        "restore" => change(&|e| (e.hidden, e.removed) = (false, 0)),
         "tag" => {
             let ids: Vec<_> = v["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
             lib.tag(&ids, v["tag"].as_str().unwrap_or(""), v["on"] == true).map(|_| Value::Null)
@@ -555,7 +555,7 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
         #[cfg(windows)]
         "tab" => {
             let e = lib.find(id).ok_or(book::GONE)?;
-            if v["anyway"] != true && s.changed(&e) {
+            if v["anyway"] != true && lib.is_changed(&e) {
                 return Ok(json!({"changed": true}));
             }
             s.wish(Wish::Tab(e.path));
@@ -579,7 +579,7 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
             if books.is_empty() {
                 return Err("The file isn't there any more.".into());
             }
-            if v["anyway"] != true && books.iter().any(|e| s.changed(e)) {
+            if v["anyway"] != true && books.iter().any(|e| lib.is_changed(e)) {
                 return Ok(json!({"changed": true}));
             }
             s.wish(Wish::Convert(books.into_iter().map(|e| e.path).collect()));
@@ -819,6 +819,35 @@ mod tests {
                 drop(slow);
                 assert_eq!(pages(again.join().unwrap().unwrap()), 2);
             });
+        }
+
+        #[test]
+        #[ignore = "see pdfs_on_the_shelf"]
+        fn another_pdf_in_the_same_place_starts_afresh() {
+            let (s, dir, ids, told) = shelf("other", &[("manual.pdf", made(3))]);
+            let file = dir.join("manual.pdf");
+            let marks = json!({"bookmarks": [{"chapter": 1, "offset": 0}]});
+            api(&s, "marks", &json!({"id": ids[0], "base": null, "marks": marks})).unwrap();
+            // The same one with a page more, and then one that looks different.
+            std::fs::write(&file, made(4)).unwrap();
+            s.add(std::slice::from_ref(&file), false);
+            let same = s.library.shelf().books;
+            assert!(same.len() == 1 && same[0].id != ids[0] && s.library.notes(&same[0].id).unwrap() == marks);
+            let other = String::from_utf8(made(3)).unwrap().replace("[0 0 400 600]", "[0 0 600 400]");
+            std::fs::write(&file, &other).unwrap();
+            s.add(std::slice::from_ref(&file), false);
+            let now = s.library.shelf().books;
+            assert!(now.len() == 1 && s.library.notes(&now[0].id).unwrap().is_null());
+            // With changes on the shelf, both stay, and the person is told.
+            open(&s, &now[0].id).unwrap();
+            delete(&s, &now[0].id, 0);
+            api(&s, "close", &json!({})).unwrap();
+            while told.try_recv().is_ok() {}
+            std::fs::write(&file, made(5)).unwrap();
+            s.add(std::slice::from_ref(&file), false);
+            assert_eq!(s.library.shelf().books.len(), 2);
+            assert!(told.try_iter().any(|w| matches!(w, Wish::Event(e) if e["text"].as_str().is_some_and(|t| t.contains("stays beside")))));
+            assert_eq!(pages(open(&s, &now[0].id).unwrap()), 2);
         }
 
         #[test]
