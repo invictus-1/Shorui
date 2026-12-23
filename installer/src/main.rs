@@ -508,8 +508,7 @@ fn uninstall_as(o: &Opts, admin: bool, progress: &dyn Fn(&'static str, f32)) -> 
             let expected = known_folder(&windows::Win32::UI::Shell::FOLDERID_RoamingAppData).map(|p| p.join("Shorui"));
             let same = |p: &PathBuf| expected.as_ref().is_some_and(|e| e.to_string_lossy().to_lowercase() == p.to_string_lossy().to_lowercase());
             if !profile.as_ref().is_some_and(|p| same(p) && forget::ordinary_folder(&p.join("books")) && forget::records(p)) {
-                left.push(' ');
-                left.push_str(tr("Some records could not be verified or removed."));
+                left = words::sentences(&[&left, tr("Some records could not be verified or removed.")]);
             }
         }
         progress(key("Removing shortcuts"), 0.6);
@@ -862,7 +861,7 @@ impl Setup {
         }
         let close_rect = Rect::from_min_size(pos2(W - 42.0, 10.0), vec2(32.0, 32.0));
         let closing = ui.scope_builder(egui::UiBuilder::new().max_rect(close_rect), |ui| {
-            theme::icon_button(ui, Icon::Close, tr("Close||button"), true, false).clicked()
+            theme::icon_button(ui, Icon::Close, tr("Close"), true, false).clicked()
         });
         if closing.inner && !matches!(self.screen, Screen::Working) {
             self.close(&ctx);
@@ -918,7 +917,7 @@ impl Setup {
                             if ui.add(primary(tr("Uninstall||button")).min_size(vec2(112.0, 36.0))).clicked() {
                                 start = true;
                             }
-                            if ui.add(plain(tr("Cancel||button")).min_size(vec2(96.0, 36.0))).clicked() {
+                            if ui.add(plain(tr("Cancel")).min_size(vec2(96.0, 36.0))).clicked() {
                                 finish = true;
                             }
                         });
@@ -960,11 +959,11 @@ impl Setup {
                                 self.launch = true;
                                 finish = true;
                             }
-                            if ui.add(plain(tr("Close||button")).min_size(vec2(96.0, 36.0))).clicked() {
+                            if ui.add(plain(tr("Close")).min_size(vec2(96.0, 36.0))).clicked() {
                                 self.launch = false;
                                 finish = true;
                             }
-                        } else if ui.add(primary(tr("Close||button")).min_size(vec2(112.0, 36.0))).clicked() {
+                        } else if ui.add(primary(tr("Close")).min_size(vec2(112.0, 36.0))).clicked() {
                             finish = true;
                         }
                     });
@@ -977,7 +976,7 @@ impl Setup {
                         if ui.add(primary(tr("Try again||button")).min_size(vec2(112.0, 36.0))).clicked() {
                             start = true;
                         }
-                        if ui.add(plain(tr("Close||button")).min_size(vec2(96.0, 36.0))).clicked() {
+                        if ui.add(plain(tr("Close")).min_size(vec2(96.0, 36.0))).clicked() {
                             self.launch = false;
                             finish = true;
                         }
@@ -1143,7 +1142,7 @@ fn without_window(mode: Mode, opts: &Opts, e: &eframe::Error) {
         Mode::Install => install(opts, &|_, _| {}).map(|()| String::new()),
         Mode::Uninstall => uninstall(opts, &|_, _| {}).inspect(|_| step_aside(&opts.dir)),
     };
-    say(result.map_or_else(|e| e, |left| format!("{done} {left}").trim_end().into()), MB_OK);
+    say(result.map_or_else(|e| e, |left| words::sentences(&[done, &left])), MB_OK);
 }
 
 fn main() -> eframe::Result {

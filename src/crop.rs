@@ -5,6 +5,7 @@ use egui::{Color32, CornerRadius, CursorIcon, Painter, Rect, RichText, Stroke, S
 use crate::{
     render::LEAST,
     theme::{self, *},
+    words::{self, count, fill, key, tr},
 };
 
 /// Which pages are meant.
@@ -135,16 +136,16 @@ pub enum Choice {
 pub fn bar(ui: &mut Ui, crop: &mut Crop, page: u32, chosen: Option<usize>, pages: u32, hidden: bool) -> Option<Choice> {
     let mut choice = None;
     ui.add_space(SPACE_1);
-    let hint = if crop.frame.is_none() { "Drag a frame on the page. " } else { "" };
-    let text = format!("{hint}Cropping only hides the edges. They stay in the file.");
+    let hint = if crop.frame.is_none() { tr("Drag a frame on the page.") } else { "" };
+    let text = words::sentences(&[hint, tr("Cropping only hides the edges. They stay in the file.")]);
     ui.label(RichText::new(text).font(theme::body()).color(INK_MUTED));
     ui.horizontal_wrapped(|ui| {
-        let mut scopes = vec![(Scope::This, format!("This page ({})", page + 1))];
+        let mut scopes = vec![(Scope::This, fill("This page ({n})", &[("n", &(page + 1))]))];
         if let Some(n) = chosen {
-            scopes.push((Scope::Chosen, if n == 1 { "1 chosen page".into() } else { format!("{n} chosen pages") }));
+            scopes.push((Scope::Chosen, count("{n} chosen pages", n, &[])));
         }
         if pages > 1 {
-            scopes.push((Scope::All, format!("All {pages} pages")));
+            scopes.push((Scope::All, count("All {n} pages", pages as usize, &[])));
         }
         for (scope, text) in scopes {
             let on = crop.scope == scope;
@@ -156,15 +157,15 @@ pub fn bar(ui: &mut Ui, crop: &mut Crop, page: u32, chosen: Option<usize>, pages
             }
         }
         ui.add_space(SPACE_4);
-        let crop_it = egui::Button::new(RichText::new("Crop").font(theme::label()).color(ON_ACCENT)).fill(ACCENT);
+        let crop_it = egui::Button::new(RichText::new(tr("Crop||button")).font(theme::label()).color(ON_ACCENT)).fill(ACCENT);
         if ui.add_enabled(crop.frame.is_some(), crop_it).clicked() {
             choice = Some(Choice::Crop);
         }
         let plain = |text: &str| egui::Button::new(RichText::new(text).font(theme::label()));
-        if ui.add(plain("Cancel")).clicked() {
+        if ui.add(plain(tr("Cancel"))).clicked() {
             choice = Some(Choice::Cancel);
         }
-        if hidden && ui.add(plain(WHOLE)).clicked() {
+        if hidden && ui.add(plain(tr(WHOLE))).clicked() {
             choice = Some(Choice::Whole);
         }
     });
@@ -172,7 +173,7 @@ pub fn bar(ui: &mut Ui, crop: &mut Crop, page: u32, chosen: Option<usize>, pages
     choice
 }
 
-pub const WHOLE: &str = "Show the whole page again";
+pub const WHOLE: &str = key("Show the whole page again");
 
 #[cfg(test)]
 mod tests {

@@ -22,6 +22,7 @@ use pdfium_render::prelude::*;
 use crate::{
     ocr::{self, Kind, Recognised},
     settings::write_safely,
+    words::{self, count, fill, key, tr},
 };
 
 /// Tile edge in device pixels.
@@ -42,8 +43,10 @@ const IN_MEMORY: u64 = 64 << 20;
 const IN_MEMORY_ALL: usize = 1 << 30;
 /// Texts in a PDF that are only shown are cut here: some have megabytes of them.
 const SHOWN: usize = 2000;
-const UNREADABLE: &str = "Something in the file is damaged.";
-const NOT_THERE: &str = "It isn't there any more.";
+/// This one is known by the shelf.
+pub const SECURED: &str = key("It uses a kind of protection Shorui can't open.");
+const UNREADABLE: &str = key("Something in the file is damaged.");
+const NOT_THERE: &str = key("It isn't there any more.");
 /// Cropping leaves at least this much of a page each way, in points: about 1 cm.
 pub const LEAST: f32 = 28.35;
 
@@ -486,8 +489,8 @@ fn read_source(path: &Path) -> std::io::Result<Source> {
 
 fn explain_io(e: &std::io::Error) -> String {
     match e.kind() {
-        std::io::ErrorKind::NotFound => "The file isn't there any more.".into(),
-        std::io::ErrorKind::PermissionDenied => if cfg!(windows) { "Windows doesn't let Shorui use it." } else { "Android doesn't let Shorui use it." }.into(),
+        std::io::ErrorKind::NotFound => tr("The file isn't there any more.").into(),
+        std::io::ErrorKind::PermissionDenied => if cfg!(windows) { tr("Windows doesn't let Shorui use it.") } else { tr("Android doesn't let Shorui use it.") }.into(),
         _ => e.to_string(),
     }
 }
@@ -507,10 +510,10 @@ fn explain(e: &PdfiumError) -> String {
     use PdfiumInternalError::*;
     match e {
         PdfiumError::IoError(io) => explain_io(io),
-        PdfiumError::PdfiumLibraryInternalError(FormatError | FileError) => "It isn't a PDF, or it is damaged.".into(),
-        PdfiumError::PdfiumLibraryInternalError(PasswordError) => "It is locked with a password.".into(),
-        PdfiumError::PdfiumLibraryInternalError(SecurityError) => "It uses a kind of protection Shorui can't open.".into(),
-        _ => UNREADABLE.into(),
+        PdfiumError::PdfiumLibraryInternalError(FormatError | FileError) => tr("It isn't a PDF, or it is damaged.").into(),
+        PdfiumError::PdfiumLibraryInternalError(PasswordError) => tr("It is locked with a password.").into(),
+        PdfiumError::PdfiumLibraryInternalError(SecurityError) => tr(SECURED).into(),
+        _ => tr(UNREADABLE).into(),
     }
 }
 
@@ -618,7 +621,7 @@ impl Doc {
             && f.read_exact(&mut [0]).is_ok();
         if !same {
             shorui_problems::not_made();
-            return Err(PdfiumError::IoError(std::io::Error::other("The file you opened has changed or can't be reached, so a copy would have holes.")));
+            return Err(PdfiumError::IoError(std::io::Error::other(tr("The file you opened has changed or can't be reached, so a copy would have holes."))));
         }
         Ok(())
     }
@@ -1140,7 +1143,7 @@ fn run(
         Err(PdfiumError::PdfiumLibraryBindingsAlreadyInitialized) => Pdfium::default(),
         Err(e) => {
             shorui_problems::no_engine();
-            let _ = out.send(Resp::Fatal(format!("Can't load {}. {e}", lib.file_name().unwrap_or_default().to_string_lossy())));
+            let _ = out.send(Resp::Fatal(fill("Can't load {file}. {why}", &[("file", &lib.file_name().unwrap_or_default().to_string_lossy()), ("why", &e)])));
             ctx.request_repaint();
             return;
         }
@@ -1630,10 +1633,10 @@ impl Worker {
                 let count = pages.len();
                 self.send(match result {
                     Ok(()) => Resp::Notice {
-                        text: if count == 1 { "Extracted 1 page.".into() } else { format!("Extracted {count} pages.") },
+                        text: words::count("Extracted {n} pages.", count, &[]),
                         error: false,
                     },
-                    Err(e) => Resp::Notice { text: format!("Can't extract. {}", explain(&e)), error: true },
+                    Err(e) => Resp::Notice { text: fill("Can't extract. {why}", &[("why", &explain(&e))]), error: true },
                 });
                 self.send(Resp::JobDone);
             }
@@ -1658,9 +1661,8 @@ impl Worker {
                     true
                 });
                 self.send(match result {
-                    Ok(1) => Resp::Notice { text: "Sent 1 page to the printer.".into(), error: false },
-                    Ok(count) => Resp::Notice { text: format!("Sent {count} pages to the printer."), error: false },
-                    Err(e) => Resp::Notice { text: format!("Can't print. {e}"), error: true },
+                    Ok(n) => Resp::Notice { text: count("Sent {n} pages to the printer.", n as usize, &[]), error: false },
+                    Err(e) => Resp::Notice { text: fill("Can't print. {why}", &[("why", &e)]), error: true },
                 });
                 self.send(Resp::JobDone);
             }
@@ -1696,10 +1698,10 @@ impl Worker {
     /// Writes the document to a file. The whole PDF is made first and then swapped in, so a
     /// failed save never leaves half of one. False if it would break a signature and wasn't done (see `over`).
     fn save(&mut self, id: DocId, path: &Path, over: bool) -> Result<bool, String> {
-        let d = self.docs.get(&id).ok_or("It isn't open any more.")?;
+        let d = self.docs.get(&id).ok_or(tr("It isn't open any more."))?;
         let own = path == d.path;
         if own && std::fs::metadata(path).is_ok_and(|m| stamp_of(&m) != d.stamp) {
-            return Err("Another program changed this file after you opened it. Save as keeps both.".into());
+            return Err(tr("Another program changed this file after you opened it. Save as keeps both.").into());
         }
         if own && d.signed && !over {
             return Ok(false);
@@ -1788,8 +1790,8 @@ impl Worker {
     /// What is to be visible of these pages when they are cropped to a frame drawn on `page`, and how many pages would
     /// have too little left. The frame is cut to each page.
     fn cut(&mut self, id: DocId, seen: u64, page: u32, frame: [f32; 4], pages: &[u32]) -> Result<(Vec<(u32, [f32; 4])>, usize), String> {
-        let (page, then) = self.place(id, seen, page)?;
-        let d = self.docs.get(&id).ok_or(NOT_THERE)?;
+        let (page, then) = self.place(id, seen, page).map_err(tr)?;
+        let d = self.docs.get(&id).ok_or(tr(NOT_THERE))?;
         let lie = |p: u32| d.doc.pages().get(p as PdfPageIndex).and_then(|p| Lie::of(&p)).map_err(|e| explain(&e));
         // As it would be drawn now, if the page was turned meanwhile.
         let now = lie(page)?;
@@ -1817,7 +1819,7 @@ impl Worker {
     fn edit(&mut self, id: DocId, edit: Edit, seen: u64) {
         let pages_len = self.docs.get(&id).map(|d| d.doc.pages().len() as u32).unwrap_or(0);
         let mut said = None;
-        let gone = |me: &Self| me.send(Resp::EditFailed { error: NOT_THERE.into() });
+        let gone = |me: &Self| me.send(Resp::EditFailed { error: tr(NOT_THERE).into() });
         let (note, outcome): (&'static str, Outcome) = match edit {
             Edit::Rotate { pages, clockwise } => {
                 let pages = self.still(id, seen, pages);
@@ -1846,7 +1848,7 @@ impl Worker {
                 if moves.is_empty() {
                     return;
                 }
-                ("Moved.", self.run_step(id, Step::Moves(moves)))
+                (key("Moved."), self.run_step(id, Step::Moves(moves)))
             }
             Edit::Markup { kind, from, to, color } => {
                 // Line rectangles come from the cached page text, converted to page space.
@@ -1876,34 +1878,30 @@ impl Worker {
                 }
                 if unread > 0 {
                     // A part of it would look like all of it.
-                    let text = if unread == 1 {
-                        "Nothing was marked, as 1 of these pages is still being read. Try again in a moment.".into()
-                    } else {
-                        format!("Nothing was marked, as {unread} of these pages are still being read. Try again in a moment.")
-                    };
+                    let text = count("Nothing was marked, as {n} of these pages are still being read. Try again in a moment.", unread, &[]);
                     return self.send(Resp::Notice { text, error: true });
                 }
                 if specs.is_empty() {
                     return;
                 }
                 let note = match kind {
-                    Markup::Highlight => "Highlighted.",
-                    Markup::Underline => "Underlined.",
-                    Markup::Strikeout => "Struck out.",
+                    Markup::Highlight => key("Highlighted."),
+                    Markup::Underline => key("Underlined."),
+                    Markup::Strikeout => key("Struck out."),
                 };
                 (note, self.run_step(id, Step::AddAnnots(specs)))
             }
             Edit::Note { page, at, text } => {
                 let (page, lie) = match self.place(id, seen, page) {
                     Ok(p) => p,
-                    Err(e) => return self.send(Resp::EditFailed { error: e.into() }),
+                    Err(e) => return self.send(Resp::EditFailed { error: tr(e).into() }),
                 };
-                ("Note added.", self.run_step(id, Step::AddAnnots(vec![AnnotSpec::Note { page, at: lie.to_page(at), text }])))
+                (key("Note added."), self.run_step(id, Step::AddAnnots(vec![AnnotSpec::Note { page, at: lie.to_page(at), text }])))
             }
             Edit::Ink { page, points, color, width } => {
                 let (page, lie) = match self.place(id, seen, page) {
                     Ok(p) => p,
-                    Err(e) => return self.send(Resp::EditFailed { error: e.into() }),
+                    Err(e) => return self.send(Resp::EditFailed { error: tr(e).into() }),
                 };
                 let points: Vec<[f32; 2]> = points.into_iter().map(|p| lie.to_page(p)).collect();
                 if points.len() < 2 {
@@ -1919,15 +1917,14 @@ impl Worker {
                 };
                 let left = match small {
                     0 => String::new(),
-                    1 => "1 page stays as it is, because less than 1 cm of it would be left.".into(),
-                    _ => format!("{small} pages stay as they are, because less than 1 cm of them would be left."),
+                    n => count("{n} pages stay as they are, because less than 1 cm of them would be left.", n, &[]),
                 };
                 if boxes.is_empty() {
-                    let text = if small > 0 { left } else { "Nothing is outside the frame, so nothing was cropped.".into() };
+                    let text = if small > 0 { left } else { tr("Nothing is outside the frame, so nothing was cropped.").into() };
                     return self.send(Resp::Notice { text, error: false });
                 }
-                said = (small > 0).then(|| format!("Cropped. {left}"));
-                ("Cropped.", self.run_step(id, Step::Show(boxes)))
+                said = (small > 0).then(|| words::sentences(&[tr("Cropped."), &left]));
+                (key("Cropped."), self.run_step(id, Step::Show(boxes)))
             }
             Edit::Uncrop { pages } => {
                 let pages = self.still(id, seen, pages);
@@ -1937,7 +1934,7 @@ impl Worker {
                 if boxes.is_empty() {
                     return;
                 }
-                let note = if boxes.len() == 1 { "The whole page is shown again." } else { "The whole pages are shown again." };
+                let note = if boxes.len() == 1 { key("The whole page is shown again.") } else { key("The whole pages are shown again.") };
                 (note, self.run_step(id, Step::Show(boxes)))
             }
             Edit::Blank { page, after } => {
@@ -1947,8 +1944,8 @@ impl Worker {
                     Ok((page + after as u32, lie.size()))
                 });
                 match beside {
-                    Ok((at, size)) => ("Blank page added.", self.run_step(id, Step::Blank(at, size))),
-                    Err(e) => return self.send(Resp::EditFailed { error: e.into() }),
+                    Ok((at, size)) => (key("Blank page added."), self.run_step(id, Step::Blank(at, size))),
+                    Err(e) => return self.send(Resp::EditFailed { error: tr(e).into() }),
                 }
             }
             // The remaining edits have no cheap inverse: keep the document as it was.
@@ -1982,7 +1979,7 @@ impl Worker {
                     Err(e) => {
                         // Nothing has changed yet.
                         note_unopened(&e);
-                        self.send(Resp::Notice { text: format!("Can't insert that file. {}", explain(&e)), error: true });
+                        self.send(Resp::Notice { text: fill("Can't insert that file. {why}", &[("why", &explain(&e))]), error: true });
                         return;
                     }
                 };
@@ -1996,7 +1993,7 @@ impl Worker {
                     });
                     self.or_back(id, bytes, result)
                 });
-                ("Inserted.", result)
+                (key("Inserted."), result)
             }
             Edit::RemoveAnnot { page, at } => {
                 let Ok((page, lie)) = self.place(id, seen, page) else { return };
@@ -2016,7 +2013,7 @@ impl Worker {
                     unsafe { b.FPDFPage_RemoveAnnot(b.get_handle_from_page(&p), target.index) };
                     Ok((Step::Restore(bytes, Shift::In(Vec::new())), Changed::Pages(vec![page])))
                 });
-                ("Removed.", result)
+                (key("Removed."), result)
             }
         };
         match outcome {
@@ -2052,7 +2049,7 @@ impl Worker {
                 if let Some(d) = self.docs.get_mut(&id) {
                     if undo { d.redo.push(inverse) } else { d.undo.push(inverse) }
                 }
-                self.changed(id, changed, if undo { "Undone." } else { "Redone." });
+                self.changed(id, changed, if undo { key("Undone.") } else { key("Redone.") });
             }
             Err(e) => {
                 shorui_problems::not_made();
@@ -2833,7 +2830,7 @@ mod tests {
         for (p, (_, s)) in before.iter().enumerate() {
             for after in [false, true] {
                 let said = d.edit(Edit::Blank { page: p as u32, after });
-                assert!(matches!(&said[..], [Resp::Edited { moved: true, sizes, note, .. }, Resp::EditDone { .. }] if sizes.len() == 5 && *note == "Blank page added."));
+                assert!(matches!(&said[..], [Resp::Edited { moved: true, sizes, note, .. }, Resp::EditDone { .. }] if sizes.len() == 5 && *note == key("Blank page added.")));
                 let mut now = look();
                 assert_eq!(now.remove(p + after as usize), (String::new(), *s), "{p} {after}");
                 assert_eq!(now, before);

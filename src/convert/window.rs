@@ -308,14 +308,14 @@ impl Window {
                     }
                 } else {
                     let n = self.files.iter().filter(|f| f.state == State::Waiting && kinds::can(&f.path, self.to)).count();
-                    let text = if n > 1 { count("Convert {n} files", n, &[]) } else { tr("Convert||button").into() };
+                    let text = if n > 1 { count("Convert {n} files", n, &[]) } else { tr("Convert").into() };
                     if ui.add_enabled(n > 0, primary(&text)).clicked() {
                         (self.going, self.made) = (true, 0);
                         ctx.request_repaint();
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    close |= ui.add(plain(if self.busy() { tr("Hide||button, the work goes on") } else { tr("Close||button") })).clicked();
+                    close |= ui.add(plain(if self.busy() { tr("Hide||button, the work goes on") } else { tr("Close") })).clicked();
                 });
             });
         });

@@ -80,7 +80,7 @@ impl ProblemPage {
             if ui.add(plain(tr("Back||button"))).clicked() {
                 self.open = false;
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| done = ui.add(primary(tr("Done||button"))).clicked());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| done = ui.add(primary(tr("Done"))).clicked());
         });
 
         if !self.open {

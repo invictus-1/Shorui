@@ -26,7 +26,7 @@ use crate::{
     shutdown, single,
     theme::{self, Icon, *},
     updates::{self, Update},
-    words,
+    words::{self, count, fill, key, tr},
 };
 
 /// Logical pixels per PDF point at 100% zoom (96 dpi).
@@ -197,7 +197,7 @@ struct DocView {
 
 impl DocView {
     fn new(id: DocId, path: PathBuf) -> Self {
-        let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into());
+        let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| tr("Untitled").into());
         Self {
             id,
             path,
@@ -714,38 +714,38 @@ fn page_menu(d: &DocView, resp: &egui::Response, settings: &Settings, pen: bool,
         let marked = text.is_some_and(|t| t.marks.iter().any(inside));
 
         if let Some((from, to)) = d.sel_range() {
-            if m.item("Copy", "Ctrl+C") {
+            if m.item(tr("Copy"), "Ctrl+C") {
                 actions.push(Action::Copy);
             }
-            if let Some(i) = m.colours("Highlight", "H", &settings::HIGHLIGHTS, settings.highlight) {
+            if let Some(i) = m.colours(tr("Highlight||verb"), "H", &settings::HIGHLIGHTS, settings.highlight) {
                 actions.push(Action::Highlight(settings::HIGHLIGHTS[i].1));
             }
-            if m.item("Underline", "U") {
+            if m.item(tr("Underline"), "U") {
                 actions.push(Action::Markup(Markup::Underline));
             }
-            if m.item("Strike out", "S") {
+            if m.item(tr("Strike out"), "S") {
                 actions.push(Action::Markup(Markup::Strikeout));
             }
             let chosen = d.texts.get(&from.0).filter(|_| from.0 == to.0);
             let chosen = chosen.and_then(|t| t.chars.get(from.1 as usize..(to.1 as usize).saturating_add(1).min(t.chars.len())));
             let find = chosen.and_then(menu::wording);
-            if m.item_if(find.is_some(), "Find this text", "") {
+            if m.item_if(find.is_some(), tr("Find this text"), "") {
                 actions.extend(find.map(Action::FindText));
             }
             m.line();
         }
         match link {
             Some(Link::Page(p)) => {
-                if m.item(&format!("Go to page {}", p + 1), "") {
+                if m.item(&fill("Go to page {n}", &[("n", &(p + 1))]), "") {
                     actions.push(Action::GoTo(*p));
                 }
                 m.line();
             }
             Some(Link::Uri(u)) => {
-                if m.item_if(menu::opens(u), "Open link", "") {
+                if m.item_if(menu::opens(u), tr("Open link"), "") {
                     actions.push(Action::OpenLink(u.clone()));
                 }
-                if m.item("Copy link address", "") {
+                if m.item(tr("Copy link address"), "") {
                     actions.push(Action::CopyText(menu::address(u).to_string()));
                 }
                 m.line();
@@ -753,86 +753,86 @@ fn page_menu(d: &DocView, resp: &egui::Response, settings: &Settings, pen: bool,
             None => {}
         }
         if let Some(note) = note.filter(|n| !n.trim().is_empty()) {
-            if m.item("Copy note text", "") {
+            if m.item(tr("Copy note text"), "") {
                 actions.push(Action::CopyText(note.clone()));
             }
         }
         if let Some((page, at)) = at.filter(|_| marked) {
-            if m.item("Remove annotation", "") {
+            if m.item(tr("Remove annotation"), "") {
                 actions.push(Action::Unhighlight(page, at));
             }
             m.line();
         }
 
-        if m.item_if(at.is_some(), "Add note here", "") {
+        if m.item_if(at.is_some(), tr("Add note here"), "") {
             actions.extend(at.map(|(page, at)| Action::NoteAt(page, at)));
         }
-        if m.tick(pen, "Draw", "P") {
+        if m.tick(pen, tr("Draw||with the pen"), "P") {
             actions.push(Action::TogglePen);
         }
-        if m.item("Find", "Ctrl+F") {
+        if m.item(tr("Find"), "Ctrl+F") {
             actions.push(Action::SearchOpen);
         }
-        if m.item("Select all text", "Ctrl+A") {
+        if m.item(tr("Select all text"), "Ctrl+A") {
             actions.push(Action::SelectAll);
         }
-        if d.can_undo && m.item("Undo", "Ctrl+Z") {
+        if d.can_undo && m.item(tr("Undo"), "Ctrl+Z") {
             actions.push(Action::Undo);
         }
-        if d.can_redo && m.item("Redo", "Ctrl+Y") {
+        if d.can_redo && m.item(tr("Redo"), "Ctrl+Y") {
             actions.push(Action::Redo);
         }
         m.line();
 
         let page = at.map_or(d.current, |(page, _)| page);
         if settings.editing {
-            m.sub(&format!("Page {}", page + 1), 220.0, false, |m| {
+            m.sub(&fill("Page {n}", &[("n", &(page + 1))]), 220.0, false, |m| {
                 // The keys mean the pages chosen in the sidebar, which may be others.
                 let keys = d.targets(None) == [page];
-                page_items(m, page, Some(page), "page", d.n() > 1, keys, d.cropped.contains(&page), actions);
+                page_items(m, page, Some(page), 1, d.n() > 1, keys, d.cropped.contains(&page), actions);
             });
         }
-        if m.item("Extract this page", "") {
+        if m.item(tr("Extract this page"), "") {
             actions.push(Action::Extract(Some(page)));
         }
-        if m.tick(settings.editing, "Editing", "Ctrl+Shift+E") {
+        if m.tick(settings.editing, tr("Editing"), "Ctrl+Shift+E") {
             actions.push(Action::ToggleEditing);
         }
         m.line();
 
-        m.sub("View", 230.0, true, |m| {
+        m.sub(tr("View||menu: how the pages look"), 230.0, true, |m| {
             let actual = d.fit == Fit::None && (d.zoom - 1.0).abs() < 1e-3;
             for (on, name, key, act) in [
-                (d.fit == Fit::Width, "Fit width", "Ctrl+1", Action::Fit(Fit::Width)),
-                (d.fit == Fit::Page, "Fit page", "Ctrl+2", Action::Fit(Fit::Page)),
+                (d.fit == Fit::Width, tr("Fit width"), "Ctrl+1", Action::Fit(Fit::Width)),
+                (d.fit == Fit::Page, tr("Fit page"), "Ctrl+2", Action::Fit(Fit::Page)),
                 (actual, "100%", "Ctrl+0", Action::ZoomTo(1.0)),
-                (d.two_page, "Two pages side by side", "Ctrl+3", Action::TwoPage),
-                (settings.night, "Night reading", "N", Action::ToggleNight),
-                (sidebar, "Sidebar", "Ctrl+B", Action::ToggleSidebar),
-                (false, "Present", "F5", Action::Present(true)),
+                (d.two_page, tr("Two pages side by side"), "Ctrl+3", Action::TwoPage),
+                (settings.night, tr("Night reading"), "N", Action::ToggleNight),
+                (sidebar, tr("Sidebar"), "Ctrl+B", Action::ToggleSidebar),
+                (false, tr("Present||show the pages as a presentation"), "F5", Action::Present(true)),
             ] {
                 if m.tick(on, name, key) {
                     actions.push(act);
                 }
             }
         });
-        m.sub("File", 210.0, false, |m| {
-            if m.item("Save as", "Ctrl+Shift+S") {
+        m.sub(tr("File||menu"), 210.0, false, |m| {
+            if m.item(tr("Save as"), "Ctrl+Shift+S") {
                 actions.push(Action::SaveAs);
             }
-            if m.item("Convert", "Ctrl+E") {
+            if m.item(tr("Convert"), "Ctrl+E") {
                 actions.push(Action::Convert(vec![d.path.clone()]));
             }
             file_items(m, &d.path, actions);
             m.line();
-            if m.item("Settings", "Ctrl+,") {
+            if m.item(tr("Settings"), "Ctrl+,") {
                 actions.push(Action::Settings);
             }
         });
-        if m.item_if(d.unsaved(), "Save", "Ctrl+S") {
+        if m.item_if(d.unsaved(), tr("Save||button"), "Ctrl+S") {
             actions.push(Action::Save);
         }
-        if m.item("Print", "Ctrl+P") {
+        if m.item(tr("Print"), "Ctrl+P") {
             actions.push(Action::Print);
         }
     });
@@ -840,57 +840,62 @@ fn page_menu(d: &DocView, resp: &egui::Response, settings: &Settings, pen: bool,
 
 /// What can be done to pages while Editing is on: to page `only`, or the chosen ones. `cropped`: some have hidden edges.
 #[allow(clippy::too_many_arguments)]
-fn page_items(m: &mut menu::Menu, at: u32, only: Option<u32>, these: &str, can_delete: bool, keys: bool, cropped: bool, actions: &mut Vec<Action>) {
-    let key = |k: &'static str| if keys { k } else { "" };
-    if m.item("Rotate right", key("Ctrl+R")) {
+fn page_items(m: &mut menu::Menu, at: u32, only: Option<u32>, count: usize, can_delete: bool, keys: bool, cropped: bool, actions: &mut Vec<Action>) {
+    let short = |k: &'static str| if keys { k } else { "" };
+    if m.item(tr("Rotate right"), short("Ctrl+R")) {
         actions.push(Action::Rotate(true, only));
     }
-    if m.item("Rotate left", key("Ctrl+Shift+R")) {
+    if m.item(tr("Rotate left"), short("Ctrl+Shift+R")) {
         actions.push(Action::Rotate(false, only));
     }
-    if m.item("Crop", key("C")) {
+    if m.item(tr("Crop||button"), short("C")) {
         actions.push(Action::Crop(only));
     }
-    if cropped && m.item(crop::WHOLE, "") {
+    if cropped && m.item(tr(crop::WHOLE), "") {
         actions.push(Action::Uncrop(only));
     }
-    if m.item("Blank page before", "") {
+    if m.item(tr("Blank page before"), "") {
         actions.push(Action::Blank(at, false));
     }
-    if m.item("Blank page after", "") {
+    if m.item(tr("Blank page after"), "") {
         actions.push(Action::Blank(at, true));
     }
-    if m.item("Insert a PDF before", "") {
+    if m.item(tr("Insert a PDF before"), "") {
         actions.push(Action::InsertPdf(at));
     }
-    if m.item("Insert a PDF after", "") {
+    if m.item(tr("Insert a PDF after"), "") {
         actions.push(Action::InsertPdf(at + 1));
     }
-    if m.danger_if(can_delete, &format!("Delete {these}"), key("Del")) {
+    if m.danger_if(can_delete, &if count == 1 { tr("Delete page").into() } else { words::count("Delete {n} pages", count, &[]) }, short("Del")) {
         actions.push(Action::Delete(only));
     }
 }
 
 /// The two entries every menu about a file has.
 fn file_items(m: &mut menu::Menu, path: &Path, actions: &mut Vec<Action>) {
-    if m.item("Copy file path", "") {
+    if m.item(tr("Copy file path"), "") {
         actions.push(Action::CopyText(path.display().to_string()));
     }
-    if m.item("Show in folder", "") {
+    if m.item(tr("Show in folder"), "") {
         actions.push(Action::ShowInFolder(path.to_path_buf()));
     }
+}
+
+/// A tip, with the shortcut behind it.
+fn with_key(text: &str, shortcut: &str) -> String {
+    format!("{text}  {}", words::keys(shortcut))
 }
 
 /// "3 min ago", "2 h ago", "5 days ago".
 fn ago(when: u64) -> String {
     let secs = settings::now().saturating_sub(when);
     match secs {
-        0..60 => "just now".into(),
-        60..3_600 => format!("{} min ago", secs / 60),
-        3_600..86_400 => format!("{} h ago", secs / 3_600),
-        86_400..172_800 => "yesterday".into(),
-        _ if secs < 60 * 86_400 => format!("{} days ago", secs / 86_400),
-        _ => format!("{} months ago", secs / (30 * 86_400)),
+        0..60 => tr("just now").into(),
+        60..3_600 => count("{n} min ago", (secs / 60) as usize, &[]),
+        3_600..86_400 => count("{n} h ago", (secs / 3_600) as usize, &[]),
+        86_400..172_800 => tr("yesterday").into(),
+        _ if secs < 60 * 86_400 => count("{n} days ago", (secs / 86_400) as usize, &[]),
+        _ => count("{n} months ago", (secs / (30 * 86_400)) as usize, &[]),
     }
 }
 
@@ -1277,7 +1282,7 @@ impl App {
             settings_open: launch.show_settings,
             problems: ProblemPage::default(),
             close_menus: false,
-            ended_badly: launch.ended_badly.then_some("Shorui ended without closing last time. Settings, Problems has a list of what went wrong."),
+            ended_badly: launch.ended_badly.then_some(key("Shorui ended without closing last time. Settings, Problems has a list of what went wrong.")),
             update: Update::Idle,
             update_tx,
             update_rx,
@@ -1632,7 +1637,7 @@ impl App {
             let books = self.books.as_ref().expect("it just answered");
             match w {
                 Wish::AddFiles => {
-                    if let Some(files) = rfd::FileDialog::new().add_filter("Books, PDFs and documents", &[&books::KINDS[..], &books::PAPERS].concat()).add_filter("Books", &books::KINDS).pick_files() {
+                    if let Some(files) = rfd::FileDialog::new().add_filter(tr("Books, PDFs and documents"), &[&books::KINDS[..], &books::PAPERS].concat()).add_filter(tr("Books"), &books::KINDS).pick_files() {
                         let read = files.len() == 1;
                         books.add(files, read);
                     }
@@ -1644,13 +1649,13 @@ impl App {
                 }
                 Wish::SaveNotes(name, text) => {
                     let name: String = name.chars().map(|c| if c.is_control() || "\\/:*?\"<>|".contains(c) { ' ' } else { c }).take(120).collect();
-                    let dialog = rfd::FileDialog::new().add_filter("Markdown", &["md"]).add_filter("Text", &["txt"]);
+                    let dialog = rfd::FileDialog::new().add_filter("Markdown", &["md"]).add_filter(tr("Text||kind of file"), &["txt"]);
                     if let Some(p) = dialog.set_file_name(format!("{}.md", name.trim())).save_file() {
                         books.say(&match settings::write_safely(&p, text.as_bytes(), None) {
-                            Ok(()) => "Notes saved.".to_string(),
+                            Ok(()) => tr("Notes saved.").to_string(),
                             Err(e) => {
                                 shorui_problems::not_saved(&e);
-                                format!("The notes couldn't be saved: {e}")
+                                fill("The notes couldn't be saved: {why}", &[("why", &e)])
                             }
                         });
                     }
@@ -1722,9 +1727,10 @@ impl App {
         let books = self.books(&ctx);
         books.place(frame, [at(rect.min.x), at(rect.min.y), at(rect.width()), at(rect.height())], !covered);
         if books.failed {
-            ui.painter().text(rect.center() - vec2(0.0, 24.0), Align2::CENTER_CENTER, "Books need Microsoft's WebView2, which is missing on this PC.", theme::body(), INK);
+            let galley = ui.painter().layout(tr("Books need Microsoft's WebView2, which is missing on this PC.").into(), theme::body(), INK, (rect.width() - 2.0 * MARGIN).max(80.0));
+            ui.painter().galley(rect.center() - vec2(galley.size().x / 2.0, 12.0 + galley.size().y), galley, INK);
             let button = Rect::from_center_size(rect.center() + vec2(0.0, 20.0), vec2(140.0, 32.0));
-            if ui.put(button, egui::Button::new(RichText::new("Get WebView2").font(theme::label()))).clicked() {
+            if ui.put(button, egui::Button::new(RichText::new(tr("Get WebView2")).font(theme::label()))).clicked() {
                 settings::open_url("https://developer.microsoft.com/microsoft-edge/webview2/consumer/");
             }
         } else if !covered && ctx.input(|i| i.viewport().focused == Some(true)) {
@@ -1847,7 +1853,7 @@ impl App {
                     self.ocr_download = None;
                     self.use_engine(kind);
                     self.settings.save();
-                    self.say("Neural OCR is ready.", false, now);
+                    self.say(tr("Neural OCR is ready."), false, now);
                 }
                 neural::Progress::Failed(e) => {
                     self.ocr_download = None;
@@ -1868,8 +1874,8 @@ impl App {
     fn copied(&mut self, now: f64) {
         match self.copied.result.swap(NOTHING, Ordering::Relaxed) {
             NOTHING => return,
-            FAILED => self.say(crate::problem_page::NOT_COPIED, true, now),
-            _ if self.say_copied => self.say("Copied.", false, now),
+            FAILED => self.say(tr(crate::problem_page::NOT_COPIED), true, now),
+            _ if self.say_copied => self.say(tr("Copied."), false, now),
             _ => {}
         }
         self.say_copied = false;
@@ -1896,13 +1902,13 @@ impl App {
                         self.stay();
                     }
                     if let Some(b) = &self.books {
-                        b.say(&saved.map_or_else(|e| format!("The copy couldn't be saved: {e}"), |()| "Saved.".into()));
+                        b.say(&saved.map_or_else(|e| fill("The copy couldn't be saved: {why}", &[("why", &e)]), |()| tr("Saved.").into()));
                     }
                 }
                 Aside::Engines(whole) => {
                     self.ocr_removing = false;
                     if !whole {
-                        self.say("Some engine files stayed in the OCR folder. Shorui will retry busy files next time. Unverified files stay.", true, now);
+                        self.say(tr("Some engine files stayed in the OCR folder. Shorui will retry busy files next time. Unverified files stay."), true, now);
                     }
                 }
             }
@@ -2062,7 +2068,7 @@ impl App {
                     }
                     self.invalidate_requests();
                     if !note.is_empty() {
-                        self.say(note, false, now);
+                        self.say(tr(note), false, now);
                     }
                 }
                 Resp::Notice { text, error } => {
@@ -2071,7 +2077,7 @@ impl App {
                     }
                     self.say(text, error, now);
                 }
-                Resp::EditFailed { error } => self.say(format!("Can't change this page. {error}"), true, now),
+                Resp::EditFailed { error } => self.say(fill("Can't change this page. {why}", &[("why", &error)]), true, now),
                 Resp::EditDone { id } => {
                     if let Some(d) = self.doc_by_id(id) {
                         d.waiting = d.waiting.saturating_sub(1);
@@ -2100,7 +2106,7 @@ impl App {
                             }
                         }
                     }
-                    self.say("Saved.", false, now);
+                    self.say(tr("Saved."), false, now);
                     if let Some(i) = close {
                         self.close(i);
                     }
@@ -2108,7 +2114,7 @@ impl App {
                 Resp::Signed { id } => self.signed.push_back(id),
                 Resp::SaveFailed { id, error } => {
                     self.not_saved(id);
-                    self.say(format!("Can't save. {error}"), true, now);
+                    self.say(fill("Can't save. {why}", &[("why", &error)]), true, now);
                 }
             }
         }
@@ -2362,7 +2368,7 @@ impl App {
             match a {
                 Action::NeedsEditing => {
                     if !self.docs.is_empty() {
-                        self.say("Editing is off. Ctrl+Shift+E turns it on.", false, now);
+                        self.say(tr("Editing is off. Ctrl+Shift+E turns it on."), false, now);
                     }
                 }
                 Action::ToggleEditing => {
@@ -2371,12 +2377,12 @@ impl App {
                     if self.selftest.is_none() {
                         self.settings.save();
                     }
-                    self.say(if self.settings.editing { "Editing is on. Pages can be changed." } else { "Editing is off." }, false, now);
+                    self.say(if self.settings.editing { tr("Editing is on. Pages can be changed.") } else { tr("Editing is off.") }, false, now);
                 }
                 Action::OpenDialog => {
                     let mut kinds = vec!["pdf"];
                     kinds.extend(books::KINDS);
-                    let dialog = rfd::FileDialog::new().add_filter("PDFs and books", &kinds).add_filter("PDF", &["pdf"]).add_filter("Books", &books::KINDS);
+                    let dialog = rfd::FileDialog::new().add_filter(tr("PDFs and books"), &kinds).add_filter("PDF", &["pdf"]).add_filter(tr("Books"), &books::KINDS);
                     let files = dialog.pick_files().unwrap_or_default();
                     self.open_all(ctx, files);
                 }
@@ -2410,7 +2416,7 @@ impl App {
                         if d.unsaved() {
                             self.job(Req::Save { id: d.id, path: d.path.clone(), over: false });
                         } else if !d.loading && d.error.is_none() {
-                            self.say("Nothing to save.", false, now);
+                            self.say(tr("Nothing to save."), false, now);
                         }
                     }
                 }
@@ -2577,7 +2583,7 @@ impl App {
                     let pages = d.targets(only);
                     let stem = d.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                     let mut dialog =
-                        rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(format!("{stem} pages.pdf"));
+                        rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(fill("{name} pages||name of a new file with some pages of that PDF", &[("name", &stem)]) + ".pdf");
                     if let Some(dir) = d.path.parent() {
                         dialog = dialog.set_directory(dir);
                     }
@@ -2725,13 +2731,13 @@ impl App {
                     }
                     let pages = d.targets(only);
                     if pages.len() as u32 >= d.n() {
-                        self.say("Can't delete every page.", true, now);
+                        self.say(tr("Can't delete every page."), true, now);
                         continue;
                     }
                     let (id, count) = (d.id, pages.len());
                     d.selected.clear();
                     self.edit(id, Edit::Delete { pages });
-                    self.say(if count == 1 { "Deleted 1 page.".into() } else { format!("Deleted {count} pages.") }, false, now);
+                    self.say(words::count("Deleted {n} pages.", count, &[]), false, now);
                 }
             }
         }
@@ -2740,12 +2746,12 @@ impl App {
     fn tab_bar(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = SPACE_1;
-            if theme::icon_button(ui, Icon::Sidebar, "Thumbnails  Ctrl+B", true, self.sidebar && !self.docs.is_empty() && !self.books_open)
+            if theme::icon_button(ui, Icon::Sidebar, &with_key(tr("Thumbnails"), "Ctrl+B"), true, self.sidebar && !self.docs.is_empty() && !self.books_open)
                 .clicked()
             {
                 actions.push(if self.books_open { Action::Books(false) } else { Action::ToggleSidebar });
             }
-            if theme::icon_button(ui, Icon::Book, "Books  Ctrl+Shift+B", true, self.books_open).clicked() {
+            if theme::icon_button(ui, Icon::Book, &with_key(tr("Books"), "Ctrl+Shift+B"), true, self.books_open).clicked() {
                 actions.push(Action::Books(!self.books_open));
             }
             let n = self.docs.len().max(1) as f32;
@@ -2789,16 +2795,16 @@ impl App {
                 // It would open behind the Books page.
                 if !self.books_open {
                     menu::show(&resp, 230.0, false, |m| {
-                        if m.item("Close", if active { "Ctrl+W" } else { "" }) {
+                        if m.item(tr("Close"), if active { "Ctrl+W" } else { "" }) {
                             actions.push(Action::Close(i));
                         }
-                        if m.item_if(self.docs.len() > 1, "Close others", "") {
+                        if m.item_if(self.docs.len() > 1, tr("Close others"), "") {
                             actions.push(Action::CloseOthers(i, false));
                         }
-                        if m.item_if(i + 1 < self.docs.len(), "Close to the right", "") {
+                        if m.item_if(i + 1 < self.docs.len(), tr("Close to the right"), "") {
                             actions.push(Action::CloseOthers(i, true));
                         }
-                        if m.item_if(!self.closed.is_empty(), "Reopen closed tab", "Ctrl+Shift+T") {
+                        if m.item_if(!self.closed.is_empty(), tr("Reopen closed tab"), "Ctrl+Shift+T") {
                             actions.push(Action::ReopenClosed);
                         }
                         m.line();
@@ -2807,16 +2813,16 @@ impl App {
                 }
                 resp.on_hover_text(d.path.display().to_string());
             }
-            if theme::icon_button(ui, Icon::Plus, "Open  Ctrl+O", true, false).clicked() {
+            if theme::icon_button(ui, Icon::Plus, &with_key(tr("Open||button"), "Ctrl+O"), true, false).clicked() {
                 actions.push(Action::OpenDialog);
             }
             // Its menu would open behind the Books page.
             if !self.docs.is_empty() && !self.books_open {
-                let resp = theme::icon_button(ui, Icon::Clock, "Recent files", true, false);
+                let resp = theme::icon_button(ui, Icon::Clock, tr("Recent files"), true, false);
                 egui::Popup::menu(&resp).show(|ui| {
                     ui.set_min_width(260.0);
                     let item = |text: &str| egui::Button::new(RichText::new(text).font(theme::body()));
-                    if ui.add_enabled(!self.closed.is_empty(), item("Reopen closed tab    Ctrl+Shift+T")).clicked() {
+                    if ui.add_enabled(!self.closed.is_empty(), item(&format!("{}    {}", tr("Reopen closed tab"), words::keys("Ctrl+Shift+T")))).clicked() {
                         actions.push(Action::ReopenClosed);
                     }
                     ui.separator();
@@ -2831,12 +2837,12 @@ impl App {
                         }
                     }
                     if !any {
-                        ui.add_enabled(false, item("No recent files"));
+                        ui.add_enabled(false, item(tr("No recent files")));
                     }
                 });
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let resp = theme::icon_button(ui, Icon::Gear, "Settings  Ctrl+,", true, self.settings_open);
+                let resp = theme::icon_button(ui, Icon::Gear, &with_key(tr("Settings"), "Ctrl+,"), true, self.settings_open);
                 if matches!(self.update, Update::Available(_)) {
                     // A new version is waiting.
                     ui.painter().circle_filled(resp.rect.right_top() + vec2(-7.0, 7.0), 3.5, ACCENT_BRIGHT);
@@ -2844,7 +2850,7 @@ impl App {
                 if resp.clicked() {
                     actions.push(Action::Settings);
                 }
-                if theme::icon_button(ui, Icon::Convert, "Convert files  Ctrl+E", true, self.converter.open).clicked() {
+                if theme::icon_button(ui, Icon::Convert, &with_key(tr("Convert files"), "Ctrl+E"), true, self.converter.open).clicked() {
                     actions.push(Action::Convert(self.docs.get(self.active).filter(|_| !self.books_open).map(|d| d.path.clone()).into_iter().collect()));
                 }
             });
@@ -2863,24 +2869,24 @@ impl App {
                 let (r, _) = ui.allocate_exact_size(vec2(SPACE_2 + 1.0, 20.0), Sense::hover());
                 ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0, LINE));
             };
-            if theme::icon_button(ui, Icon::Open, "Open  Ctrl+O", true, false).clicked() {
+            if theme::icon_button(ui, Icon::Open, &with_key(tr("Open||button"), "Ctrl+O"), true, false).clicked() {
                 actions.push(Action::OpenDialog);
             }
             let dirty = doc.as_ref().is_some_and(|d| d.unsaved());
-            if theme::icon_button(ui, Icon::Save, "Save  Ctrl+S", has && dirty, false).clicked() && dirty {
+            if theme::icon_button(ui, Icon::Save, &with_key(tr("Save||button"), "Ctrl+S"), has && dirty, false).clicked() && dirty {
                 actions.push(Action::Save);
             }
             let Some(d) = doc else { return };
             // In a narrow window the Find bar takes the place of what has keys or menus too.
             let (view, tools) = (!d.search_open || wide >= 1050.0, !d.search_open || wide >= if editing { 1420.0 } else { 1260.0 });
             if !d.search_open || wide >= 680.0 {
-                if theme::icon_button(ui, Icon::Undo, "Undo  Ctrl+Z", d.can_undo, false).clicked() && d.can_undo {
+                if theme::icon_button(ui, Icon::Undo, &with_key(tr("Undo"), "Ctrl+Z"), d.can_undo, false).clicked() && d.can_undo {
                     actions.push(Action::Undo);
                 }
-                if theme::icon_button(ui, Icon::Redo, "Redo  Ctrl+Y", d.can_redo, false).clicked() && d.can_redo {
+                if theme::icon_button(ui, Icon::Redo, &with_key(tr("Redo"), "Ctrl+Y"), d.can_redo, false).clicked() && d.can_redo {
                     actions.push(Action::Redo);
                 }
-                if theme::icon_button(ui, Icon::Print, "Print  Ctrl+P", true, false).clicked() {
+                if theme::icon_button(ui, Icon::Print, &with_key(tr("Print"), "Ctrl+P"), true, false).clicked() {
                     actions.push(Action::Print);
                 }
             }
@@ -2905,7 +2911,7 @@ impl App {
             sep(ui);
 
             if view {
-                if theme::icon_button(ui, Icon::Minus, "Zoom out  Ctrl+-", d.zoom > MIN_ZOOM, false).clicked() {
+                if theme::icon_button(ui, Icon::Minus, &with_key(tr("Zoom out"), "Ctrl+-"), d.zoom > MIN_ZOOM, false).clicked() {
                     actions.push(Action::ZoomStep(-1));
                 }
                 let (zr, zresp) = ui.allocate_exact_size(vec2(60.0, 28.0), Sense::click());
@@ -2923,70 +2929,67 @@ impl App {
                         }
                     }
                     ui.separator();
-                    if ui.button(RichText::new("Fit width").font(theme::body())).clicked() {
+                    if ui.button(RichText::new(tr("Fit width")).font(theme::body())).clicked() {
                         actions.push(Action::Fit(Fit::Width));
                     }
-                    if ui.button(RichText::new("Fit page").font(theme::body())).clicked() {
+                    if ui.button(RichText::new(tr("Fit page")).font(theme::body())).clicked() {
                         actions.push(Action::Fit(Fit::Page));
                     }
                 });
-                if theme::icon_button(ui, Icon::Plus, "Zoom in  Ctrl++", d.zoom < MAX_ZOOM, false).clicked() {
+                if theme::icon_button(ui, Icon::Plus, &with_key(tr("Zoom in"), "Ctrl++"), d.zoom < MAX_ZOOM, false).clicked() {
                     actions.push(Action::ZoomStep(1));
                 }
-                if theme::icon_button(ui, Icon::FitWidth, "Fit width  Ctrl+1", true, d.fit == Fit::Width).clicked() {
+                if theme::icon_button(ui, Icon::FitWidth, &with_key(tr("Fit width"), "Ctrl+1"), true, d.fit == Fit::Width).clicked() {
                     actions.push(Action::Fit(if d.fit == Fit::Width { Fit::None } else { Fit::Width }));
                 }
-                if theme::icon_button(ui, Icon::FitPage, "Fit page  Ctrl+2", true, d.fit == Fit::Page).clicked() {
+                if theme::icon_button(ui, Icon::FitPage, &with_key(tr("Fit page"), "Ctrl+2"), true, d.fit == Fit::Page).clicked() {
                     actions.push(Action::Fit(if d.fit == Fit::Page { Fit::None } else { Fit::Page }));
                 }
-                if theme::icon_button(ui, Icon::TwoPage, "Two pages side by side  Ctrl+3", true, d.two_page).clicked() {
+                if theme::icon_button(ui, Icon::TwoPage, &with_key(tr("Two pages side by side"), "Ctrl+3"), true, d.two_page).clicked() {
                     actions.push(Action::TwoPage);
                 }
-                if theme::icon_button(ui, Icon::Moon, "Night reading  N", true, night).clicked() {
+                if theme::icon_button(ui, Icon::Moon, &with_key(tr("Night reading"), "N"), true, night).clicked() {
                     actions.push(Action::ToggleNight);
                 }
-                if theme::icon_button(ui, Icon::Present, "Present  F5", true, false).clicked() {
+                if theme::icon_button(ui, Icon::Present, &with_key(tr("Present||show the pages as a presentation"), "F5"), true, false).clicked() {
                     actions.push(Action::Present(true));
                 }
                 sep(ui);
             }
 
             if tools {
-                let what = match d.selected.len() {
-                    0 => "this page".to_string(),
-                    1 => "1 selected page".to_string(),
-                    k => format!("{k} selected pages"),
-                };
-                if theme::icon_button(ui, Icon::Editing, "Editing: rotate, crop, move, insert and delete pages  Ctrl+Shift+E", true, editing).clicked() {
+                // They are about the page in view, or the chosen ones.
+                let chosen = Some(d.selected.len()).filter(|n| *n > 0);
+                if theme::icon_button(ui, Icon::Editing, &with_key(tr("Editing: rotate, crop, move, insert and delete pages"), "Ctrl+Shift+E"), true, editing).clicked() {
                     actions.push(Action::ToggleEditing);
                 }
                 if editing {
-                    if theme::icon_button(ui, Icon::RotateCcw, &format!("Rotate {what} left  Ctrl+Shift+R"), true, false).clicked() {
+                    if theme::icon_button(ui, Icon::RotateCcw, &with_key(&chosen.map_or_else(|| tr("Rotate this page left").into(), |n| count("Rotate {n} selected pages left", n, &[])), "Ctrl+Shift+R"), true, false).clicked() {
                         actions.push(Action::Rotate(false, None));
                     }
-                    if theme::icon_button(ui, Icon::RotateCw, &format!("Rotate {what} right  Ctrl+R"), true, false).clicked() {
+                    if theme::icon_button(ui, Icon::RotateCw, &with_key(&chosen.map_or_else(|| tr("Rotate this page right").into(), |n| count("Rotate {n} selected pages right", n, &[])), "Ctrl+R"), true, false).clicked() {
                         actions.push(Action::Rotate(true, None));
                     }
-                    if theme::icon_button(ui, Icon::Crop, "Crop pages  C", true, d.crop.is_some()).clicked() {
+                    if theme::icon_button(ui, Icon::Crop, &with_key(tr("Crop pages"), "C"), true, d.crop.is_some()).clicked() {
                         actions.push(if d.crop.is_some() { Action::CropEnd } else { Action::Crop(None) });
                     }
-                    if theme::icon_button(ui, Icon::Trash, &format!("Delete {what}"), d.n() > 1, false).clicked() && d.n() > 1 {
+                    if theme::icon_button(ui, Icon::Trash, &chosen.map_or_else(|| tr("Delete this page").into(), |n| count("Delete {n} selected pages", n, &[])), d.n() > 1, false).clicked() && d.n() > 1 {
                         actions.push(Action::Delete(None));
                     }
                     sep(ui);
                 }
                 let has_sel = d.sel.is_some();
-                if theme::icon_button(ui, Icon::Highlighter, "Highlight selected text  H", has_sel, false).clicked() && has_sel {
+                if theme::icon_button(ui, Icon::Highlighter, &with_key(tr("Highlight selected text"), "H"), has_sel, false).clicked() && has_sel {
                     actions.push(Action::Markup(Markup::Highlight));
                 }
-                if theme::icon_button(ui, Icon::Pen, "Draw  P", true, *pen).clicked() {
+                if theme::icon_button(ui, Icon::Pen, &with_key(tr("Draw||with the pen"), "P"), true, *pen).clicked() {
                     actions.push(Action::TogglePen);
                 }
                 sep(ui);
             }
 
             if !d.search_open {
-                if theme::icon_button(ui, Icon::Search, "Find  Ctrl+F", true, false).clicked() {
+                if theme::icon_button(ui, Icon::Search, &with_key(tr("Find"), "Ctrl+F"), true, false).clicked() {
                     actions.push(Action::SearchOpen);
                 }
                 return;
@@ -2994,7 +2997,7 @@ impl App {
             // What comes after it has to fit too.
             let width = (ui.available_width() - 300.0).clamp(64.0, 180.0);
             let field = ui.add(
-                egui::TextEdit::singleline(&mut d.query).desired_width(width).hint_text("Find").font(theme::body()),
+                egui::TextEdit::singleline(&mut d.query).desired_width(width).hint_text(tr("Find")).font(theme::body()),
             );
             if d.focus_search {
                 d.focus_search = false;
@@ -3007,11 +3010,11 @@ impl App {
                     actions.push(Action::Side(SideTab::Results));
                 }
             }
-            if text_toggle(ui, "Aa", "Match case", d.case).clicked() {
+            if text_toggle(ui, "Aa", tr("Match case"), d.case).clicked() {
                 d.case = !d.case;
                 start_search(d, req, gens);
             }
-            if text_toggle(ui, "ab", "Whole words only", d.whole).clicked() {
+            if text_toggle(ui, "ab", tr("Whole words only"), d.whole).clicked() {
                 d.whole = !d.whole;
                 start_search(d, req, gens);
             }
@@ -3020,20 +3023,20 @@ impl App {
                 actions.push(Action::SearchStep(if ui.input(|i| i.modifiers.shift) { -1 } else { 1 }));
                 d.focus_search = true;
             }
-            let reading = d.search_reading.filter(|_| !d.search_done).map(|p| format!("reading page {} of {}", p + 1, d.n()));
+            let reading = d.search_reading.filter(|_| !d.search_done).map(|p| p + 1);
             let status = if d.query.trim().is_empty() {
                 String::new()
             } else if d.hits.is_empty() {
-                match (&reading, d.search_done) {
-                    (_, true) => "No results".to_string(),
-                    (Some(r), false) => format!("Searching, {r}"),
-                    (None, false) => "Searching".to_string(),
+                match (reading, d.search_done) {
+                    (_, true) => tr("No results").to_string(),
+                    (Some(p), false) => fill("Searching, reading page {n} of {all}", &[("n", &p), ("all", &d.n())]),
+                    (None, false) => tr("Searching").to_string(),
                 }
             } else {
                 let at = d.active_hit.map(|a| a + 1).unwrap_or(0);
                 let more = if d.search_done { "" } else { "+" };
                 match reading {
-                    Some(r) => format!("{at} / {}{more}, {r}", d.hits.len()),
+                    Some(p) => fill("{at} / {found}, reading page {n} of {all}", &[("at", &at), ("found", &format!("{}{more}", d.hits.len())), ("n", &p), ("all", &d.n())]),
                     None => format!("{at} / {}{more}", d.hits.len()),
                 }
             };
@@ -3042,13 +3045,13 @@ impl App {
                 ui.add(egui::Label::new(RichText::new(status).font(theme::readout()).color(INK_MUTED)).truncate());
             });
             let any = !d.hits.is_empty();
-            if theme::icon_button(ui, Icon::Up, "Previous match  Shift+Enter", any, false).clicked() && any {
+            if theme::icon_button(ui, Icon::Up, &with_key(tr("Previous match"), "Shift+Enter"), any, false).clicked() && any {
                 actions.push(Action::SearchStep(-1));
             }
-            if theme::icon_button(ui, Icon::Down, "Next match  Enter", any, false).clicked() && any {
+            if theme::icon_button(ui, Icon::Down, &with_key(tr("Next match"), "Enter"), any, false).clicked() && any {
                 actions.push(Action::SearchStep(1));
             }
-            if theme::icon_button(ui, Icon::Close, "Close find  Esc", true, false).clicked() {
+            if theme::icon_button(ui, Icon::Close, &with_key(tr("Close find"), "Esc"), true, false).clicked() {
                 actions.push(Action::SearchClose);
             }
         });
@@ -3065,12 +3068,12 @@ impl App {
         let width = ui.available_width();
 
         // Pages, plus outline and search results when there are any.
-        let mut tabs = vec![(SideTab::Pages, "Pages")];
+        let mut tabs = vec![(SideTab::Pages, tr("Pages"))];
         if !d.outline.is_empty() {
-            tabs.push((SideTab::Outline, "Outline"));
+            tabs.push((SideTab::Outline, tr("Outline||tab: the contents of the PDF")));
         }
         if d.search_open && !d.query.trim().is_empty() {
-            tabs.push((SideTab::Results, "Results"));
+            tabs.push((SideTab::Results, tr("Results||tab: what was found")));
         }
         let tab = if tabs.iter().any(|t| t.0 == *side_tab) { *side_tab } else { SideTab::Pages };
         if tabs.len() > 1 {
@@ -3078,8 +3081,12 @@ impl App {
             ui.horizontal(|ui| {
                 ui.add_space(SPACE_2);
                 ui.spacing_mut().item_spacing.x = SPACE_1;
-                let w = (width - SPACE_2 * 2.0 - SPACE_1 * (tabs.len() - 1) as f32) / tabs.len() as f32;
-                for (value, text) in &tabs {
+                // Each as wide as the others, or as its word needs.
+                let room = width - SPACE_2 * 2.0 - SPACE_1 * (tabs.len() - 1) as f32;
+                let need: Vec<f32> = tabs.iter().map(|t| elided(ui, t.1, theme::label(), INK, f32::INFINITY).size().x + SPACE_2).collect();
+                let (even, all) = (room / tabs.len() as f32, need.iter().sum::<f32>());
+                for ((value, text), need) in tabs.iter().zip(&need) {
+                    let w = if tabs.len() as f32 * even >= all && all > 0.0 && need <= &even { even } else { room * need / all };
                     let on = tab == *value;
                     let (rect, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::click());
                     if on {
@@ -3088,7 +3095,8 @@ impl App {
                         ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_MD), BG_300);
                     }
                     let color = if on || resp.hovered() { INK } else { INK_MUTED };
-                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, *text, theme::label(), color);
+                    let text = elided(ui, text, theme::label(), color, w);
+                    ui.painter().galley(rect.center() - text.size() / 2.0, text, color);
                     if resp.clicked() {
                         *side_tab = *value;
                     }
@@ -3098,13 +3106,13 @@ impl App {
         }
         if tab == SideTab::Results {
             let status = if d.hits.is_empty() && d.search_done {
-                "No results".to_string()
+                tr("No results").to_string()
             } else if let Some(p) = d.search_reading.filter(|_| !d.search_done) {
-                format!("{} so far, reading page {}", d.hits.len(), p + 1)
+                count("{n} so far, reading page {page}", d.hits.len(), &[("page", &(p + 1))])
             } else if d.search_done {
-                if d.hits.len() == 1 { "1 result".to_string() } else { format!("{} results", d.hits.len()) }
+                count("{n} results", d.hits.len(), &[])
             } else {
-                format!("{} so far", d.hits.len())
+                count("{n} so far", d.hits.len(), &[])
             };
             ui.horizontal(|ui| {
                 ui.add_space(SPACE_3);
@@ -3131,7 +3139,7 @@ impl App {
                         ui.painter().text(
                             inner.min,
                             Align2::LEFT_TOP,
-                            format!("Page {}", h.page + 1),
+                            fill("Page {n}", &[("n", &(h.page + 1))]),
                             theme::caption(),
                             if on { INK } else { INK_MUTED },
                         );
@@ -3283,16 +3291,15 @@ impl App {
                 }
                 let count = d.selected.len().max(1);
                 let cropped = d.selected.iter().any(|p| d.cropped.contains(p));
-                let these = if count == 1 { "page".to_string() } else { format!("{count} pages") };
                 menu::show(&resp, 240.0, true, |m| {
                     if editing {
-                        page_items(m, i, None, &these, count < n as usize, true, cropped, actions);
+                        page_items(m, i, None, count, count < n as usize, true, cropped, actions);
                         m.line();
                     }
-                    if m.item(&format!("Extract {these}"), "") {
+                    if m.item(&if count == 1 { tr("Extract page").into() } else { words::count("Extract {n} pages", count, &[]) }, "") {
                         actions.push(Action::Extract(None));
                     }
-                    if m.tick(editing, "Editing", "Ctrl+Shift+E") {
+                    if m.tick(editing, tr("Editing"), "Ctrl+Shift+E") {
                         actions.push(Action::ToggleEditing);
                     }
                 });
@@ -3345,23 +3352,25 @@ impl App {
         let cx = rect.center().x;
 
         let p = ui.painter();
-        p.text(pos2(cx, top + 20.0), Align2::CENTER_CENTER, "Drop a PDF or a book anywhere", theme::display(), INK);
-        p.text(pos2(cx, top + 54.0), Align2::CENTER_CENTER, "or open one with Ctrl+O", theme::body(), INK_MUTED);
-        let button = Rect::from_center_size(pos2(cx + 54.0, top + 100.0), vec2(96.0, 32.0));
+        p.text(pos2(cx, top + 20.0), Align2::CENTER_CENTER, tr("Drop a PDF or a book anywhere"), theme::display(), INK);
+        p.text(pos2(cx, top + 54.0), Align2::CENTER_CENTER, tr("or open one with Ctrl+O"), theme::body(), INK_MUTED);
+        let need = |text: &str| p.layout_no_wrap(text.into(), theme::label(), INK).size().x + 2.0 * SPACE_4;
+        let wide = need(tr("Books")).max(need(tr("Open||button"))).max(96.0);
+        let button = Rect::from_center_size(pos2(cx + (wide + 12.0) / 2.0, top + 100.0), vec2(wide, 32.0));
         let resp = ui.interact(button, Id::unique("empty-books"), Sense::click());
         ui.painter().rect(button, CornerRadius::same(RADIUS_MD), if resp.hovered() { BG_300 } else { BG_200 }, Stroke::new(1.0, LINE_STRONG), StrokeKind::Inside);
-        ui.painter().text(button.center(), Align2::CENTER_CENTER, "Books", theme::label(), INK);
+        ui.painter().text(button.center(), Align2::CENTER_CENTER, tr("Books"), theme::label(), INK);
         if resp.clicked() {
             actions.push(Action::Books(true));
         }
-        let button = button.translate(vec2(-108.0, 0.0));
+        let button = button.translate(vec2(-wide - 12.0, 0.0));
         let resp = ui.interact(button, Id::unique("empty-open"), Sense::click());
         let p = ui.painter();
         p.rect_filled(button, CornerRadius::same(RADIUS_MD), ACCENT);
         if resp.hovered() {
             p.rect_stroke(button, CornerRadius::same(RADIUS_MD), Stroke::new(2.0, ACCENT_BRIGHT), StrokeKind::Outside);
         }
-        p.text(button.center(), Align2::CENTER_CENTER, "Open", theme::label(), ON_ACCENT);
+        p.text(button.center(), Align2::CENTER_CENTER, tr("Open||button"), theme::label(), ON_ACCENT);
         if resp.clicked() {
             actions.push(Action::OpenDialog);
         }
@@ -3373,13 +3382,14 @@ impl App {
         let row_w = cols.min(recent.len()) as f32 * (CARD_W + gap) - gap;
         let left = cx - row_w / 2.0;
         let label_y = top + header_h;
-        ui.painter().text(pos2(left, label_y), Align2::LEFT_CENTER, "Recent", theme::label(), INK_MUTED);
-        let clear = Rect::from_min_size(pos2(left + row_w - 80.0, label_y - 12.0), vec2(80.0, 24.0));
+        ui.painter().text(pos2(left, label_y), Align2::LEFT_CENTER, tr("Recent"), theme::label(), INK_MUTED);
+        let wide = p.layout_no_wrap(tr("Clear list").into(), theme::caption(), INK).size().x.max(80.0);
+        let clear = Rect::from_min_size(pos2(left + row_w - wide, label_y - 12.0), vec2(wide, 24.0));
         if recent.iter().any(|r| !r.pinned) {
             let cresp = ui.interact(clear, Id::unique("recent-clear"), Sense::click());
             let color = if cresp.hovered() { INK } else { INK_MUTED };
-            ui.painter().text(clear.right_center(), Align2::RIGHT_CENTER, "Clear list", theme::caption(), color);
-            if cresp.on_hover_text("Forget recent files that aren't pinned").clicked() {
+            ui.painter().text(clear.right_center(), Align2::RIGHT_CENTER, tr("Clear list"), theme::caption(), color);
+            if cresp.on_hover_text(tr("Forget recent files that aren't pinned")).clicked() {
                 actions.push(Action::ClearRecent);
             }
         }
@@ -3433,9 +3443,9 @@ impl App {
             ui.painter().galley(pos2(card.min.x, slot.max.y + SPACE_2), galley, INK);
             let pages = r.pages.max(self.covers.get(&r.path).map(|c| c.1).unwrap_or(0));
             let place = if r.page > 0 && pages > 0 {
-                format!("Page {} of {}", r.page + 1, pages)
+                fill("Page {n} of {all}", &[("n", &(r.page + 1)), ("all", &pages)])
             } else if pages > 0 {
-                if pages == 1 { "1 page".to_string() } else { format!("{pages} pages") }
+                count("{n} pages", pages as usize, &[])
             } else {
                 String::new()
             };
@@ -3457,7 +3467,7 @@ impl App {
                 let (icon, color) = if r.pinned { (Icon::StarFilled, ACCENT_BRIGHT) } else { (Icon::Star, if pin_resp.hovered() { INK } else { INK_MUTED }) };
                 theme::paint_icon(p, pin.center(), icon, color);
             }
-            if pin_resp.on_hover_text(if r.pinned { "Unpin" } else { "Pin to the start screen" }).clicked() {
+            if pin_resp.on_hover_text(if r.pinned { tr("Unpin") } else { tr("Pin to the start screen") }).clicked() {
                 actions.push(Action::PinRecent(r.path.clone()));
             } else if resp.clicked() {
                 actions.push(Action::Open(r.path.clone()));
@@ -3465,19 +3475,19 @@ impl App {
             let path = r.path.clone();
             let pinned = r.pinned;
             menu::show(&resp, 210.0, false, |m| {
-                if m.item("Open", "") {
+                if m.item(tr("Open||button"), "") {
                     actions.push(Action::Open(path.clone()));
                 }
-                if m.item(if pinned { "Unpin" } else { "Pin to the start screen" }, "") {
+                if m.item(if pinned { tr("Unpin") } else { tr("Pin to the start screen") }, "") {
                     actions.push(Action::PinRecent(path.clone()));
                 }
-                if m.item("Convert", "") {
+                if m.item(tr("Convert"), "") {
                     actions.push(Action::Convert(vec![path.clone()]));
                 }
                 m.line();
                 file_items(m, &path, actions);
                 m.line();
-                if m.item("Remove from this list", "") {
+                if m.item(tr("Remove from this list"), "") {
                     actions.push(Action::ForgetRecent(path.clone()));
                 }
             });
@@ -3492,23 +3502,23 @@ impl App {
         if self.docs.is_empty() {
             self.empty_state(ui, rect, actions);
             menu::show(&resp, 240.0, false, |m| {
-                if m.item("Open", "Ctrl+O") {
+                if m.item(tr("Open||button"), "Ctrl+O") {
                     actions.push(Action::OpenDialog);
                 }
-                if m.item_if(!self.closed.is_empty(), "Reopen closed tab", "Ctrl+Shift+T") {
+                if m.item_if(!self.closed.is_empty(), tr("Reopen closed tab"), "Ctrl+Shift+T") {
                     actions.push(Action::ReopenClosed);
                 }
-                if m.item("Books", "Ctrl+Shift+B") {
+                if m.item(tr("Books"), "Ctrl+Shift+B") {
                     actions.push(Action::Books(true));
                 }
-                if m.item("Convert files", "Ctrl+E") {
+                if m.item(tr("Convert files"), "Ctrl+E") {
                     actions.push(Action::Convert(Vec::new()));
                 }
                 m.line();
-                if m.item_if(self.settings.recent.iter().any(|r| !r.pinned), "Clear recent files", "") {
+                if m.item_if(self.settings.recent.iter().any(|r| !r.pinned), tr("Clear recent files"), "") {
                     actions.push(Action::ClearRecent);
                 }
-                if m.item("Settings", "Ctrl+,") {
+                if m.item(tr("Settings"), "Ctrl+,") {
                     actions.push(Action::Settings);
                 }
             });
@@ -3530,7 +3540,7 @@ impl App {
             painter.text(
                 rect.center() - vec2(0.0, 12.0),
                 Align2::CENTER_CENTER,
-                "Can't open this file.",
+                tr("Can't open this file."),
                 theme::title(),
                 INK,
             );
@@ -3948,7 +3958,7 @@ impl App {
         // A note's text, or a link's address, shown beside the pointer.
         let tip = note.or(match &link {
             Some(Link::Uri(u)) => Some(u.chars().take(400).collect()),
-            Some(Link::Page(p)) => Some(format!("Go to page {}", p + 1)),
+            Some(Link::Page(p)) => Some(fill("Go to page {n}", &[("n", &(p + 1))])),
             None => None,
         });
         if let (Some(text), Some(pos), true) = (tip, pointer, resp.hovered() && !resp.dragged() && !pen && !cropping && !menu::open(ui)) {
@@ -4085,9 +4095,9 @@ impl App {
     fn ended_badly_notice(&mut self, ctx: &egui::Context, now: f64) {
         const SETTLED: f64 = 1.5;
         if self.ended_badly.is_none() && shorui_problems::another_crashed() {
-            self.ended_badly = Some("Another Shorui window ended without closing. Settings, Problems has a list of what went wrong.");
+            self.ended_badly = Some(key("Another Shorui window ended without closing. Settings, Problems has a list of what went wrong."));
         }
-        let Some(text) = self.ended_badly else { return };
+        let Some(text) = self.ended_badly.map(tr) else { return };
         let opened = self.first_frame.map_or(0.0, |f| (self.t0.elapsed() - f).as_secs_f64());
         if opened < SETTLED {
             return ctx.request_repaint_after(Duration::from_secs_f64(SETTLED - opened));
@@ -4136,15 +4146,15 @@ impl App {
                 close = self.problems.ui(ui, max_h);
                 return;
             }
-            ui.label(RichText::new("Settings").font(theme::title()));
+            ui.label(RichText::new(tr("Settings")).font(theme::title()));
             egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
             ui.set_width(452.0);
 
             // First, so that it's found in a language one can't read.
-            section(ui, words::tr("Language"));
+            section(ui, tr("Language"));
             ui.horizontal_wrapped(|ui| {
                 let all = words::Lang::ALL.map(|l| (Some(l), l.name()));
-                for (value, text) in [(None, words::tr("Same as Windows"))].into_iter().chain(all) {
+                for (value, text) in [(None, tr("Same as Windows"))].into_iter().chain(all) {
                     let button = if self.settings.language == value { primary(text) } else { plain(text) };
                     if ui.add(button).clicked() {
                         self.settings.language = value;
@@ -4152,10 +4162,10 @@ impl App {
                 }
             });
 
-            section(ui, "When a PDF opens");
-            ui.horizontal(|ui| {
+            section(ui, tr("When a PDF opens"));
+            ui.horizontal_wrapped(|ui| {
                 for (value, text) in
-                    [(OpenZoom::FitWidth, "Fit width"), (OpenZoom::FitPage, "Fit page"), (OpenZoom::Actual, "100%")]
+                    [(OpenZoom::FitWidth, tr("Fit width")), (OpenZoom::FitPage, tr("Fit page")), (OpenZoom::Actual, "100%")]
                 {
                     let on = self.settings.open_zoom == value;
                     let button = if on { primary(text) } else { plain(text) };
@@ -4166,28 +4176,28 @@ impl App {
             });
             ui.checkbox(
                 &mut self.settings.restore_session,
-                RichText::new("Reopen the last tabs when Shorui starts").font(theme::body()),
+                RichText::new(tr("Reopen the last tabs when Shorui starts")).font(theme::body()),
             );
-            if ui.checkbox(&mut self.settings.sidebar, RichText::new("Show page thumbnails").font(theme::body())).changed() {
+            if ui.checkbox(&mut self.settings.sidebar, RichText::new(tr("Show page thumbnails")).font(theme::body())).changed() {
                 self.sidebar = self.settings.sidebar;
             }
 
-            section(ui, "Editing");
+            section(ui, tr("Editing"));
             ui.checkbox(
                 &mut self.settings.editing,
-                RichText::new("Let pages be rotated, cropped, moved, inserted and deleted").font(theme::body()),
+                RichText::new(tr("Let pages be rotated, cropped, moved, inserted and deleted")).font(theme::body()),
             )
-            .on_hover_text("Ctrl+Shift+E");
+            .on_hover_text(words::keys("Ctrl+Shift+E"));
             ui.label(
-                RichText::new("While this is off, no page is changed by accident. Highlights, notes and drawing always work.")
+                RichText::new(tr("While this is off, no page is changed by accident. Highlights, notes and drawing always work."))
                     .font(theme::caption())
                     .color(INK_MUTED),
             );
 
-            section(ui, "Scanned pages");
+            section(ui, tr("Scanned pages"));
             if ui
-                .checkbox(&mut self.settings.ocr, RichText::new("Read scanned pages with OCR").font(theme::body()))
-                .on_hover_text("Lets you find, select and highlight text in scans. Runs on this PC.")
+                .checkbox(&mut self.settings.ocr, RichText::new(tr("Read scanned pages with OCR")).font(theme::body()))
+                .on_hover_text(tr("Lets you find, select and highlight text in scans. Runs on this PC."))
                 .changed()
             {
                 self.gens.ocr.store(self.settings.ocr, Ordering::Relaxed);
@@ -4200,11 +4210,11 @@ impl App {
             let busy = self.ocr_download.is_some() || self.ocr_removing;
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(SPACE_2, SPACE_2);
-                for (kind, name) in [(Kind::Windows, "Windows"), (Kind::Latin, "Neural: Latin"), (Kind::Cjk, "Neural: Chinese & Japanese")] {
+                for (kind, name) in [(Kind::Windows, "Windows"), (Kind::Latin, tr("Neural: Latin")), (Kind::Cjk, tr("Neural: Chinese & Japanese"))] {
                     let on = self.settings.ocr_engine == kind;
                     let size = neural::download_size(kind);
                     let text = if kind.neural() && !neural::installed(kind) {
-                        format!("{name}, {} MB download", size.div_ceil(1 << 20))
+                        fill("{name}, {n} MB download", &[("name", &name), ("n", &size.div_ceil(1 << 20))])
                     } else {
                         name.to_string()
                     };
@@ -4227,7 +4237,7 @@ impl App {
                         .desired_height(6.0)
                         .fill(ACCENT),
                 );
-                ui.label(RichText::new(format!("Downloading {:.0} of {:.0} MB", mb(done), mb(total))).font(theme::caption()).color(INK_MUTED));
+                ui.label(RichText::new(fill("Downloading {done} of {total} MB", &[("done", &format!("{:.0}", mb(done))), ("total", &format!("{:.0}", mb(total)))])).font(theme::caption()).color(INK_MUTED));
             } else if let Some(e) = &self.ocr_error {
                 ui.label(RichText::new(e).font(theme::caption()).color(DANGER));
             } else {
@@ -4235,23 +4245,19 @@ impl App {
                 let (text, color) = if !status.text.is_empty() {
                     (status.text, if status.error { DANGER } else { INK_MUTED })
                 } else if self.settings.ocr_engine.neural() {
-                    ("Neural OCR starts when a scanned page needs reading.".to_string(), INK_MUTED)
+                    (tr("Neural OCR starts when a scanned page needs reading.").to_string(), INK_MUTED)
                 } else {
-                    ("Windows OCR reads in the languages installed in Windows.".to_string(), INK_MUTED)
+                    (tr("Windows OCR reads in the languages installed in Windows.").to_string(), INK_MUTED)
                 };
                 ui.label(RichText::new(text).font(theme::caption()).color(color));
             }
             ui.label(
-                RichText::new(
-                    "The neural engines read poor scans better and place every character exactly. They are a one-time \
-                     download from Shorui's GitHub releases, checked against a fixed checksum, and run on this PC, on the \
-                     graphics card when it can. Nothing you read is sent anywhere.",
-                )
+                RichText::new(tr("The neural engines read poor scans better and place every character exactly. They are a one-time download from Shorui's GitHub releases, checked against a fixed checksum, and run on this PC, on the graphics card when it can. Nothing you read is sent anywhere."))
                 .font(theme::caption())
                 .color(INK_MUTED),
             );
             if !busy && (neural::installed(Kind::Latin) || neural::installed(Kind::Cjk)) {
-                if ui.link(RichText::new("Remove the downloaded engines").font(theme::caption())).clicked() {
+                if ui.link(RichText::new(tr("Remove the downloaded engines")).font(theme::caption())).clicked() {
                     if self.settings.ocr_engine.neural() {
                         self.use_engine(Kind::Windows);
                     }
@@ -4260,8 +4266,8 @@ impl App {
                 }
             }
 
-            section(ui, "Highlight colour");
-            ui.horizontal(|ui| {
+            section(ui, tr("Highlight colour"));
+            ui.horizontal_wrapped(|ui| {
                 for (i, (name, rgb)) in settings::HIGHLIGHTS.iter().enumerate() {
                     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
                     let color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
@@ -4269,54 +4275,54 @@ impl App {
                     if self.settings.highlight == i {
                         ui.painter().circle_stroke(rect.center(), 12.5, Stroke::new(2.0, ACCENT_BRIGHT));
                     }
-                    if resp.on_hover_text(*name).clicked() {
+                    if resp.on_hover_text(tr(name)).clicked() {
                         self.settings.highlight = i;
                     }
                 }
             });
 
-            section(ui, "Default app");
-            ui.horizontal(|ui| {
-                if ui.add(plain("Choose what Shorui opens")).clicked() {
+            section(ui, tr("Default app"));
+            ui.horizontal_wrapped(|ui| {
+                if ui.add(plain(tr("Choose what Shorui opens"))).clicked() {
                     settings::open_default_apps();
                 }
             });
             ui.label(
-                RichText::new("Opens Windows Settings, where you can set .pdf, .epub and others to Shorui.")
+                RichText::new(tr("Opens Windows Settings, where you can set .pdf, .epub and others to Shorui."))
                     .font(theme::caption())
                     .color(INK_MUTED),
             );
 
-            section(ui, "Updates");
+            section(ui, tr("Updates"));
             ui.checkbox(
                 &mut self.settings.auto_update,
-                RichText::new("Check for updates when Shorui starts").font(theme::body()),
+                RichText::new(tr("Check for updates when Shorui starts")).font(theme::body()),
             );
-            ui.horizontal(|ui| match self.update.clone() {
+            ui.horizontal_wrapped(|ui| match self.update.clone() {
                 Update::Available(version) => {
-                    if ui.add(primary(&format!("Install {version}"))).clicked() {
+                    if ui.add(primary(&fill("Install {version}", &[("version", &version)]))).clicked() {
                         self.update = Update::Downloading(version);
                         self.put_off = false;
                         updates::download(self.update_tx.clone(), ctx.clone());
                     }
-                    ui.label(RichText::new("A new version is available.").font(theme::body()).color(INK_MUTED));
+                    ui.label(RichText::new(tr("A new version is available.")).font(theme::body()).color(INK_MUTED));
                 }
                 Update::Checking => {
-                    ui.add_enabled(false, plain("Checking"));
+                    ui.add_enabled(false, plain(tr("Checking||for a new version")));
                 }
                 Update::Downloading(version) => {
-                    ui.add_enabled(false, plain("Downloading"));
-                    ui.label(RichText::new(format!("Getting {version}. Shorui will close to update.")).font(theme::body()).color(INK_MUTED));
+                    ui.add_enabled(false, plain(tr("Downloading||a new version")));
+                    ui.label(RichText::new(fill("Getting {version}. Shorui will close to update.", &[("version", &version)])).font(theme::body()).color(INK_MUTED));
                 }
                 state => {
-                    if ui.add(plain("Check for updates")).clicked() {
+                    if ui.add(plain(tr("Check for updates"))).clicked() {
                         self.update = Update::Checking;
                         self.quiet_check = false;
                         self.settings.last_check = settings::now();
                         updates::check(true, self.update_tx.clone(), ctx.clone());
                     }
                     let (text, color) = match state {
-                        Update::UpToDate => ("You have the latest version.".to_string(), INK_MUTED),
+                        Update::UpToDate => (tr("You have the latest version.").to_string(), INK_MUTED),
                         Update::Failed(e) => (e, DANGER),
                         _ => (String::new(), INK_MUTED),
                     };
@@ -4324,30 +4330,30 @@ impl App {
                 }
             });
             ui.label(
-                RichText::new("The check asks GitHub for the latest release. Nothing about you or your files is sent.")
+                RichText::new(tr("The check asks GitHub for the latest release. Nothing about you or your files is sent."))
                     .font(theme::caption())
                     .color(INK_MUTED),
             );
 
-            section(ui, "Problems");
-            if ui.add(plain("Show problems")).clicked() {
+            section(ui, tr("Problems"));
+            if ui.add(plain(tr("Show problems"))).clicked() {
                 self.problems.open = true;
             }
-            ui.label(RichText::new(problem_page::SHORT).font(theme::caption()).color(INK_MUTED));
+            ui.label(RichText::new(tr(problem_page::SHORT)).font(theme::caption()).color(INK_MUTED));
 
-            section(ui, "About");
-            ui.horizontal(|ui| {
+            section(ui, tr("About||heading: about Shorui"));
+            ui.horizontal_wrapped(|ui| {
                 ui.add(egui::Image::new(&icon).fit_to_exact_size(Vec2::splat(48.0)));
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.label(RichText::new(format!("Shorui {}", settings::VERSION)).font(theme::body()).color(INK));
                     ui.label(
-                        RichText::new("Free, made by invictus-1. GPLv3 with additional terms, no warranty. Uses PDFium.")
+                        RichText::new(tr("Free, made by invictus-1. GPLv3 with additional terms, no warranty. Uses PDFium."))
                             .font(theme::caption())
                             .color(INK_MUTED),
                     );
                     ui.label(
-                        RichText::new("If you paid someone for it, the money didn't go to the people who made it.")
+                        RichText::new(tr("If you paid someone for it, the money didn't go to the people who made it."))
                             .font(theme::caption())
                             .color(INK_MUTED),
                     );
@@ -4360,7 +4366,7 @@ impl App {
             });
             ui.add_space(SPACE_3);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(primary("Done")).clicked() {
+                if ui.add(primary(tr("Done"))).clicked() {
                     close = true;
                 }
             });
@@ -4411,28 +4417,28 @@ impl App {
         let mut choice = 0;
         let modal = egui::Modal::new(Id::unique("update")).frame(theme::modal_frame()).show(ctx, |ui| {
             ui.set_width(360.0);
-            ui.label(RichText::new("Update available").font(theme::title()));
+            ui.label(RichText::new(tr("Update available")).font(theme::title()));
             ui.label(
-                RichText::new(format!("Shorui {version} is ready to install. You have {}.", settings::VERSION))
+                RichText::new(fill("Shorui {version} is ready to install. You have {old}.", &[("version", &version), ("old", &settings::VERSION)]))
                     .font(theme::body())
                     .color(INK_MUTED),
             );
-            if ui.link(RichText::new("What's new").font(theme::caption())).clicked() {
+            if ui.link(RichText::new(tr("What's new")).font(theme::caption())).clicked() {
                 settings::open_url(&format!("{}/releases/tag/v{version}", settings::REPO_URL));
             }
             ui.add_space(SPACE_1);
             let note = if downloading {
-                "Downloading the installer. Shorui closes when it starts."
+                tr("Downloading the installer. Shorui closes when it starts.")
             } else {
-                "Update now downloads the installer from GitHub, then Shorui closes so the installer can run."
+                tr("Update now downloads the installer from GitHub, then Shorui closes so the installer can run.")
             };
             ui.label(RichText::new(note).font(theme::caption()).color(INK_MUTED));
             ui.add_space(SPACE_3);
-            ui.horizontal(|ui| {
-                if ui.add_enabled(!downloading, primary(if downloading { "Downloading" } else { "Update now" })).clicked() {
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(!downloading, primary(if downloading { tr("Downloading||a new version") } else { tr("Update now") })).clicked() {
                     choice = 1;
                 }
-                if ui.add(plain("Later")).clicked() {
+                if ui.add(plain(tr("Later||button"))).clicked() {
                     choice = 2;
                 }
             });
@@ -4465,7 +4471,7 @@ impl App {
             let mut choice = 0;
             let modal = egui::Modal::new(Id::unique("note")).frame(theme::modal_frame()).show(ctx, |ui| {
                 ui.set_width(360.0);
-                ui.label(RichText::new("Add note").font(theme::title()));
+                ui.label(RichText::new(tr("Add note")).font(theme::title()));
                 let field = ui.add(
                     egui::TextEdit::multiline(text).desired_rows(4).desired_width(f32::INFINITY).font(theme::body()),
                 );
@@ -4475,12 +4481,12 @@ impl App {
                     field.request_focus();
                 }
                 ui.add_space(SPACE_3);
-                ui.horizontal(|ui| {
-                    let add = egui::Button::new(RichText::new("Add").font(theme::label()).color(ON_ACCENT)).fill(ACCENT);
+                ui.horizontal_wrapped(|ui| {
+                    let add = egui::Button::new(RichText::new(tr("Add||button: the note")).font(theme::label()).color(ON_ACCENT)).fill(ACCENT);
                     if ui.add(add).clicked() {
                         choice = 1;
                     }
-                    if ui.add(egui::Button::new(RichText::new("Cancel").font(theme::label()))).clicked() {
+                    if ui.add(egui::Button::new(RichText::new(tr("Cancel")).font(theme::label()))).clicked() {
                         choice = 2;
                     }
                 });
@@ -4518,18 +4524,18 @@ impl App {
             let name = self.docs.iter().find(|d| d.id == id).map(|d| d.title.clone()).unwrap_or_default();
             let modal = egui::Modal::new(Id::unique("signed")).frame(theme::modal_frame()).show(ctx, |ui| {
                 ui.set_width(380.0);
-                ui.label(RichText::new("This PDF is signed").font(theme::title()));
-                let body = format!("If you save over {name}, its digital signature is no longer valid. \"Save as\" keeps the signed file as it is.");
+                ui.label(RichText::new(tr("This PDF is signed")).font(theme::title()));
+                let body = fill("If you save over {name}, its digital signature is no longer valid. \"Save as\" keeps the signed file as it is.", &[("name", &name)]);
                 ui.label(RichText::new(body).font(theme::body()).color(INK_MUTED));
                 ui.add_space(SPACE_3);
-                ui.horizontal(|ui| {
-                    if ui.add(primary("Save as")).clicked() {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add(primary(tr("Save as"))).clicked() {
                         choice = 1;
                     }
-                    if ui.add(plain("Save over it")).clicked() {
+                    if ui.add(plain(tr("Save over it"))).clicked() {
                         choice = 2;
                     }
-                    if ui.add(plain("Cancel")).clicked() {
+                    if ui.add(plain(tr("Cancel"))).clicked() {
                         choice = 3;
                     }
                 });
@@ -4554,15 +4560,15 @@ impl App {
             let mut choice = 0;
             let modal = egui::Modal::new(Id::unique("wait")).frame(theme::modal_frame()).show(ctx, |ui| {
                 ui.set_width(340.0);
-                ui.label(RichText::new("Still working").font(theme::title()));
-                let body = "Shorui is still printing or saving a file. It closes by itself when that is done.";
+                ui.label(RichText::new(tr("Still working")).font(theme::title()));
+                let body = tr("Shorui is still printing or saving a file. It closes by itself when that is done.");
                 ui.label(RichText::new(body).font(theme::body()).color(INK_MUTED));
                 ui.add_space(SPACE_3);
-                ui.horizontal(|ui| {
-                    if ui.add(plain("Close anyway")).clicked() {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add(plain(tr("Close anyway"))).clicked() {
                         choice = 1;
                     }
-                    if ui.add(plain("Keep open")).clicked() {
+                    if ui.add(plain(tr("Keep open"))).clicked() {
                         choice = 2;
                     }
                 });
@@ -4578,16 +4584,12 @@ impl App {
             let (title, body, one) = match confirm {
                 Confirm::CloseTab(id) => {
                     let name = self.docs.iter().find(|d| d.id == *id).map(|d| d.title.clone()).unwrap_or_default();
-                    ("Save changes?".to_string(), format!("{name} has changes that aren't saved."), true)
+                    (tr("Save changes?").to_string(), fill("{name} has changes that aren't saved.", &[("name", &name)]), true)
                 }
                 Confirm::Quit | Confirm::Wait | Confirm::Signed(_) => {
                     let k = self.unsaved();
-                    let body = if k == 1 {
-                        "1 document has changes that aren't saved.".to_string()
-                    } else {
-                        format!("{k} documents have changes that aren't saved.")
-                    };
-                    ("Save changes?".to_string(), body, k == 1)
+                    let body = count("{n} documents have changes that aren't saved.", k, &[]);
+                    (tr("Save changes?").to_string(), body, k == 1)
                 }
             };
             let mut choice = 0;
@@ -4596,14 +4598,14 @@ impl App {
                 ui.label(RichText::new(title).font(theme::title()));
                 ui.label(RichText::new(body).font(theme::body()).color(INK_MUTED));
                 ui.add_space(SPACE_3);
-                ui.horizontal(|ui| {
-                    if ui.add(primary(if one { "Save" } else { "Save all" })).clicked() {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add(primary(if one { tr("Save||button") } else { tr("Save all||button") })).clicked() {
                         choice = 1;
                     }
-                    if ui.add(plain("Discard")).clicked() {
+                    if ui.add(plain(tr("Discard||button: the changes"))).clicked() {
                         choice = 2;
                     }
-                    if ui.add(plain("Cancel")).clicked() {
+                    if ui.add(plain(tr("Cancel"))).clicked() {
                         choice = 3;
                     }
                 });
@@ -4657,9 +4659,9 @@ impl App {
             let mut choice = 0;
             let modal = egui::Modal::new(Id::unique("password")).frame(theme::modal_frame()).show(ctx, |ui| {
                 ui.set_width(340.0);
-                ui.label(RichText::new("Password needed").font(theme::title()));
+                ui.label(RichText::new(tr("Password needed")).font(theme::title()));
                 let name: String = name.chars().take(120).collect();
-                let note = if *wrong { format!("That password didn't open {name}.") } else { format!("{name} is locked.") };
+                let note = if *wrong { fill("That password didn't open {name}.", &[("name", &name)]) } else { fill("{name} is locked.", &[("name", &name)]) };
                 ui.label(RichText::new(note).font(theme::body()).color(if *wrong { DANGER } else { INK_MUTED }));
                 let field = ui.add(egui::TextEdit::singleline(text).password(true).desired_width(f32::INFINITY));
                 menu::edit(&field, text, true);
@@ -4670,11 +4672,11 @@ impl App {
                     choice = 1;
                 }
                 ui.add_space(SPACE_3);
-                ui.horizontal(|ui| {
-                    if ui.add(primary("Open")).clicked() {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add(primary(tr("Open||button"))).clicked() {
                         choice = 1;
                     }
-                    if ui.add(plain("Cancel")).clicked() {
+                    if ui.add(plain(tr("Cancel"))).clicked() {
                         choice = 2;
                     }
                 });
@@ -5268,9 +5270,10 @@ impl eframe::App for App {
         }
 
         let title = match self.docs.get(self.active) {
-            _ if self.books_open && self.book_title.is_empty() => "Books - Shorui".to_string(),
+            _ if self.books_open && self.book_title.is_empty() => format!("{} - Shorui", tr("Books")),
             _ if self.books_open => format!("{} - Shorui", self.book_title),
-            Some(d) => format!("{}{} - Shorui", d.title, if d.unsaved() { " (edited)" } else { "" }),
+            Some(d) if d.unsaved() => format!("{} - Shorui", fill("{title} (edited)", &[("title", &d.title)])),
+            Some(d) => format!("{} - Shorui", d.title),
             None => "Shorui".to_string(),
         };
         if title != self.shown_title {
@@ -5455,6 +5458,76 @@ mod tests {
             all.extend(self.step(vec![button(false)]));
             all.extend(self.step(Vec::new()));
             all
+        }
+    }
+
+    /// The texts that are drawn past the edge of what they stand in, in a window of this size.
+    fn cut_off(b: &mut Bench, size: Vec2) -> Vec<String> {
+        fn look(shape: &egui::Shape, clip: Rect, bad: &mut Vec<String>, texts: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Vec(all) => all.iter().for_each(|s| look(s, clip, bad, texts)),
+                egui::Shape::Text(t) => {
+                    texts.push(t.galley.text().into());
+                    let at = t.visual_bounding_rect();
+                    let seen = at.is_positive() && at.max.y > clip.min.y && at.min.y < clip.max.y;
+                    if seen && (at.min.x < clip.min.x - 1.0 || at.max.x > clip.max.x + 1.0) {
+                        bad.push(format!("{:?} at {at:?} in {clip:?}", t.galley.text()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (mut bad, mut texts) = (Vec::new(), Vec::new());
+        for _ in 0..4 {
+            b.time += 0.5;
+            let screen = Rect::from_min_size(egui::Pos2::ZERO, size);
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(b.time), ..Default::default() };
+            let Bench { app, frame, .. } = b;
+            let mut out = b.ctx.run_ui(input, |ui| {
+                eframe::App::logic(app, &ui.ctx().clone(), frame);
+                eframe::App::ui(app, ui, frame);
+            });
+            bad.clear();
+            out.shapes.iter().for_each(|s| look(&s.shape, s.clip_rect.intersect(screen), &mut bad, &mut texts));
+            out.textures_delta.clear();
+        }
+        assert!(texts.len() > 12, "{size}: {texts:?}");
+        bad
+    }
+
+    /// Longer languages have room: in English nothing is cut off, and in a made-up longer one neither.
+    #[test]
+    fn longer_languages_fit() {
+        for l in words::Lang::ALL.into_iter().chain([words::Lang::Long]) {
+            words::set(l);
+            for size in [vec2(1200.0, 800.0), vec2(820.0, 620.0)] {
+                let mut bad = Vec::new();
+                let mut b = Bench::new(&[]);
+                // Another time for each: what is saved meanwhile by other tests takes away one that it knows.
+                b.app.settings.recent = vec![settings::Recent { path: std::env::current_exe().unwrap(), page: 1, zoom: 1.0, pages: 12, opened: settings::now() - 400_000 - l as u64 * 10_000 - size.x as u64, pinned: false }];
+                b.app.seen.known.lock().unwrap().insert(b.app.settings.recent[0].path.clone(), (true, false));
+                bad.extend(cut_off(&mut b, size));
+                b.app.settings_open = true;
+                bad.extend(cut_off(&mut b, size));
+                drop(b);
+                let mut b = Bench::new(&["a.pdf"]);
+                b.app.settings.editing = true;
+                b.app.sidebar = true;
+                bad.extend(cut_off(&mut b, size));
+                b.app.docs[0].outline = vec![OutlineItem { title: "One".into(), page: Some(0), depth: 0 }];
+                (b.app.docs[0].search_open, b.app.docs[0].query) = (true, "one".into());
+                bad.extend(cut_off(&mut b, size));
+                b.act(Action::Crop(None));
+                bad.extend(cut_off(&mut b, size));
+                for ask in [Confirm::Quit, Confirm::Wait, Confirm::Signed(1), Confirm::CloseTab(1)] {
+                    b.app.confirm = Some(ask);
+                    bad.extend(cut_off(&mut b, size));
+                }
+                b.app.confirm = None;
+                (b.app.update, b.app.update_popup) = (Update::Available("9.9.9".into()), true);
+                bad.extend(cut_off(&mut b, size));
+                assert!(bad.is_empty(), "{l:?} {size}: {bad:#?}");
+            }
         }
     }
 

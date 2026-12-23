@@ -166,8 +166,6 @@ const MOST_NOTES: usize = 16 << 20;
 const BUSY: &str = key("Another program is holding Shorui's files. Try again in a moment.");
 /// `keep_damaged` found all its names taken: nothing more can be kept aside, so nothing is written over.
 const FULL: &str = key("Shorui has kept 1000 damaged copies of this in its folder and can't keep more. Move some of the \"damaged\" files out of it, then try again.");
-/// What `render.rs` says of a PDF with it.
-const SECURED: &str = key("It uses a kind of protection Shorui can't open.");
 /// Says that `shelf-check.json` is there but isn't a check Shorui can read.
 const CHECK_DAMAGED: &str = "damaged check";
 
@@ -847,7 +845,7 @@ fn merge(base: &Notes, mine: &Notes, theirs: &Notes) -> Notes {
 pub fn unopened(path: &Path, why: &str) {
     let gone = || words::is(why, book::GONE) || files::open(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
     // They are fine, and only not for Shorui, or not without their password.
-    let locked = why == "password" || [crate::convert::from_text::LOCKED, book::PROTECTED, SECURED].iter().any(|k| words::is(why, k));
+    let locked = why == "password" || [crate::convert::from_text::LOCKED, book::PROTECTED, crate::render::SECURED].iter().any(|k| words::is(why, k));
     if !locked && !gone() {
         shorui_problems::unreadable();
     }

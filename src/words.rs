@@ -321,8 +321,14 @@ pub fn json(l: Lang) -> String {
 
 /// A shortcut as the keys are called on that language's keyboard: Strg+S.
 pub fn keys(shortcut: &str) -> String {
-    let named = shortcut.replace("Ctrl", tr("Ctrl||key")).replace("Shift", tr("Shift||key"));
+    let named = shortcut.replace("Ctrl", tr("Ctrl||key")).replace("Shift", tr("Shift||key")).replace("Enter", tr("Enter||key"));
     if named == "Del" { tr("Del||key").into() } else { named }
+}
+
+/// Whole sentences, one after the other. Those left empty don't count.
+pub fn sentences(all: &[&str]) -> String {
+    let all: Vec<_> = all.iter().copied().filter(|s| !s.is_empty()).collect();
+    all.join(if matches!(lang(), Lang::Zh | Lang::Ja) { "" } else { " " })
 }
 
 const META: &str = "<meta charset=\"utf-8\">";

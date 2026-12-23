@@ -1,7 +1,31 @@
 {
+  "All {n} pages": [
+    "All {n} page",
+    "All {n} pages"
+  ],
   "Convert {n} files": [
     "Convert {n} file",
     "Convert {n} files"
+  ],
+  "Delete {n} pages": [
+    "Delete {n} page",
+    "Delete {n} pages"
+  ],
+  "Delete {n} selected pages": [
+    "Delete {n} selected page",
+    "Delete {n} selected pages"
+  ],
+  "Deleted {n} pages.": [
+    "Deleted {n} page.",
+    "Deleted {n} pages."
+  ],
+  "Extract {n} pages": [
+    "Extract {n} page",
+    "Extract {n} pages"
+  ],
+  "Extracted {n} pages.": [
+    "Extracted {n} page.",
+    "Extracted {n} pages."
   ],
   "In the daily backup and missing here — {n} books": [
     "In the daily backup and missing here — {n} book",
@@ -11,6 +35,22 @@
     "In the last save and missing here — {n} book",
     "In the last save and missing here — {n} books"
   ],
+  "Nothing was marked, as {n} of these pages are still being read. Try again in a moment.": [
+    "Nothing was marked, as {n} of these pages is still being read. Try again in a moment.",
+    "Nothing was marked, as {n} of these pages are still being read. Try again in a moment."
+  ],
+  "Rotate {n} selected pages left": [
+    "Rotate {n} selected page left",
+    "Rotate {n} selected pages left"
+  ],
+  "Rotate {n} selected pages right": [
+    "Rotate {n} selected page right",
+    "Rotate {n} selected pages right"
+  ],
+  "Sent {n} pages to the printer.": [
+    "Sent {n} page to the printer.",
+    "Sent {n} pages to the printer."
+  ],
   "Visible now — {n} books": [
     "Visible now — {n} book",
     "Visible now — {n} books"
@@ -18,6 +58,18 @@
   "{n} books are on your Kindle. Eject it in Windows before you unplug it.": [
     "The book is on your Kindle. Eject it in Windows before you unplug it.",
     "{n} books are on your Kindle. Eject it in Windows before you unplug it."
+  ],
+  "{n} chosen pages": [
+    "{n} chosen page",
+    "{n} chosen pages"
+  ],
+  "{n} days ago": [
+    "{n} day ago",
+    "{n} days ago"
+  ],
+  "{n} documents have changes that aren't saved.": [
+    "{n} document has changes that aren't saved.",
+    "{n} documents have changes that aren't saved."
   ],
   "{n} files converted, {bad} not. Ctrl+E shows why.": [
     "{n} file converted, {bad} not. Ctrl+E shows why.",
@@ -35,6 +87,18 @@
     "{n} file couldn't be added: {why}",
     "{n} files couldn't be added. The first: {why}"
   ],
+  "{n} h ago": [
+    "{n} h ago",
+    "{n} h ago"
+  ],
+  "{n} min ago": [
+    "{n} min ago",
+    "{n} min ago"
+  ],
+  "{n} months ago": [
+    "{n} month ago",
+    "{n} months ago"
+  ],
   "{n} new books.": [
     "One new book.",
     "{n} new books."
@@ -47,9 +111,25 @@
     "{n} page left",
     "{n} pages left"
   ],
+  "{n} pages stay as they are, because less than 1 cm of them would be left.": [
+    "{n} page stays as it is, because less than 1 cm of it would be left.",
+    "{n} pages stay as they are, because less than 1 cm of them would be left."
+  ],
   "{n} places": [
     "{n} place",
     "{n} places"
+  ],
+  "{n} results": [
+    "{n} result",
+    "{n} results"
+  ],
+  "{n} so far": [
+    "{n} so far",
+    "{n} so far"
+  ],
+  "{n} so far, reading page {page}": [
+    "{n} so far, reading page {page}",
+    "{n} so far, reading page {page}"
   ],
   "{n} times": [
     "{n} time",
