@@ -592,7 +592,7 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
             *s.open.lock().unwrap_or_else(|e| e.into_inner()) = None;
             Ok(Value::Null)
         }
-        "pdf-text" | "pdf-find" | "pdf-edit" | "pdf-undo" | "pdf-redo" | "pdf-keep" => s.pdf(id)?.ask(what, v),
+        "pdf-text" | "pdf-find" | "pdf-edit" | "pdf-undo" | "pdf-redo" | "pdf-keep" | "pdf-cropped" => s.pdf(id)?.ask(what, v),
         "pdf-copy" => {
             let (name, of) = lib.find(id).map(|e| (e.title, e.path)).unwrap_or_default();
             let name = if v["pages"].is_array() { fill("{name} (pages)||name for a file with some pages of a PDF", &[("name", &name)]) } else { name };
@@ -871,6 +871,58 @@ mod tests {
             assert!(edited.is_file());
             let (again, ..) = (Shared::new(dir.join("books"), |_| ()),);
             assert_eq!(pages(open(&again, &ids[0]).unwrap()), 2);
+        }
+
+        /// Hidden edges and empty pages, as the page asks for them.
+        #[test]
+        #[ignore = "see pdfs_on_the_shelf"]
+        fn pages_are_cropped_and_put_in() {
+            let (s, dir, ids, _told) = shelf("crop", &[("a.pdf", made(4))]);
+            let first = open(&s, &ids[0]).unwrap();
+            assert_eq!(first["pdf"]["seen"], 0);
+            let ask = |what: &str, mut v: Value| {
+                v["id"] = json!(ids[0]);
+                api(&s, what, &v)
+            };
+            let edit = |v: Value| ask("pdf-edit", v);
+            let hidden = || ask("pdf-cropped", json!({"pages": [0, 1, 2, 3, 4, 5, 900]})).unwrap();
+            let sizes = |v: &Value| v["sizes"].as_array().unwrap().iter().map(|s| [s[0].as_f64().unwrap().round() as i32, s[1].as_f64().unwrap().round() as i32]).collect::<Vec<_>>();
+            assert_eq!(hidden(), json!([]));
+
+            let v = edit(json!({"do": "crop", "page": 1, "frame": [50, 60, 250, 360], "pages": [1, 2], "seen": 0})).unwrap();
+            assert_eq!(sizes(&v), [[400, 600], [200, 300], [200, 300], [403, 600]]);
+            assert!(v["undo"] == true && v["changed"] == true && v["said"].is_null() && v["seen"] == 1);
+            assert_eq!(hidden(), json!([1, 2]));
+            // Nothing is changed, and that is said.
+            let v = edit(json!({"do": "crop", "page": 0, "frame": [0, 0, 400, 600], "pages": [0]})).unwrap();
+            assert!(v["said"].as_str().is_some_and(|s| !s.is_empty()) && v["undo"].is_null() && v["sizes"].is_null());
+            // Some pages stay as they are: that is said besides the note.
+            let v = edit(json!({"do": "crop", "page": 0, "frame": [190, 10, 390, 590], "pages": [0, 1]})).unwrap();
+            assert!(v["said"].as_str().is_some_and(|s| s.len() > v["note"].as_str().unwrap().len()) && sizes(&v)[..2] == [[200, 580], [200, 300]]);
+            ask("pdf-undo", json!({})).unwrap();
+
+            // An empty page as large as the cropped one, and a change that was meant for the pages before it.
+            let v = edit(json!({"do": "blank", "page": 1, "after": false})).unwrap();
+            assert_eq!(sizes(&v), [[400, 600], [200, 300], [200, 300], [200, 300], [403, 600]]);
+            let seen = v["seen"].as_u64().unwrap();
+            let v = edit(json!({"do": "uncrop", "pages": [1], "seen": seen - 1})).unwrap();
+            assert_eq!(sizes(&v)[1..4], [[200, 300], [401, 600], [200, 300]]);
+            assert_eq!(hidden(), json!([3]));
+            // It is in the copy, and so when the PDF is opened again.
+            ask("pdf-keep", json!({})).unwrap();
+            let again = Shared::new(dir.join("books"), |_| ());
+            let v = open(&again, &ids[0]).unwrap();
+            assert_eq!((pages(v), api(&again, "pdf-cropped", &json!({"id": ids[0], "pages": [1, 2, 3]})).unwrap()), (5, json!([3])));
+
+            // Pages that aren't there, and numbers that are none.
+            for v in [json!({"do": "crop", "page": 0, "frame": [9, 9, 99, 99], "pages": [77]}), json!({"do": "crop", "page": 77, "frame": [9, 9, 99, 99], "pages": [0]}), json!({"do": "uncrop", "pages": [77]}), json!({"do": "blank", "page": 77}), json!({"do": "crop", "page": 0, "frame": [9, 9, null, 99], "pages": [0]})] {
+                assert!(edit(v.clone()).is_err(), "{v}");
+            }
+            assert!(ask("pdf-cropped", json!({"pages": ["1"]})).is_err());
+            for _ in 0..3 {
+                ask("pdf-undo", json!({})).unwrap();
+            }
+            assert_eq!(hidden(), json!([]));
         }
 
         #[test]
