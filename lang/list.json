@@ -1,0 +1,5788 @@
+{
+  "\"{title}\" isn't the file you changed on the shelf any more. The one with your changes stays beside the new one.": {
+    "at": [
+      "src/books/serve.rs:250"
+    ],
+    "places": {
+      "title": "title of a book"
+    }
+  },
+  "A PDF can't be without pages.": {
+    "at": [
+      "ui/reader.js:1018"
+    ]
+  },
+  "A chapter you changed has no place in this file, so no copy was made.": {
+    "at": [
+      "src/books/edit.rs:354"
+    ]
+  },
+  "A comic can't be without pages.": {
+    "at": [
+      "src/books/edit.rs:294",
+      "ui/reader.js:1018"
+    ]
+  },
+  "A fast PDF reader and editor, and a bookshelf.": {
+    "at": [
+      "installer/src/main.rs:412"
+    ]
+  },
+  "A file in the OCR pack didn't match its checksum.": {
+    "at": [
+      "src/neural.rs:268"
+    ]
+  },
+  "A file with some of them was damaged, so Shorui began a new one. The damaged one was kept beside it.": {
+    "at": [
+      "problems/src/problem_list.rs:60"
+    ]
+  },
+  "A new version is available.": {
+    "at": [
+      "src/app.rs:4308"
+    ]
+  },
+  "A page with your text is missing. Try again.": {
+    "at": [
+      "src/books/edit.rs:327"
+    ]
+  },
+  "A picture in this file can't be read.": {
+    "at": [
+      "src/convert/work.rs:411"
+    ]
+  },
+  "About": {
+    "at": [
+      "ui/shelf.js:481"
+    ],
+    "room": "heading, one line"
+  },
+  "About||heading: about Shorui": {
+    "at": [
+      "src/app.rs:4344"
+    ],
+    "hint": "heading: about Shorui"
+  },
+  "Add": {
+    "at": [
+      "ui/reader.js:860"
+    ],
+    "room": "button, one line"
+  },
+  "Add a book to keep a copy here, or add a folder to read its files where they are.": {
+    "at": [
+      "ui/shelf.js:98"
+    ]
+  },
+  "Add a desktop shortcut": {
+    "at": [
+      "installer/src/main.rs:893"
+    ]
+  },
+  "Add a folder": {
+    "at": [
+      "ui/shelf.js:90",
+      "ui/shelf.js:273",
+      "ui/shelf.js:373"
+    ],
+    "room": "button, one line; menu entry, one line"
+  },
+  "Add a note": {
+    "at": [
+      "ui/reader.js:474",
+      "ui/reader.js:1457"
+    ]
+  },
+  "Add a note here": {
+    "at": [
+      "ui/reader.js:950",
+      "ui/reader.js:1434"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Add a paragraph after this one": {
+    "at": [
+      "ui/reader.js:1205"
+    ]
+  },
+  "Add books": {
+    "at": [
+      "ui/shelf.js:42",
+      "ui/shelf.js:89",
+      "ui/shelf.js:373"
+    ],
+    "room": "button, one line"
+  },
+  "Add files": {
+    "at": [
+      "src/convert/window.rs:289"
+    ],
+    "room": "button, one line"
+  },
+  "Add note": {
+    "at": [
+      "src/app.rs:4474"
+    ]
+  },
+  "Add note here": {
+    "at": [
+      "src/app.rs:767"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Added here": {
+    "at": [
+      "ui/shelf.js:137"
+    ],
+    "room": "under the cover of a book, one short line"
+  },
+  "Adding books: {n} of {all}": {
+    "at": [
+      "ui/shelf.js:342"
+    ],
+    "places": {
+      "all": "how many there are in all",
+      "n": "how many so far"
+    }
+  },
+  "Adding shortcuts": {
+    "at": [
+      "installer/src/main.rs:343"
+    ]
+  },
+  "Adding uninstaller": {
+    "at": [
+      "installer/src/main.rs:332"
+    ]
+  },
+  "Add||button: the note": {
+    "at": [
+      "src/app.rs:4485"
+    ],
+    "hint": "button: the note",
+    "room": "button, one line"
+  },
+  "Alignment": {
+    "at": [
+      "ui/reader.js:1648"
+    ],
+    "room": "short label before choices or a slider"
+  },
+  "All books": {
+    "at": [
+      "ui/reader.js:179",
+      "ui/reader.js:324",
+      "ui/reader.js:1447",
+      "ui/reader.js:1480",
+      "ui/shelf.js:197",
+      "ui/shelf.js:402"
+    ],
+    "room": "menu entry, one line; heading, one line"
+  },
+  "All pages": {
+    "at": [
+      "ui/reader.js:1438"
+    ],
+    "room": "menu entry, one line"
+  },
+  "All reading settings": {
+    "at": [
+      "ui/reader.js:1479"
+    ]
+  },
+  "All {n} pages": {
+    "at": [
+      "src/crop.rs:148",
+      "ui/reader.js:816"
+    ],
+    "forms": [
+      "All {n} page",
+      "All {n} pages"
+    ],
+    "places": {
+      "n": "how many pages"
+    },
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "All||books": {
+    "at": [
+      "ui/shelf.js:6"
+    ],
+    "hint": "books",
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Also delete settings and bookshelf records": {
+    "at": [
+      "installer/src/main.rs:911"
+    ]
+  },
+  "An earlier setup left something here that isn't a plain file. Check this folder before trying again.": {
+    "at": [
+      "installer/src/main.rs:192"
+    ]
+  },
+  "An ebook as one plain file": {
+    "at": [
+      "src/convert/kinds.rs:72"
+    ]
+  },
+  "An empty note.": {
+    "at": [
+      "ui/reader.js:870"
+    ]
+  },
+  "Android doesn't let Shorui read that folder.": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/MainActivity.kt:396"
+    ]
+  },
+  "Android doesn't let Shorui use it.": {
+    "at": [
+      "src/render.rs:493"
+    ]
+  },
+  "Another Shorui window ended without closing. Settings, Problems has a list of what went wrong.": {
+    "at": [
+      "src/app.rs:4098"
+    ]
+  },
+  "Another Shorui window keeps the list, as only one can. Look there, under Settings, Problems. What goes wrong in this window is in that list too.": {
+    "at": [
+      "src/problem_page.rs:36"
+    ]
+  },
+  "Another program changed this file after you opened it. Save as keeps both.": {
+    "at": [
+      "src/render.rs:1704"
+    ]
+  },
+  "Another program is holding Shorui's files. Try again in a moment.": {
+    "at": [
+      "src/books/library.rs:166"
+    ]
+  },
+  "Any colour": {
+    "at": [
+      "ui/reader.js:1603"
+    ]
+  },
+  "As they are": {
+    "at": [
+      "ui/reader.js:1379"
+    ],
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Ask whoever helps you with Shorui before you write much again.": {
+    "at": [
+      "problems/src/problem_list.rs:60"
+    ]
+  },
+  "Author": {
+    "at": [
+      "ui/shelf.js:7"
+    ],
+    "room": "entry of a small list"
+  },
+  "Auto": {
+    "at": [
+      "ui/reader.js:1631"
+    ],
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Back to the original": {
+    "at": [
+      "ui/reader.js:941",
+      "ui/reader.js:1072"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Back to where you were": {
+    "at": [
+      "ui/reader.js:174",
+      "ui/reader.js:1461"
+    ],
+    "room": "button, one line"
+  },
+  "Backspace||key": {
+    "at": [
+      "ui/lib.js:51"
+    ],
+    "hint": "key",
+    "room": "as printed on the keyboard, a few letters"
+  },
+  "Back||button": {
+    "at": [
+      "src/problem_page.rs:80"
+    ],
+    "hint": "button",
+    "room": "button, one line"
+  },
+  "Before which page? 1 to {n}": {
+    "at": [
+      "ui/reader.js:1003"
+    ],
+    "places": {
+      "n": "number of the last page"
+    }
+  },
+  "Black": {
+    "at": [
+      "ui/view.js:17"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Black and white the other way round": {
+    "at": [
+      "ui/reader.js:1314"
+    ]
+  },
+  "Blank page added.": {
+    "at": [
+      "src/render.rs:1947",
+      "src/render.rs:2833"
+    ]
+  },
+  "Blank page after": {
+    "at": [
+      "src/app.rs:860",
+      "ui/reader.js:851",
+      "ui/reader.js:998"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Blank page before": {
+    "at": [
+      "src/app.rs:857",
+      "ui/reader.js:850",
+      "ui/reader.js:998"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Bold": {
+    "at": [
+      "ui/reader.js:1203",
+      "ui/reader.js:1203",
+      "ui/view.js:40"
+    ],
+    "room": "short label before choices or a slider"
+  },
+  "Book page": {
+    "at": [
+      "ui/view.js:249"
+    ]
+  },
+  "Bookmark": {
+    "at": [
+      "ui/reader.js:1436",
+      "ui/reader.js:1458"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Bookmark removed.": {
+    "at": [
+      "ui/reader.js:502"
+    ]
+  },
+  "Bookmark this page": {
+    "at": [
+      "ui/reader.js:168"
+    ]
+  },
+  "Bookmarks": {
+    "at": [
+      "ui/reader.js:519"
+    ],
+    "room": "tab beside others: one short word"
+  },
+  "Books": {
+    "at": [
+      "src/app.rs:1640",
+      "src/app.rs:2385",
+      "src/app.rs:2754",
+      "src/app.rs:3358",
+      "src/app.rs:3362",
+      "src/app.rs:3511",
+      "src/app.rs:5273",
+      "ui/main.js:81",
+      "ui/reader.js:1543",
+      "ui/reader.js:1661"
+    ],
+    "room": "button, name of a view and entry of a list, one or two words"
+  },
+  "Books need Microsoft's WebView2, which is missing on this PC.": {
+    "at": [
+      "src/app.rs:1730"
+    ]
+  },
+  "Books stay where they are on your PC. Copy-protected ones only open in the shop's own app.": {
+    "at": [
+      "ui/shelf.js:374"
+    ]
+  },
+  "Books you add are copied. Those in a folder stay where they are. Copy-protected ones only open in the shop's own app.": {
+    "at": [
+      "ui/shelf.js:374"
+    ]
+  },
+  "Books, PDFs and documents": {
+    "at": [
+      "src/app.rs:1640"
+    ]
+  },
+  "Bookshelf": {
+    "at": [
+      "ui/shelf.js:93",
+      "ui/shelf.js:93"
+    ]
+  },
+  "Book||as it is in the book": {
+    "at": [
+      "ui/reader.js:1648",
+      "ui/reader.js:1651"
+    ],
+    "hint": "as it is in the book",
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Book||file name": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/Native.kt:186",
+      "android/app/src/main/java/io/github/invictus1/shorui/Native.kt:191"
+    ],
+    "hint": "file name",
+    "room": "part of a file's name: none of \\ / : * ? \" < > |"
+  },
+  "Book||kind of file, as Windows lists it": {
+    "at": [
+      "installer/src/main.rs:397"
+    ],
+    "hint": "kind of file, as Windows lists it",
+    "room": "kind of file, as Windows lists it, short"
+  },
+  "Brightness": {
+    "at": [
+      "ui/reader.js:1409",
+      "ui/reader.js:1423"
+    ]
+  },
+  "Brightness, and pages side by side": {
+    "at": [
+      "ui/reader.js:1544"
+    ],
+    "room": "button, one line"
+  },
+  "B||letter on the button for bold": {
+    "at": [
+      "ui/reader.js:1203"
+    ],
+    "hint": "letter on the button for bold",
+    "room": "one letter"
+  },
+  "Can't change this page. {why}": {
+    "at": [
+      "src/app.rs:2080"
+    ],
+    "places": {
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "Can't create the shortcut. {why}": {
+    "at": [
+      "installer/src/main.rs:349"
+    ],
+    "places": {
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "Can't create {folder}. {why}": {
+    "at": [
+      "src/neural.rs:219",
+      "installer/src/main.rs:316"
+    ],
+    "places": {
+      "folder": "path of a folder",
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "Can't delete every page.": {
+    "at": [
+      "src/app.rs:2734"
+    ]
+  },
+  "Can't extract. {why}": {
+    "at": [
+      "src/render.rs:1639",
+      "src/render_pages.rs:240",
+      "src/render_pages.rs:247"
+    ],
+    "places": {
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "Can't find pdfium.dll.": {
+    "at": [
+      "src/convert/from_pdf/mod.rs:52"
+    ]
+  },
+  "Can't get the update's signature. Try again.": {
+    "at": [
+      "src/updates.rs:280"
+    ]
+  },
+  "Can't insert that file. {why}": {
+    "at": [
+      "src/render.rs:1982"
+    ],
+    "places": {
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "Can't install.": {
+    "at": [
+      "installer/src/main.rs:972"
+    ],
+    "room": "heading of the small setup window, about 30 letters"
+  },
+  "Can't load ONNX Runtime. {why}": {
+    "at": [
+      "src/neural.rs:326"
+    ],
+    "places": {
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "Can't load pdfium.dll. {why}": {
+    "at": [
+      "src/convert/from_pdf/mod.rs:56"
+    ],
+    "places": {
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "Can't load {file}. {why}": {
+    "at": [
+      "src/render.rs:1146"
+    ],
+    "places": {
+      "file": "name of a file",
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "Can't open this file.": {
+    "at": [
+      "src/app.rs:3543"
+    ]
+  },
+  "Can't print. {why}": {
+    "at": [
+      "src/render.rs:1665"
+    ],
+    "places": {
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "Can't reach GitHub.": {
+    "at": [
+      "src/updates.rs:159"
+    ]
+  },
+  "Can't read the download.": {
+    "at": [
+      "src/neural.rs:263"
+    ]
+  },
+  "Can't read the uninstaller. {why}": {
+    "at": [
+      "installer/src/main.rs:336"
+    ],
+    "places": {
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "Can't read the update. {why}": {
+    "at": [
+      "src/updates.rs:270"
+    ],
+    "places": {
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "Can't register Shorui. {why}": {
+    "at": [
+      "installer/src/main.rs:356"
+    ],
+    "places": {
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "Can't remove {file}. {why}": {
+    "at": [
+      "installer/src/main.rs:488"
+    ],
+    "places": {
+      "file": "name of a file",
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "Can't remove.": {
+    "at": [
+      "installer/src/main.rs:972"
+    ],
+    "room": "heading of the small setup window, about 30 letters"
+  },
+  "Can't save the update. {why}": {
+    "at": [
+      "src/updates.rs:252"
+    ],
+    "places": {
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "Can't save. {why}": {
+    "at": [
+      "src/app.rs:2117"
+    ],
+    "places": {
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "Can't write {file}. {why}": {
+    "at": [
+      "installer/src/main.rs:150",
+      "installer/src/main.rs:272",
+      "installer/src/main.rs:1059"
+    ],
+    "places": {
+      "file": "name of a file",
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "Cancel": {
+    "at": [
+      "src/app.rs:4489",
+      "src/app.rs:4538",
+      "src/app.rs:4608",
+      "src/app.rs:4679",
+      "src/crop.rs:165",
+      "installer/src/main.rs:920",
+      "ui/reader.js:62",
+      "ui/reader.js:315",
+      "ui/reader.js:804",
+      "ui/reader.js:860",
+      "ui/reader.js:906",
+      "ui/reader.js:1208",
+      "ui/reader.js:1209",
+      "ui/reader.js:1317",
+      "ui/shelf.js:246"
+    ],
+    "room": "button, one line"
+  },
+  "Categories": {
+    "at": [
+      "ui/shelf.js:198",
+      "ui/shelf.js:434"
+    ],
+    "room": "heading, one line; menu entry, one line"
+  },
+  "Categories and folders": {
+    "at": [
+      "ui/shelf.js:38",
+      "ui/shelf.js:40"
+    ]
+  },
+  "Category removed. The books are still on the shelf.": {
+    "at": [
+      "ui/shelf.js:215"
+    ]
+  },
+  "Change the text": {
+    "at": [
+      "ui/reader.js:1069",
+      "ui/reader.js:1400"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Check for updates": {
+    "at": [
+      "src/app.rs:4318"
+    ],
+    "room": "button, one line"
+  },
+  "Check for updates when Shorui starts": {
+    "at": [
+      "src/app.rs:4299"
+    ]
+  },
+  "Check that the disk isn't full, that the file isn't read-only or open in another program, and that a printer is on.": {
+    "at": [
+      "problems/src/problem_list.rs:54"
+    ]
+  },
+  "Check that the disk isn't full.": {
+    "at": [
+      "problems/src/problem_list.rs:56",
+      "problems/src/problem_list.rs:67"
+    ]
+  },
+  "Check that the disk isn't full. An antivirus may also have taken the file away.": {
+    "at": [
+      "problems/src/problem_list.rs:74"
+    ]
+  },
+  "Check that the disk isn't full. An antivirus or a backup program may have been using the file.": {
+    "at": [
+      "problems/src/problem_list.rs:59",
+      "problems/src/problem_list.rs:63"
+    ]
+  },
+  "Check the internet connection and try again.": {
+    "at": [
+      "problems/src/problem_list.rs:65",
+      "problems/src/problem_list.rs:73"
+    ]
+  },
+  "Check the internet connection, then try again.": {
+    "at": [
+      "problems/src/problem_list.rs:69"
+    ]
+  },
+  "Checking the download": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/Updater.kt:241"
+    ]
+  },
+  "Checking||for a new version": {
+    "at": [
+      "src/app.rs:4311"
+    ],
+    "hint": "for a new version",
+    "room": "button, one line"
+  },
+  "Choose a folder that isn't a link.": {
+    "at": [
+      "installer/src/main.rs:313"
+    ]
+  },
+  "Choose what Shorui opens": {
+    "at": [
+      "src/app.rs:4286"
+    ],
+    "room": "button, one line"
+  },
+  "Cleaning up": {
+    "at": [
+      "installer/src/main.rs:520"
+    ]
+  },
+  "Clear list": {
+    "at": [
+      "src/app.rs:3386",
+      "src/app.rs:3391"
+    ],
+    "room": "button, one line"
+  },
+  "Clear recent files": {
+    "at": [
+      "src/app.rs:3518"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Click a paragraph to change it": {
+    "at": [
+      "ui/reader.js:1166"
+    ],
+    "room": "in a bar beside buttons, one line"
+  },
+  "Click pages to change them": {
+    "at": [
+      "ui/reader.js:1022"
+    ],
+    "room": "in a bar beside buttons, one line"
+  },
+  "Click to fit again": {
+    "at": [
+      "ui/reader.js:1391"
+    ]
+  },
+  "Close": {
+    "at": [
+      "src/app.rs:2798",
+      "src/convert/window.rs:318",
+      "installer/src/main.rs:864",
+      "installer/src/main.rs:962",
+      "installer/src/main.rs:966",
+      "installer/src/main.rs:979",
+      "ui/shelf.js:316",
+      "android/app/src/main/java/io/github/invictus1/shorui/MainActivity.kt:362"
+    ],
+    "room": "menu entry and button, one line"
+  },
+  "Close Shorui and open it again to finish removing the previous engine.": {
+    "at": [
+      "src/neural.rs:224"
+    ]
+  },
+  "Close Shorui and open it again.": {
+    "at": [
+      "problems/src/problem_list.rs:44"
+    ]
+  },
+  "Close Shorui and open it again. Another program may have been using the file.": {
+    "at": [
+      "problems/src/problem_list.rs:57"
+    ]
+  },
+  "Close anyway": {
+    "at": [
+      "src/app.rs:4568"
+    ],
+    "room": "button, one line"
+  },
+  "Close find": {
+    "at": [
+      "src/app.rs:3054"
+    ]
+  },
+  "Close others": {
+    "at": [
+      "src/app.rs:2801"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Close settings": {
+    "at": [
+      "ui/reader.js:1541"
+    ]
+  },
+  "Close this window and open Shorui normally, without Run as administrator. This also applies to setup and removal.": {
+    "at": [
+      "src/main.rs:31",
+      "installer/src/main.rs:1160"
+    ]
+  },
+  "Close to the right": {
+    "at": [
+      "src/app.rs:2804"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Coloured text": {
+    "at": [
+      "ui/reader.js:1469",
+      "ui/reader.js:1617"
+    ],
+    "room": "menu entry, one line; short label before choices or a slider"
+  },
+  "Comfortable": {
+    "at": [
+      "ui/reader.js:1645"
+    ],
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Compare": {
+    "at": [
+      "ui/shelf.js:319"
+    ],
+    "room": "button, one line"
+  },
+  "Compare bookshelves": {
+    "at": [
+      "ui/shelf.js:309"
+    ],
+    "room": "heading, one line"
+  },
+  "Contents": {
+    "at": [
+      "ui/reader.js:519",
+      "ui/reader.js:1459"
+    ],
+    "room": "tab beside others: one short word"
+  },
+  "Contents, bookmarks and notes": {
+    "at": [
+      "ui/reader.js:180"
+    ]
+  },
+  "Continue reading": {
+    "at": [
+      "ui/shelf.js:400",
+      "ui/shelf.js:432"
+    ],
+    "room": "button and heading, one line"
+  },
+  "Controls": {
+    "at": [
+      "ui/reader.js:1545"
+    ],
+    "room": "heading, one line"
+  },
+  "Convert": {
+    "at": [
+      "src/app.rs:823",
+      "src/app.rs:3484",
+      "src/convert/window.rs:311",
+      "ui/shelf.js:435"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Convert files": {
+    "at": [
+      "src/app.rs:2853",
+      "src/app.rs:3514",
+      "src/convert/window.rs:287"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Convert these books": {
+    "at": [
+      "ui/shelf.js:191",
+      "ui/shelf.js:201"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Convert {n} files": {
+    "at": [
+      "src/convert/window.rs:311"
+    ],
+    "forms": [
+      "Convert {n} file",
+      "Convert {n} files"
+    ],
+    "places": {
+      "n": "how many files"
+    },
+    "room": "button, one line"
+  },
+  "Converting a file": {
+    "at": [
+      "problems/src/problem_list.rs:51",
+      "problems/src/problem_list.rs:52"
+    ]
+  },
+  "Copied.": {
+    "at": [
+      "src/app.rs:1878",
+      "src/problem_page.rs:122",
+      "ui/reader.js:448",
+      "android/app/src/main/java/io/github/invictus1/shorui/MainActivity.kt:295"
+    ]
+  },
+  "Copies awaiting recovery — {n}": {
+    "at": [
+      "ui/shelf.js:314"
+    ],
+    "places": {
+      "n": "how many books or copies"
+    }
+  },
+  "Copy": {
+    "at": [
+      "src/app.rs:717",
+      "src/menu.rs:185",
+      "ui/reader.js:475",
+      "ui/reader.js:492",
+      "ui/reader.js:870",
+      "ui/reader.js:895",
+      "ui/reader.js:1433",
+      "ui/reader.js:1457"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Copy file path": {
+    "at": [
+      "src/app.rs:876"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Copy link address": {
+    "at": [
+      "src/app.rs:748"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Copy note text": {
+    "at": [
+      "src/app.rs:756"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Copy report": {
+    "at": [
+      "src/problem_page.rs:121",
+      "ui/shelf.js:532"
+    ],
+    "room": "button, one line"
+  },
+  "Copy these books to a Kindle": {
+    "at": [
+      "ui/shelf.js:192",
+      "ui/shelf.js:202"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Copy to a Kindle": {
+    "at": [
+      "ui/shelf.js:436"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Copying": {
+    "at": [
+      "problems/src/problem_list.rs:79"
+    ]
+  },
+  "Copying PDF engine": {
+    "at": [
+      "installer/src/main.rs:325"
+    ]
+  },
+  "Copying Shorui": {
+    "at": [
+      "installer/src/main.rs:320"
+    ]
+  },
+  "Copying to your Kindle: {n} of {all}": {
+    "at": [
+      "ui/shelf.js:257"
+    ],
+    "places": {
+      "all": "how many there are in all",
+      "n": "how many so far"
+    }
+  },
+  "Copying {title} to your Kindle": {
+    "at": [
+      "ui/shelf.js:257"
+    ],
+    "places": {
+      "title": "title of a book"
+    }
+  },
+  "Copy||file name": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/MainActivity.kt:307"
+    ],
+    "hint": "file name",
+    "room": "part of a file's name: none of \\ / : * ? \" < > |"
+  },
+  "Creating folder": {
+    "at": [
+      "installer/src/main.rs:311"
+    ]
+  },
+  "Crop pages": {
+    "at": [
+      "src/app.rs:2973",
+      "ui/reader.js:804",
+      "ui/reader.js:1405"
+    ]
+  },
+  "Cropped.": {
+    "at": [
+      "src/render.rs:1926",
+      "src/render.rs:1927"
+    ]
+  },
+  "Cropping only hides the edges. They stay in the file.": {
+    "at": [
+      "src/crop.rs:140",
+      "ui/reader.js:813"
+    ]
+  },
+  "Crop||button": {
+    "at": [
+      "src/app.rs:851",
+      "src/crop.rs:160",
+      "ui/reader.js:801",
+      "ui/reader.js:848",
+      "ui/reader.js:1014"
+    ],
+    "hint": "button",
+    "room": "menu entry, one line; button, one line"
+  },
+  "Ctrl+D or the ribbon above keeps the page you are on.": {
+    "at": [
+      "ui/reader.js:564"
+    ]
+  },
+  "Ctrl||key": {
+    "at": [
+      "ui/lib.js:51"
+    ],
+    "hint": "key",
+    "room": "as printed on the keyboard, a few letters"
+  },
+  "Cut": {
+    "at": [
+      "src/menu.rs:182"
+    ],
+    "room": "menu entry, one line"
+  },
+  "DOCX, to edit in Word, Google Docs or LibreOffice": {
+    "at": [
+      "src/convert/kinds.rs:74"
+    ]
+  },
+  "Dark": {
+    "at": [
+      "ui/view.js:16"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Default app": {
+    "at": [
+      "src/app.rs:4284"
+    ]
+  },
+  "Delete": {
+    "at": [
+      "ui/reader.js:1017",
+      "ui/reader.js:1315"
+    ]
+  },
+  "Delete all": {
+    "at": [
+      "src/problem_page.rs:124",
+      "ui/shelf.js:533"
+    ],
+    "room": "button, one line"
+  },
+  "Delete page": {
+    "at": [
+      "src/app.rs:869"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Delete this page": {
+    "at": [
+      "src/app.rs:2976"
+    ]
+  },
+  "Delete this paragraph": {
+    "at": [
+      "ui/reader.js:1206"
+    ]
+  },
+  "Delete {n} pages": {
+    "at": [
+      "src/app.rs:869"
+    ],
+    "forms": [
+      "Delete {n} page",
+      "Delete {n} pages"
+    ],
+    "places": {
+      "n": "how many pages"
+    },
+    "room": "menu entry, one line"
+  },
+  "Delete {n} selected pages": {
+    "at": [
+      "src/app.rs:2976"
+    ],
+    "forms": [
+      "Delete {n} selected page",
+      "Delete {n} selected pages"
+    ],
+    "places": {
+      "n": "how many pages"
+    }
+  },
+  "Deleted {n} pages.": {
+    "at": [
+      "src/app.rs:2740"
+    ],
+    "forms": [
+      "Deleted {n} page.",
+      "Deleted {n} pages."
+    ],
+    "places": {
+      "n": "how many pages"
+    }
+  },
+  "Deleted.": {
+    "at": [
+      "src/problem_page.rs:125",
+      "src/problem_page.rs:136",
+      "ui/reader.js:1020",
+      "ui/shelf.js:520",
+      "ui/shelf.js:533"
+    ]
+  },
+  "Dimmed": {
+    "at": [
+      "ui/reader.js:1379"
+    ],
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Dim||brightness": {
+    "at": [
+      "ui/reader.js:1656"
+    ],
+    "hint": "brightness",
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Discard||button: the changes": {
+    "at": [
+      "src/app.rs:4605"
+    ],
+    "hint": "button: the changes",
+    "room": "button, one line"
+  },
+  "Documents, books and pictures": {
+    "at": [
+      "src/convert/window.rs:329"
+    ]
+  },
+  "Done": {
+    "at": [
+      "src/app.rs:4369",
+      "src/problem_page.rs:83",
+      "ui/reader.js:494",
+      "ui/reader.js:746",
+      "ui/reader.js:1168",
+      "ui/reader.js:1211",
+      "ui/reader.js:1317"
+    ],
+    "room": "button, one line"
+  },
+  "Downloading the installer. Shorui closes when it starts.": {
+    "at": [
+      "src/app.rs:4431"
+    ]
+  },
+  "Downloading {done} of {total} MB": {
+    "at": [
+      "src/app.rs:4240"
+    ],
+    "places": {
+      "done": "MB so far",
+      "total": "MB in all"
+    }
+  },
+  "Downloading, {n}%": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/Updater.kt:240"
+    ],
+    "places": {
+      "n": "a number from 0 to 100"
+    }
+  },
+  "Downloading||a new version": {
+    "at": [
+      "src/app.rs:4314",
+      "src/app.rs:4438"
+    ],
+    "hint": "a new version",
+    "room": "button, one line"
+  },
+  "Drag a frame on the page.": {
+    "at": [
+      "src/crop.rs:139",
+      "ui/reader.js:813"
+    ]
+  },
+  "Draw a box": {
+    "at": [
+      "ui/reader.js:1166"
+    ],
+    "room": "beside buttons in a bar on a phone: two or three words"
+  },
+  "Draw a box over a speech bubble": {
+    "at": [
+      "ui/reader.js:1166"
+    ],
+    "room": "in a bar beside buttons, one line"
+  },
+  "Draw||with the pen": {
+    "at": [
+      "src/app.rs:770",
+      "src/app.rs:2985"
+    ],
+    "hint": "with the pen",
+    "room": "menu entry, one line"
+  },
+  "Drop a PDF or a book anywhere": {
+    "at": [
+      "src/app.rs:3355"
+    ],
+    "room": "heading, one line"
+  },
+  "Drop books anywhere": {
+    "at": [
+      "ui/shelf.js:371"
+    ],
+    "room": "heading, one line"
+  },
+  "Drop files here, or click to choose": {
+    "at": [
+      "src/convert/window.rs:338"
+    ],
+    "room": "one line"
+  },
+  "EPUB, MOBI, AZW3, FB2, comics, PDF, Word, PowerPoint, Excel, web pages and text": {
+    "at": [
+      "ui/shelf.js:372"
+    ]
+  },
+  "EPUB, PDF, comics, documents and more": {
+    "at": [
+      "ui/shelf.js:99"
+    ]
+  },
+  "Editing": {
+    "at": [
+      "src/app.rs:798",
+      "src/app.rs:3302",
+      "src/app.rs:4185",
+      "ui/reader.js:927",
+      "ui/reader.js:1564"
+    ],
+    "room": "menu entry, one line; short label before choices or a slider"
+  },
+  "Editing is off.": {
+    "at": [
+      "src/app.rs:2380",
+      "ui/reader.js:933"
+    ]
+  },
+  "Editing is off. Ctrl+Shift+E turns it on.": {
+    "at": [
+      "src/app.rs:2371"
+    ]
+  },
+  "Editing is on. Pages can be changed.": {
+    "at": [
+      "src/app.rs:2380"
+    ]
+  },
+  "Editing is on. The pen starts it. The file itself stays as it is.": {
+    "at": [
+      "ui/reader.js:933"
+    ]
+  },
+  "Editing is on: pages can be moved, turned, cropped and deleted.": {
+    "at": [
+      "ui/reader.js:933"
+    ]
+  },
+  "Editing: rotate, crop, move, insert and delete pages": {
+    "at": [
+      "src/app.rs:2963"
+    ]
+  },
+  "Edit||heading over kinds of files that are good for editing": {
+    "at": [
+      "src/convert/kinds.rs:86"
+    ],
+    "hint": "heading over kinds of files that are good for editing",
+    "room": "heading, one line"
+  },
+  "Enter||key": {
+    "at": [
+      "ui/lib.js:51"
+    ],
+    "hint": "key",
+    "room": "as printed on the keyboard, a few letters"
+  },
+  "Every page as a picture": {
+    "at": [
+      "src/convert/kinds.rs:81"
+    ]
+  },
+  "Every page as a picture, sharper and larger": {
+    "at": [
+      "src/convert/kinds.rs:82"
+    ]
+  },
+  "Extract page": {
+    "at": [
+      "src/app.rs:3299"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Extract this page": {
+    "at": [
+      "src/app.rs:795"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Extract {n} pages": {
+    "at": [
+      "src/app.rs:3299"
+    ],
+    "forms": [
+      "Extract {n} page",
+      "Extract {n} pages"
+    ],
+    "places": {
+      "n": "how many pages"
+    },
+    "room": "menu entry, one line"
+  },
+  "Extracted {n} pages.": {
+    "at": [
+      "src/render.rs:1636"
+    ],
+    "forms": [
+      "Extracted {n} page.",
+      "Extracted {n} pages."
+    ],
+    "places": {
+      "n": "how many pages"
+    }
+  },
+  "File not found": {
+    "at": [
+      "ui/shelf.js:73",
+      "ui/shelf.js:420"
+    ],
+    "room": "under the cover of a book, one short line"
+  },
+  "Files in use or unverified stayed in %LOCALAPPDATA%\\Shorui under {names}. They may contain reading data.": {
+    "at": [
+      "installer/src/forget.rs:267"
+    ],
+    "places": {
+      "names": "names of the files, with commas"
+    }
+  },
+  "File||menu": {
+    "at": [
+      "src/app.rs:819"
+    ],
+    "hint": "menu",
+    "room": "menu entry, one line"
+  },
+  "Fill the screen": {
+    "at": [
+      "ui/reader.js:16"
+    ],
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Fill the window": {
+    "at": [
+      "ui/reader.js:1413",
+      "ui/reader.js:1465",
+      "ui/reader.js:1645"
+    ],
+    "room": "menu entry, one line; one of several choices side by side: one or two short words"
+  },
+  "Fill||fit": {
+    "at": [
+      "ui/reader.js:1655"
+    ],
+    "hint": "fit",
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Find": {
+    "at": [
+      "src/app.rs:773",
+      "src/app.rs:2992",
+      "src/app.rs:3000",
+      "ui/reader.js:519",
+      "ui/reader.js:1437",
+      "ui/reader.js:1460"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Find a book": {
+    "at": [
+      "ui/shelf.js:26",
+      "ui/shelf.js:26"
+    ],
+    "room": "grey text in a small field, one line"
+  },
+  "Find in this PDF": {
+    "at": [
+      "ui/reader.js:1031"
+    ],
+    "room": "grey text in a small field, one line"
+  },
+  "Find in this book": {
+    "at": [
+      "ui/reader.js:181",
+      "ui/reader.js:582"
+    ],
+    "room": "grey text in a small field, one line"
+  },
+  "Find this text": {
+    "at": [
+      "src/app.rs:732"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Finished": {
+    "at": [
+      "ui/shelf.js:6",
+      "ui/shelf.js:73",
+      "ui/shelf.js:421"
+    ],
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Finishing": {
+    "at": [
+      "installer/src/main.rs:358",
+      "installer/src/main.rs:541"
+    ]
+  },
+  "Fit": {
+    "at": [
+      "ui/reader.js:1655"
+    ],
+    "room": "short label before choices or a slider"
+  },
+  "Fit page": {
+    "at": [
+      "src/app.rs:807",
+      "src/app.rs:2935",
+      "src/app.rs:2945",
+      "src/app.rs:4168"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Fit width": {
+    "at": [
+      "src/app.rs:806",
+      "src/app.rs:2932",
+      "src/app.rs:2942",
+      "src/app.rs:4168"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Folders": {
+    "at": [
+      "ui/shelf.js:41",
+      "ui/shelf.js:206"
+    ],
+    "room": "button, one line; heading, one line"
+  },
+  "Font": {
+    "at": [
+      "ui/reader.js:1629",
+      "ui/reader.js:1642"
+    ],
+    "room": "short label before choices or a slider"
+  },
+  "For Kindles, old ones too": {
+    "at": [
+      "src/convert/kinds.rs:71"
+    ]
+  },
+  "For changing the text of books, and the pages of comics and PDFs. Highlights, notes and drawing always work.": {
+    "at": [
+      "ui/reader.js:1565"
+    ]
+  },
+  "For e-readers, phones and the bookshelf": {
+    "at": [
+      "src/convert/kinds.rs:70"
+    ]
+  },
+  "Forget recent files that aren't pinned": {
+    "at": [
+      "src/app.rs:3392"
+    ]
+  },
+  "Free, made by invictus-1. GPLv3 with additional terms, no warranty. Uses PDFium.": {
+    "at": [
+      "src/app.rs:4351"
+    ]
+  },
+  "Full height": {
+    "at": [
+      "ui/reader.js:16"
+    ],
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Full screen": {
+    "at": [
+      "ui/reader.js:186",
+      "ui/reader.js:1446",
+      "ui/reader.js:1478"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Full width": {
+    "at": [
+      "ui/reader.js:16"
+    ],
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Furigana": {
+    "at": [
+      "ui/reader.js:1652"
+    ],
+    "room": "short label before choices or a slider"
+  },
+  "Get WebView2": {
+    "at": [
+      "src/app.rs:1733"
+    ],
+    "room": "button, one line"
+  },
+  "Getting it ready to print.": {
+    "at": [
+      "ui/reader.js:898"
+    ]
+  },
+  "Getting the extra text recognition": {
+    "at": [
+      "problems/src/problem_list.rs:65",
+      "problems/src/problem_list.rs:66",
+      "problems/src/problem_list.rs:67"
+    ]
+  },
+  "Getting {version}. Shorui will close to update.": {
+    "at": [
+      "src/app.rs:4315"
+    ],
+    "places": {
+      "version": "number of a version, like 1.6.0"
+    }
+  },
+  "GitHub answered {code}": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/Updater.kt:279"
+    ],
+    "places": {
+      "code": "a number that names the fault"
+    }
+  },
+  "GitHub couldn't be reached.": {
+    "at": [
+      "problems/src/problem_list.rs:69"
+    ]
+  },
+  "GitHub gave no answer.": {
+    "at": [
+      "src/updates.rs:175"
+    ]
+  },
+  "GitHub had a problem.": {
+    "at": [
+      "problems/src/problem_list.rs:71"
+    ]
+  },
+  "GitHub is busy. Try again in an hour.": {
+    "at": [
+      "src/updates.rs:174"
+    ]
+  },
+  "GitHub is limiting this connection for now.": {
+    "at": [
+      "problems/src/problem_list.rs:70"
+    ]
+  },
+  "Give the category a name.": {
+    "at": [
+      "src/books/library.rs:577"
+    ]
+  },
+  "Go on without them": {
+    "at": [
+      "ui/shelf.js:246"
+    ],
+    "room": "button, one line"
+  },
+  "Go to page {n}": {
+    "at": [
+      "src/app.rs:739",
+      "src/app.rs:3961"
+    ],
+    "places": {
+      "n": "number of a page"
+    },
+    "room": "menu entry, one line"
+  },
+  "Green": {
+    "at": [
+      "src/settings.rs:19"
+    ]
+  },
+  "Headings": {
+    "at": [
+      "ui/view.js:40"
+    ],
+    "room": "short label before choices or a slider"
+  },
+  "Height||fit": {
+    "at": [
+      "ui/reader.js:1655"
+    ],
+    "hint": "fit",
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Help": {
+    "at": [
+      "ui/shelf.js:479"
+    ],
+    "room": "heading, one line"
+  },
+  "Hide": {
+    "at": [
+      "ui/reader.js:1652"
+    ],
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Hide||button, the work goes on": {
+    "at": [
+      "src/convert/window.rs:318"
+    ],
+    "hint": "button, the work goes on",
+    "room": "button, one line"
+  },
+  "Highlight colour": {
+    "at": [
+      "src/app.rs:4269"
+    ]
+  },
+  "Highlight in green": {
+    "at": [
+      "ui/reader.js:450"
+    ]
+  },
+  "Highlight in pink": {
+    "at": [
+      "ui/reader.js:450"
+    ]
+  },
+  "Highlight in purple": {
+    "at": [
+      "ui/reader.js:450"
+    ]
+  },
+  "Highlight in yellow": {
+    "at": [
+      "ui/reader.js:450"
+    ]
+  },
+  "Highlight removed.": {
+    "at": [
+      "ui/reader.js:502"
+    ]
+  },
+  "Highlight selected text": {
+    "at": [
+      "src/app.rs:2982"
+    ]
+  },
+  "Highlighted.": {
+    "at": [
+      "src/render.rs:1888"
+    ]
+  },
+  "Highlight||verb": {
+    "at": [
+      "src/app.rs:720",
+      "ui/reader.js:1433",
+      "ui/reader.js:1457"
+    ],
+    "hint": "verb",
+    "room": "menu entry with coloured dots beside it, short"
+  },
+  "Hold a book to put it in a category.": {
+    "at": [
+      "ui/shelf.js:205"
+    ]
+  },
+  "Hold a word to highlight it or write a note.": {
+    "at": [
+      "ui/reader.js:570"
+    ]
+  },
+  "Home": {
+    "at": [
+      "ui/shelf.js:50"
+    ],
+    "room": "button, one line"
+  },
+  "Horizontal": {
+    "at": [
+      "ui/reader.js:1651"
+    ],
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "If it keeps happening, copy the report below and send it to whoever helps you with Shorui.": {
+    "at": [
+      "problems/src/problem_list.rs:41",
+      "problems/src/problem_list.rs:43"
+    ]
+  },
+  "If it keeps happening, look for other entries around the same time.": {
+    "at": [
+      "problems/src/problem_list.rs:42"
+    ]
+  },
+  "If it keeps happening, restart the device. It may have run out of memory.": {
+    "at": [
+      "problems/src/problem_list.rs:47"
+    ]
+  },
+  "If something is missing, ask whoever helps you with Shorui before you add much again.": {
+    "at": [
+      "problems/src/problem_list.rs:58"
+    ]
+  },
+  "If you paid someone for it, the money didn't go to the people who made it.": {
+    "at": [
+      "src/app.rs:4356"
+    ]
+  },
+  "If you save over {name}, its digital signature is no longer valid. \"Save as\" keeps the signed file as it is.": {
+    "at": [
+      "src/app.rs:4528"
+    ],
+    "places": {
+      "name": "name of a file"
+    }
+  },
+  "If your recent files or your settings are gone, ask whoever helps you with Shorui. Another program was probably using the file.": {
+    "at": [
+      "problems/src/problem_list.rs:55"
+    ]
+  },
+  "In the daily backup and missing here — {n} books": {
+    "at": [
+      "ui/shelf.js:312"
+    ],
+    "forms": [
+      "In the daily backup and missing here — {n} book",
+      "In the daily backup and missing here — {n} books"
+    ],
+    "places": {
+      "n": "how many books or copies"
+    }
+  },
+  "In the last save and missing here — {n} books": {
+    "at": [
+      "ui/shelf.js:313"
+    ],
+    "forms": [
+      "In the last save and missing here — {n} book",
+      "In the last save and missing here — {n} books"
+    ],
+    "places": {
+      "n": "how many books or copies"
+    }
+  },
+  "Insert a PDF after": {
+    "at": [
+      "src/app.rs:866"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Insert a PDF at the end": {
+    "at": [
+      "ui/reader.js:1022"
+    ]
+  },
+  "Insert a PDF before": {
+    "at": [
+      "src/app.rs:863"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Insert a PDF before page {n}": {
+    "at": [
+      "ui/reader.js:1022"
+    ],
+    "places": {
+      "n": "number of a page"
+    }
+  },
+  "Inserted.": {
+    "at": [
+      "src/render.rs:1996"
+    ]
+  },
+  "Inside Shorui": {
+    "at": [
+      "problems/src/problem_list.rs:41"
+    ]
+  },
+  "Inside another Shorui window": {
+    "at": [
+      "problems/src/problem_list.rs:43"
+    ]
+  },
+  "Install Shorui again. An antivirus may have taken one of its files.": {
+    "at": [
+      "problems/src/problem_list.rs:50"
+    ]
+  },
+  "Install all updates for Windows and Microsoft Edge, or on a phone Android System WebView.": {
+    "at": [
+      "problems/src/problem_list.rs:46"
+    ]
+  },
+  "Install the driver from the maker of the graphics card.": {
+    "at": [
+      "problems/src/problem_list.rs:45"
+    ]
+  },
+  "Install {version}": {
+    "at": [
+      "src/app.rs:4303"
+    ],
+    "places": {
+      "version": "number of a version, like 1.6.0"
+    },
+    "room": "button, one line"
+  },
+  "Installed.": {
+    "at": [
+      "installer/src/main.rs:938"
+    ],
+    "room": "heading of the small setup window, about 30 letters"
+  },
+  "Installing||heading while it works": {
+    "at": [
+      "installer/src/main.rs:927"
+    ],
+    "hint": "heading while it works",
+    "room": "heading of the small setup window, about 30 letters"
+  },
+  "Install||button": {
+    "at": [
+      "installer/src/main.rs:896"
+    ],
+    "hint": "button",
+    "room": "button, one line"
+  },
+  "Inverted, for white pages at night": {
+    "at": [
+      "ui/reader.js:1379"
+    ],
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Invert||brightness": {
+    "at": [
+      "ui/reader.js:1656"
+    ],
+    "hint": "brightness",
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "It couldn't be copied.": {
+    "at": [
+      "ui/reader.js:448"
+    ]
+  },
+  "It couldn't be finished.": {
+    "at": [
+      "problems/src/problem_list.rs:51"
+    ]
+  },
+  "It couldn't be finished. If there was a file before, it's as it was.": {
+    "at": [
+      "problems/src/problem_list.rs:54"
+    ]
+  },
+  "It couldn't be read, or not all of it.": {
+    "at": [
+      "problems/src/problem_list.rs:49"
+    ]
+  },
+  "It couldn't be saved.": {
+    "at": [
+      "problems/src/problem_list.rs:67"
+    ]
+  },
+  "It couldn't be shown. Most often that's the graphics driver.": {
+    "at": [
+      "problems/src/problem_list.rs:45"
+    ]
+  },
+  "It couldn't be started.": {
+    "at": [
+      "problems/src/problem_list.rs:50"
+    ]
+  },
+  "It ended without closing. It crashed, or it was ended from outside, in Task Manager for example.": {
+    "at": [
+      "problems/src/problem_list.rs:42"
+    ]
+  },
+  "It is locked with a password.": {
+    "at": [
+      "src/render.rs:514"
+    ]
+  },
+  "It isn't a PDF, or it is damaged.": {
+    "at": [
+      "src/render.rs:513"
+    ]
+  },
+  "It isn't open any more.": {
+    "at": [
+      "src/render.rs:1701"
+    ]
+  },
+  "It isn't there any more.": {
+    "at": [
+      "src/render.rs:49",
+      "ui/reader.js:696"
+    ]
+  },
+  "It may be damaged, or its drive isn't connected. Try it in another program.": {
+    "at": [
+      "problems/src/problem_list.rs:49"
+    ]
+  },
+  "It uses a kind of protection Shorui can't open.": {
+    "at": [
+      "src/render.rs:47"
+    ]
+  },
+  "It was cancelled.": {
+    "at": [
+      "src/print.rs:90"
+    ]
+  },
+  "It's usually over soon. Try again later.": {
+    "at": [
+      "problems/src/problem_list.rs:71"
+    ]
+  },
+  "Italic": {
+    "at": [
+      "ui/reader.js:1204",
+      "ui/reader.js:1204",
+      "ui/view.js:40"
+    ],
+    "room": "short label before choices or a slider"
+  },
+  "Its files aren't downloaded yet.": {
+    "at": [
+      "src/neural.rs:403"
+    ]
+  },
+  "I||letter on the button for italic": {
+    "at": [
+      "ui/reader.js:1204"
+    ],
+    "hint": "letter on the button for italic",
+    "room": "one letter"
+  },
+  "Just opened": {
+    "at": [
+      "ui/shelf.js:74"
+    ],
+    "room": "under the cover of a book, one short line"
+  },
+  "Justified": {
+    "at": [
+      "ui/reader.js:1648"
+    ],
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Keep a list of problems": {
+    "at": [
+      "src/problem_page.rs:133",
+      "ui/shelf.js:535"
+    ]
+  },
+  "Keep it and go to the next paragraph": {
+    "at": [
+      "ui/reader.js:1208",
+      "ui/reader.js:1210"
+    ]
+  },
+  "Keep open": {
+    "at": [
+      "src/app.rs:4571"
+    ],
+    "room": "button, one line"
+  },
+  "Keeping your changes.": {
+    "at": [
+      "ui/reader.js:122"
+    ]
+  },
+  "Language": {
+    "at": [
+      "src/app.rs:4154",
+      "ui/reader.js:1554",
+      "ui/reader.js:1560"
+    ]
+  },
+  "Larger text": {
+    "at": [
+      "ui/reader.js:1393",
+      "ui/reader.js:1463"
+    ]
+  },
+  "Last added": {
+    "at": [
+      "ui/shelf.js:7"
+    ],
+    "room": "entry of a small list"
+  },
+  "Last read": {
+    "at": [
+      "ui/shelf.js:7"
+    ],
+    "room": "entry of a small list"
+  },
+  "Later||button": {
+    "at": [
+      "src/app.rs:4441"
+    ],
+    "hint": "button",
+    "room": "button, one line"
+  },
+  "Leave without them": {
+    "at": [
+      "ui/reader.js:125"
+    ],
+    "room": "button, one line"
+  },
+  "Left to right": {
+    "at": [
+      "ui/reader.js:1657"
+    ],
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Left||alignment": {
+    "at": [
+      "ui/reader.js:1648"
+    ],
+    "hint": "alignment",
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Let pages be rotated, cropped, moved, inserted and deleted": {
+    "at": [
+      "src/app.rs:4188"
+    ]
+  },
+  "Lets you find, select and highlight text in scans. Runs on this PC.": {
+    "at": [
+      "src/app.rs:4200"
+    ]
+  },
+  "Licences": {
+    "at": [
+      "ui/shelf.js:485",
+      "android/app/src/main/java/io/github/invictus1/shorui/MainActivity.kt:362"
+    ],
+    "room": "button, one line"
+  },
+  "Line height": {
+    "at": [
+      "ui/reader.js:1644"
+    ],
+    "room": "short label before choices or a slider"
+  },
+  "Line length": {
+    "at": [
+      "ui/reader.js:1634"
+    ],
+    "room": "short label before choices or a slider"
+  },
+  "Lines||direction of the text": {
+    "at": [
+      "ui/reader.js:1651"
+    ],
+    "hint": "direction of the text",
+    "room": "short label before choices or a slider"
+  },
+  "Links": {
+    "at": [
+      "ui/view.js:40"
+    ],
+    "room": "short label before choices or a slider"
+  },
+  "Look for updates once a day": {
+    "at": [
+      "ui/shelf.js:483"
+    ]
+  },
+  "Look now": {
+    "at": [
+      "ui/shelf.js:470",
+      "ui/shelf.js:486"
+    ],
+    "room": "button, one line"
+  },
+  "Looking": {
+    "at": [
+      "ui/reader.js:587",
+      "ui/reader.js:1046"
+    ],
+    "room": "narrow line of status, best not longer than the English"
+  },
+  "Looking for updates": {
+    "at": [
+      "problems/src/problem_list.rs:69",
+      "problems/src/problem_list.rs:70",
+      "problems/src/problem_list.rs:72"
+    ]
+  },
+  "Looks the same everywhere, ready to print": {
+    "at": [
+      "src/convert/kinds.rs:69"
+    ]
+  },
+  "Make Shorui the default PDF app": {
+    "at": [
+      "installer/src/main.rs:949"
+    ]
+  },
+  "Making the PDF got stuck.": {
+    "at": [
+      "src/convert/to_pdf.rs:62"
+    ]
+  },
+  "Making the copy.": {
+    "at": [
+      "ui/reader.js:898",
+      "ui/reader.js:1337"
+    ]
+  },
+  "Margins": {
+    "at": [
+      "ui/reader.js:1635"
+    ],
+    "room": "short label before choices or a slider"
+  },
+  "Mark as finished": {
+    "at": [
+      "ui/shelf.js:433"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Mark as not finished": {
+    "at": [
+      "ui/shelf.js:433"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Match case": {
+    "at": [
+      "src/app.rs:3013"
+    ]
+  },
+  "Missing file in {pack}.": {
+    "at": [
+      "src/neural.rs:266"
+    ],
+    "places": {
+      "pack": "name of a download"
+    }
+  },
+  "More": {
+    "at": [
+      "ui/reader.js:1022",
+      "ui/reader.js:1402"
+    ]
+  },
+  "Move": {
+    "at": [
+      "ui/reader.js:1015"
+    ]
+  },
+  "Move by": {
+    "at": [
+      "ui/reader.js:1649"
+    ],
+    "room": "short label before choices or a slider"
+  },
+  "Move or delete pages": {
+    "at": [
+      "ui/reader.js:1070"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Moved.": {
+    "at": [
+      "src/render.rs:1851"
+    ]
+  },
+  "Neural OCR didn't start, so Windows OCR is reading instead. {why}": {
+    "at": [
+      "src/ocr.rs:246"
+    ],
+    "places": {
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "Neural OCR for Chinese, Japanese and English, running on the graphics card.": {
+    "at": [
+      "src/neural.rs:426"
+    ]
+  },
+  "Neural OCR for Chinese, Japanese and English, running on the processor.": {
+    "at": [
+      "src/neural.rs:427"
+    ]
+  },
+  "Neural OCR for Latin-script languages, running on the graphics card.": {
+    "at": [
+      "src/neural.rs:428"
+    ]
+  },
+  "Neural OCR for Latin-script languages, running on the processor.": {
+    "at": [
+      "src/neural.rs:429"
+    ]
+  },
+  "Neural OCR is ready.": {
+    "at": [
+      "src/app.rs:1856"
+    ]
+  },
+  "Neural OCR starts when a scanned page needs reading.": {
+    "at": [
+      "src/app.rs:4248"
+    ]
+  },
+  "Neural: Chinese & Japanese": {
+    "at": [
+      "src/app.rs:4213"
+    ]
+  },
+  "Neural: Latin": {
+    "at": [
+      "src/app.rs:4213"
+    ]
+  },
+  "New books in that folder are no longer added. Those on the shelf stay.": {
+    "at": [
+      "ui/shelf.js:288"
+    ]
+  },
+  "New category": {
+    "at": [
+      "ui/shelf.js:225",
+      "ui/shelf.js:225"
+    ],
+    "room": "grey text in a small field, one line"
+  },
+  "New name": {
+    "at": [
+      "ui/shelf.js:200"
+    ]
+  },
+  "New paragraph": {
+    "at": [
+      "ui/reader.js:1231"
+    ]
+  },
+  "Next": {
+    "at": [
+      "ui/reader.js:1210"
+    ],
+    "room": "button, one line"
+  },
+  "Next match": {
+    "at": [
+      "src/app.rs:3051"
+    ]
+  },
+  "Night reading": {
+    "at": [
+      "src/app.rs:810",
+      "src/app.rs:2951"
+    ],
+    "room": "menu entry, one line"
+  },
+  "No Kindle found. Plug it in with its USB cable and unlock it. The newest ones (from 2024) don't let PCs copy books like this.": {
+    "at": [
+      "src/books/serve.rs:347"
+    ]
+  },
+  "No OCR language is installed in Windows.": {
+    "at": [
+      "src/ocr.rs:255"
+    ]
+  },
+  "No books like that.": {
+    "at": [
+      "ui/shelf.js:403"
+    ]
+  },
+  "No colour": {
+    "at": [
+      "ui/reader.js:1606"
+    ]
+  },
+  "No download stream.": {
+    "at": [
+      "src/neural.rs:239"
+    ]
+  },
+  "No luck: {why}": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/Updater.kt:243"
+    ],
+    "places": {
+      "why": "the reason, small letters and no full stop, like: download cut off"
+    }
+  },
+  "No recent files": {
+    "at": [
+      "src/app.rs:2840"
+    ]
+  },
+  "No results": {
+    "at": [
+      "src/app.rs:3031",
+      "src/app.rs:3109"
+    ],
+    "room": "narrow line of status, best not longer than the English"
+  },
+  "No such book.": {
+    "at": [
+      "src/books/library.rs:796"
+    ]
+  },
+  "No update folder.": {
+    "at": [
+      "src/updates.rs:254"
+    ]
+  },
+  "None of the pictures could be read.": {
+    "at": [
+      "src/convert/to_book.rs:376",
+      "src/convert/to_book.rs:814"
+    ]
+  },
+  "None so far, page {page} of {all}": {
+    "at": [
+      "ui/reader.js:1055"
+    ],
+    "places": {
+      "all": "how many there are in all",
+      "page": "number of a page"
+    },
+    "room": "narrow line of status, best not longer than the English"
+  },
+  "Normal||brightness": {
+    "at": [
+      "ui/reader.js:1656"
+    ],
+    "hint": "brightness",
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Not from these files": {
+    "at": [
+      "src/convert/window.rs:445"
+    ]
+  },
+  "Not in this PDF. Scanned pages have no text to find.": {
+    "at": [
+      "ui/reader.js:1057"
+    ],
+    "room": "narrow line of status, best not longer than the English"
+  },
+  "Not in this book.": {
+    "at": [
+      "ui/reader.js:606"
+    ],
+    "room": "narrow line of status, best not longer than the English"
+  },
+  "Not started": {
+    "at": [
+      "ui/shelf.js:6"
+    ],
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Not that one. Try again": {
+    "at": [
+      "src/convert/window.rs:408"
+    ]
+  },
+  "Not to {kind}||what a file can't become: Not to PDF": {
+    "at": [
+      "src/convert/window.rs:381"
+    ],
+    "hint": "what a file can't become: Not to PDF",
+    "places": {
+      "kind": "name of a format, like PDF"
+    }
+  },
+  "Not updated.": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/Updater.kt:243"
+    ]
+  },
+  "Note added.": {
+    "at": [
+      "src/render.rs:1899"
+    ]
+  },
+  "Notes": {
+    "at": [
+      "ui/reader.js:519",
+      "android/app/src/main/java/io/github/invictus1/shorui/MainActivity.kt:302"
+    ],
+    "room": "tab beside others: one short word"
+  },
+  "Notes saved.": {
+    "at": [
+      "src/app.rs:1655"
+    ]
+  },
+  "Nothing has gone wrong lately.": {
+    "at": [
+      "src/problem_page.rs:111",
+      "ui/shelf.js:522"
+    ]
+  },
+  "Nothing is outside the frame, so nothing was cropped.": {
+    "at": [
+      "src/render.rs:1923"
+    ]
+  },
+  "Nothing to do. If it keeps happening, ask whoever helps you with Shorui.": {
+    "at": [
+      "problems/src/problem_list.rs:62"
+    ]
+  },
+  "Nothing to save.": {
+    "at": [
+      "src/app.rs:2419"
+    ]
+  },
+  "Nothing was inserted, because the PDF isn't open any more.": {
+    "at": [
+      "src/books/serve.rs:137"
+    ]
+  },
+  "Nothing was marked, as {n} of these pages are still being read. Try again in a moment.": {
+    "at": [
+      "src/render.rs:1881"
+    ],
+    "forms": [
+      "Nothing was marked, as {n} of these pages is still being read. Try again in a moment.",
+      "Nothing was marked, as {n} of these pages are still being read. Try again in a moment."
+    ],
+    "places": {
+      "n": "how many pages"
+    }
+  },
+  "OK": {
+    "at": [
+      "ui/lib.js:272",
+      "ui/shelf.js:236"
+    ],
+    "room": "button, one line"
+  },
+  "Off": {
+    "at": [
+      "ui/reader.js:1564",
+      "ui/reader.js:1617"
+    ],
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "On": {
+    "at": [
+      "ui/reader.js:1564",
+      "ui/reader.js:1617"
+    ],
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "One HTML file with everything in it": {
+    "at": [
+      "src/convert/kinds.rs:77"
+    ]
+  },
+  "One||page": {
+    "at": [
+      "ui/reader.js:1631"
+    ],
+    "hint": "page",
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Only pictures can be put together into one file.": {
+    "at": [
+      "src/convert/work.rs:146",
+      "src/convert/work.rs:120"
+    ]
+  },
+  "Only the words": {
+    "at": [
+      "src/convert/kinds.rs:79"
+    ]
+  },
+  "Open Shorui": {
+    "at": [
+      "installer/src/main.rs:958"
+    ],
+    "room": "button, one line"
+  },
+  "Open in a PDF tab": {
+    "at": [
+      "ui/shelf.js:437"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Open link": {
+    "at": [
+      "src/app.rs:745"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Open this book from a file manager, or with \"Add books\".": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/Native.kt:185"
+    ]
+  },
+  "Open this link in your browser?": {
+    "at": [
+      "ui/reader.js:314"
+    ]
+  },
+  "Opening a file": {
+    "at": [
+      "problems/src/problem_list.rs:49"
+    ]
+  },
+  "Opening a folder, a page or the settings": {
+    "at": [
+      "problems/src/problem_list.rs:78"
+    ]
+  },
+  "Opens Windows Settings, where you can set .pdf, .epub and others to Shorui.": {
+    "at": [
+      "src/app.rs:4291"
+    ]
+  },
+  "Opens in almost any word processor": {
+    "at": [
+      "src/convert/kinds.rs:76"
+    ]
+  },
+  "Open||button": {
+    "at": [
+      "src/app.rs:2816",
+      "src/app.rs:2872",
+      "src/app.rs:3358",
+      "src/app.rs:3373",
+      "src/app.rs:3478",
+      "src/app.rs:3505",
+      "src/app.rs:4676",
+      "ui/reader.js:62",
+      "ui/reader.js:315"
+    ],
+    "hint": "button",
+    "room": "button, one line"
+  },
+  "Options": {
+    "at": [
+      "ui/shelf.js:453"
+    ]
+  },
+  "Outline||tab: the contents of the PDF": {
+    "at": [
+      "src/app.rs:3073"
+    ],
+    "hint": "tab: the contents of the PDF",
+    "room": "tab beside others: one short word"
+  },
+  "PDF document": {
+    "at": [
+      "installer/src/main.rs:385"
+    ],
+    "room": "kind of file, as Windows lists it, short"
+  },
+  "PDFs and books": {
+    "at": [
+      "src/app.rs:2385"
+    ]
+  },
+  "PDFs and comics": {
+    "at": [
+      "ui/reader.js:1544",
+      "ui/reader.js:1661"
+    ],
+    "room": "button, one line"
+  },
+  "PDFs can't be opened on this device. They need Android 6 or newer.": {
+    "at": [
+      "src/render_pages.rs:18"
+    ]
+  },
+  "PDFs from {folder}": {
+    "at": [
+      "ui/shelf.js:275"
+    ],
+    "places": {
+      "folder": "name of a folder"
+    },
+    "room": "menu entry, one line"
+  },
+  "PDFs, books and comics, open before you finish clicking.": {
+    "at": [
+      "installer/src/main.rs:891"
+    ]
+  },
+  "PDFs, ebooks, Word, Excel, PowerPoint, web pages, text, pictures": {
+    "at": [
+      "src/convert/window.rs:339"
+    ]
+  },
+  "Page back": {
+    "at": [
+      "ui/reader.js:1167"
+    ]
+  },
+  "Page on": {
+    "at": [
+      "ui/reader.js:1167"
+    ]
+  },
+  "Page to the left": {
+    "at": [
+      "ui/reader.js:1167"
+    ]
+  },
+  "Page to the right": {
+    "at": [
+      "ui/reader.js:1167"
+    ]
+  },
+  "Page {n}": {
+    "at": [
+      "src/app.rs:789",
+      "src/app.rs:3142",
+      "ui/lib.js:44"
+    ],
+    "places": {
+      "n": "number of a page"
+    },
+    "room": "menu entry, one line"
+  },
+  "Page {n} can't be drawn.": {
+    "at": [
+      "src/convert/from_pdf/mod.rs:603"
+    ],
+    "places": {
+      "n": "number of a page"
+    }
+  },
+  "Page {n} of {all}": {
+    "at": [
+      "src/app.rs:3446",
+      "ui/reader.js:254"
+    ],
+    "places": {
+      "all": "how many there are in all",
+      "n": "number of a page"
+    },
+    "room": "under a small picture, one short line"
+  },
+  "Pages": {
+    "at": [
+      "src/app.rs:3071",
+      "ui/reader.js:519",
+      "ui/reader.js:792",
+      "ui/reader.js:1656"
+    ],
+    "room": "tab beside others: one short word; also a heading and a label"
+  },
+  "Pages as pictures, for comic readers": {
+    "at": [
+      "src/convert/kinds.rs:73"
+    ]
+  },
+  "Pages turn": {
+    "at": [
+      "ui/reader.js:1657"
+    ],
+    "room": "short label before choices or a slider"
+  },
+  "Pages||move by": {
+    "at": [
+      "ui/reader.js:1649"
+    ],
+    "hint": "move by",
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Page||fit": {
+    "at": [
+      "ui/reader.js:1655"
+    ],
+    "hint": "fit",
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Paper": {
+    "at": [
+      "ui/reader.js:1417"
+    ],
+    "room": "short label before choices or a slider"
+  },
+  "Paper, colours, font, size and margins": {
+    "at": [
+      "ui/reader.js:1543"
+    ],
+    "room": "button, one line"
+  },
+  "Paper||size of the pages of a PDF: A4, A5, Letter": {
+    "at": [
+      "src/convert/window.rs:475",
+      "src/convert/window.rs:512"
+    ],
+    "hint": "size of the pages of a PDF: A4, A5, Letter",
+    "room": "short label before choices or a slider"
+  },
+  "Paragraph": {
+    "at": [
+      "ui/write.js:54"
+    ]
+  },
+  "Paragraph deleted.": {
+    "at": [
+      "ui/reader.js:1223"
+    ]
+  },
+  "Part of the page stopped working.": {
+    "at": [
+      "problems/src/problem_list.rs:44"
+    ]
+  },
+  "Part {n}": {
+    "at": [
+      "ui/reader.js:554"
+    ],
+    "places": {
+      "n": "number of a part of the book"
+    },
+    "room": "button, one line"
+  },
+  "Password": {
+    "at": [
+      "ui/reader.js:58",
+      "ui/reader.js:58"
+    ],
+    "room": "grey text in a small field, one line"
+  },
+  "Password needed": {
+    "at": [
+      "src/app.rs:4662"
+    ]
+  },
+  "Paste": {
+    "at": [
+      "src/menu.rs:188"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Pen": {
+    "at": [
+      "ui/reader.js:742",
+      "ui/reader.js:743",
+      "ui/reader.js:951",
+      "ui/reader.js:1408",
+      "ui/reader.js:1435"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Pick a book from your shelf": {
+    "at": [
+      "ui/shelf.js:96"
+    ],
+    "room": "heading, one line"
+  },
+  "Picture": {
+    "at": [
+      "ui/reader.js:566"
+    ]
+  },
+  "Pictures||heading over kinds of files that are pictures": {
+    "at": [
+      "src/convert/kinds.rs:86"
+    ],
+    "hint": "heading over kinds of files that are pictures",
+    "room": "heading, one line"
+  },
+  "Pin to the start screen": {
+    "at": [
+      "src/app.rs:3470",
+      "src/app.rs:3481"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Pink": {
+    "at": [
+      "src/settings.rs:19"
+    ]
+  },
+  "Place in the book": {
+    "at": [
+      "ui/reader.js:173"
+    ]
+  },
+  "Plain text that keeps headings, lists and links": {
+    "at": [
+      "src/convert/kinds.rs:78"
+    ]
+  },
+  "Present||show the pages as a presentation": {
+    "at": [
+      "src/app.rs:812",
+      "src/app.rs:2954"
+    ],
+    "hint": "show the pages as a presentation",
+    "room": "menu entry, one line"
+  },
+  "Previous match": {
+    "at": [
+      "src/app.rs:3048"
+    ]
+  },
+  "Print": {
+    "at": [
+      "src/app.rs:835",
+      "src/app.rs:2889",
+      "ui/reader.js:939"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Problems": {
+    "at": [
+      "src/app.rs:4338",
+      "src/problem_page.rs:66",
+      "ui/shelf.js:480",
+      "ui/shelf.js:508"
+    ],
+    "room": "button, one line"
+  },
+  "Purple": {
+    "at": [
+      "src/settings.rs:19"
+    ]
+  },
+  "Put all pictures into one file": {
+    "at": [
+      "src/convert/window.rs:486"
+    ]
+  },
+  "Put these books in a category": {
+    "at": [
+      "ui/shelf.js:190"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Quick settings": {
+    "at": [
+      "ui/reader.js:169"
+    ]
+  },
+  "Read scanned pages with OCR": {
+    "at": [
+      "src/app.rs:4199"
+    ]
+  },
+  "Reading": {
+    "at": [
+      "ui/reader.js:1542"
+    ],
+    "room": "heading, one line"
+  },
+  "Reading settings": {
+    "at": [
+      "ui/reader.js:170"
+    ]
+  },
+  "Reading your settings": {
+    "at": [
+      "problems/src/problem_list.rs:55"
+    ]
+  },
+  "Reading||books being read": {
+    "at": [
+      "ui/shelf.js:6"
+    ],
+    "hint": "books being read",
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Read||button": {
+    "at": [
+      "ui/shelf.js:432"
+    ],
+    "hint": "button",
+    "room": "button, one line"
+  },
+  "Read||heading over kinds of files that are good for reading": {
+    "at": [
+      "src/convert/kinds.rs:86"
+    ],
+    "hint": "heading over kinds of files that are good for reading",
+    "room": "heading, one line"
+  },
+  "Recent": {
+    "at": [
+      "src/app.rs:3385",
+      "ui/shelf.js:92"
+    ],
+    "room": "heading, one line"
+  },
+  "Recent files": {
+    "at": [
+      "src/app.rs:2821"
+    ]
+  },
+  "Recording is off.": {
+    "at": [
+      "src/problem_page.rs:111",
+      "ui/shelf.js:522"
+    ]
+  },
+  "Recording||heading: whether problems are written down": {
+    "at": [
+      "src/problem_page.rs:131"
+    ],
+    "hint": "heading: whether problems are written down"
+  },
+  "Redo": {
+    "at": [
+      "src/app.rs:782",
+      "src/app.rs:2886",
+      "ui/reader.js:745",
+      "ui/reader.js:1161",
+      "ui/reader.js:1396"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Redone.": {
+    "at": [
+      "src/render.rs:2052"
+    ]
+  },
+  "Registering": {
+    "at": [
+      "installer/src/main.rs:355"
+    ]
+  },
+  "Remove": {
+    "at": [
+      "ui/reader.js:561",
+      "ui/reader.js:867"
+    ]
+  },
+  "Remove Shorui?": {
+    "at": [
+      "installer/src/main.rs:908"
+    ],
+    "room": "heading of the small setup window, about 30 letters"
+  },
+  "Remove annotation": {
+    "at": [
+      "src/app.rs:761"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Remove from the shelf": {
+    "at": [
+      "ui/shelf.js:439"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Remove from this list": {
+    "at": [
+      "src/app.rs:3490"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Remove highlight": {
+    "at": [
+      "ui/reader.js:493"
+    ]
+  },
+  "Remove the downloaded engines": {
+    "at": [
+      "src/app.rs:4260"
+    ]
+  },
+  "Remove this category": {
+    "at": [
+      "ui/shelf.js:203"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Removed from the shelf.": {
+    "at": [
+      "ui/shelf.js:442"
+    ]
+  },
+  "Removed from the shelf. The file itself is still there.": {
+    "at": [
+      "ui/shelf.js:442"
+    ]
+  },
+  "Removed.": {
+    "at": [
+      "src/render.rs:2016",
+      "installer/src/main.rs:941"
+    ]
+  },
+  "Removing Shorui": {
+    "at": [
+      "installer/src/main.rs:452"
+    ]
+  },
+  "Removing shortcuts": {
+    "at": [
+      "installer/src/main.rs:514"
+    ]
+  },
+  "Removing||heading while it works": {
+    "at": [
+      "installer/src/main.rs:927"
+    ],
+    "hint": "heading while it works",
+    "room": "heading of the small setup window, about 30 letters"
+  },
+  "Rename": {
+    "at": [
+      "ui/shelf.js:200"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Reopen closed tab": {
+    "at": [
+      "src/app.rs:2807",
+      "src/app.rs:2825",
+      "src/app.rs:3508"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Reopen the last tabs when Shorui starts": {
+    "at": [
+      "src/app.rs:4179"
+    ]
+  },
+  "Report": {
+    "at": [
+      "ui/shelf.js:528"
+    ],
+    "room": "heading, one line"
+  },
+  "Report||heading over the report about problems": {
+    "at": [
+      "src/problem_page.rs:117"
+    ],
+    "hint": "heading over the report about problems"
+  },
+  "Reset to defaults": {
+    "at": [
+      "ui/reader.js:1660"
+    ],
+    "room": "button, one line"
+  },
+  "Results||tab: what was found": {
+    "at": [
+      "src/app.rs:3076"
+    ],
+    "hint": "tab: what was found",
+    "room": "tab beside others: one short word"
+  },
+  "Right to left": {
+    "at": [
+      "ui/reader.js:1472",
+      "ui/reader.js:1657"
+    ],
+    "room": "menu entry, one line; one of several choices side by side: one or two short words"
+  },
+  "Right-click a book to put it in a category.": {
+    "at": [
+      "ui/shelf.js:205"
+    ]
+  },
+  "Rotate left": {
+    "at": [
+      "src/app.rs:848"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Rotate right": {
+    "at": [
+      "src/app.rs:845"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Rotate this page left": {
+    "at": [
+      "src/app.rs:2967"
+    ]
+  },
+  "Rotate this page right": {
+    "at": [
+      "src/app.rs:2970"
+    ]
+  },
+  "Rotate {n} selected pages left": {
+    "at": [
+      "src/app.rs:2967"
+    ],
+    "forms": [
+      "Rotate {n} selected page left",
+      "Rotate {n} selected pages left"
+    ],
+    "places": {
+      "n": "how many pages"
+    }
+  },
+  "Rotate {n} selected pages right": {
+    "at": [
+      "src/app.rs:2970"
+    ],
+    "forms": [
+      "Rotate {n} selected page right",
+      "Rotate {n} selected pages right"
+    ],
+    "places": {
+      "n": "how many pages"
+    }
+  },
+  "Same as Windows": {
+    "at": [
+      "src/app.rs:4157"
+    ],
+    "room": "entry of a small list"
+  },
+  "Same as the phone": {
+    "at": [
+      "ui/reader.js:1558"
+    ],
+    "room": "entry of a small list"
+  },
+  "Save a copy": {
+    "at": [
+      "ui/reader.js:938"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Save a copy with your changes": {
+    "at": [
+      "ui/reader.js:1071"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Save all||button": {
+    "at": [
+      "src/app.rs:4602"
+    ],
+    "hint": "button",
+    "room": "button, one line"
+  },
+  "Save as": {
+    "at": [
+      "src/app.rs:820",
+      "src/app.rs:4532"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Save as a new PDF": {
+    "at": [
+      "ui/reader.js:1016"
+    ]
+  },
+  "Save as a text file": {
+    "at": [
+      "ui/reader.js:572"
+    ],
+    "room": "button, one line"
+  },
+  "Save changes?": {
+    "at": [
+      "src/app.rs:4587",
+      "src/app.rs:4592"
+    ]
+  },
+  "Save over it": {
+    "at": [
+      "src/app.rs:4535"
+    ],
+    "room": "button, one line"
+  },
+  "Save this page as a PDF": {
+    "at": [
+      "ui/reader.js:953"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Save, print and edit": {
+    "at": [
+      "ui/reader.js:1410"
+    ]
+  },
+  "Saved.": {
+    "at": [
+      "src/app.rs:1905",
+      "src/app.rs:2109",
+      "android/app/src/main/java/io/github/invictus1/shorui/MainActivity.kt:405",
+      "android/app/src/main/java/io/github/invictus1/shorui/MainActivity.kt:431"
+    ]
+  },
+  "Save||button": {
+    "at": [
+      "src/app.rs:832",
+      "src/app.rs:2876",
+      "src/app.rs:4602"
+    ],
+    "hint": "button",
+    "room": "menu entry, one line; button, one line"
+  },
+  "Save||followed by: beside the original / in another folder": {
+    "at": [
+      "src/convert/window.rs:491",
+      "src/convert/window.rs:512"
+    ],
+    "hint": "followed by: beside the original / in another folder",
+    "room": "short label before choices or a slider"
+  },
+  "Saving your settings": {
+    "at": [
+      "problems/src/problem_list.rs:56"
+    ]
+  },
+  "Saving, changing or printing": {
+    "at": [
+      "problems/src/problem_list.rs:54"
+    ]
+  },
+  "Scanned pages": {
+    "at": [
+      "src/app.rs:4197"
+    ]
+  },
+  "Scroll instead of pages": {
+    "at": [
+      "ui/reader.js:1468"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Scroll instead of turning pages": {
+    "at": [
+      "ui/reader.js:1415"
+    ]
+  },
+  "Scrolling||move by": {
+    "at": [
+      "ui/reader.js:1649"
+    ],
+    "hint": "move by",
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Searching": {
+    "at": [
+      "src/app.rs:3033"
+    ],
+    "room": "narrow line of status, best not longer than the English"
+  },
+  "Searching, reading page {n} of {all}": {
+    "at": [
+      "src/app.rs:3032"
+    ],
+    "places": {
+      "all": "how many there are in all",
+      "n": "number of a page"
+    },
+    "room": "narrow line of status, best not longer than the English"
+  },
+  "Select all": {
+    "at": [
+      "src/menu.rs:192"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Select all text": {
+    "at": [
+      "src/app.rs:776"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Select some text to highlight it or write a note.": {
+    "at": [
+      "ui/reader.js:570"
+    ]
+  },
+  "Sent {n} pages to the printer.": {
+    "at": [
+      "src/render.rs:1664"
+    ],
+    "forms": [
+      "Sent {n} page to the printer.",
+      "Sent {n} pages to the printer."
+    ],
+    "places": {
+      "n": "how many pages"
+    }
+  },
+  "Sepia": {
+    "at": [
+      "ui/view.js:15"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Settings": {
+    "at": [
+      "src/app.rs:828",
+      "src/app.rs:2845",
+      "src/app.rs:3521",
+      "src/app.rs:4149",
+      "ui/reader.js:1541",
+      "ui/shelf.js:52"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Shorui PDF reader": {
+    "at": [
+      "installer/src/main.rs:132"
+    ]
+  },
+  "Shorui Setup": {
+    "at": [
+      "installer/src/main.rs:1132",
+      "installer/src/main.rs:1188"
+    ]
+  },
+  "Shorui can't turn this file into that.": {
+    "at": [
+      "src/convert/work.rs:138",
+      "src/convert/work.rs:116"
+    ]
+  },
+  "Shorui couldn't check the files here, so nothing was removed.": {
+    "at": [
+      "installer/src/main.rs:198"
+    ]
+  },
+  "Shorui couldn't check {folder} or found a link there, so nothing was removed.": {
+    "at": [
+      "installer/src/main.rs:456",
+      "installer/src/main.rs:461"
+    ],
+    "places": {
+      "folder": "path of a folder"
+    }
+  },
+  "Shorui couldn't verify its data folders. Nothing was removed.": {
+    "at": [
+      "installer/src/main.rs:474"
+    ]
+  },
+  "Shorui couldn't verify the release information.": {
+    "at": [
+      "src/updates.rs:171"
+    ]
+  },
+  "Shorui couldn't verify the update's signature. It won't open it.": {
+    "at": [
+      "src/updates.rs:284"
+    ]
+  },
+  "Shorui doesn't know this kind of book.": {
+    "at": [
+      "src/books/book.rs:116"
+    ]
+  },
+  "Shorui doesn't know this kind of file.": {
+    "at": [
+      "src/convert/read.rs:27",
+      "src/convert/work.rs:118"
+    ]
+  },
+  "Shorui doesn't open this kind of link.": {
+    "at": [
+      "src/books/serve.rs:680",
+      "ui/reader.js:312",
+      "ui/reader.js:879"
+    ]
+  },
+  "Shorui doesn't write this kind of file.": {
+    "at": [
+      "src/convert/work.rs:366",
+      "src/convert/work.rs:117"
+    ]
+  },
+  "Shorui ended without closing last time. Settings, Problems has a list of what went wrong.": {
+    "at": [
+      "src/app.rs:1285"
+    ]
+  },
+  "Shorui found a link, so nothing was removed.": {
+    "at": [
+      "installer/src/main.rs:179"
+    ]
+  },
+  "Shorui has kept 1000 damaged copies of this in its folder and can't keep more. Move some of the \"damaged\" files out of it, then try again.": {
+    "at": [
+      "src/books/library.rs:168"
+    ]
+  },
+  "Shorui is in your Start menu, and in \"Open with\" for PDFs and books.": {
+    "at": [
+      "installer/src/main.rs:939"
+    ]
+  },
+  "Shorui is installed.": {
+    "at": [
+      "installer/src/main.rs:1137"
+    ]
+  },
+  "Shorui is open. Close it and try again.": {
+    "at": [
+      "installer/src/main.rs:148",
+      "installer/src/main.rs:486"
+    ]
+  },
+  "Shorui is still printing or saving a file. It closes by itself when that is done.": {
+    "at": [
+      "src/app.rs:4564"
+    ]
+  },
+  "Shorui is uninstalled.": {
+    "at": [
+      "installer/src/main.rs:1137"
+    ]
+  },
+  "Shorui was removed.": {
+    "at": [
+      "installer/src/main.rs:944"
+    ],
+    "room": "heading of the small setup window, about 30 letters"
+  },
+  "Shorui {version} is out.": {
+    "at": [
+      "ui/shelf.js:473",
+      "android/app/src/main/java/io/github/invictus1/shorui/Updater.kt:238"
+    ],
+    "places": {
+      "version": "number of a version, like 1.6.0"
+    }
+  },
+  "Shorui {version} is ready to install. You have {old}.": {
+    "at": [
+      "src/app.rs:4422"
+    ],
+    "places": {
+      "old": "number of the version you have",
+      "version": "number of a version, like 1.6.0"
+    }
+  },
+  "Shorui's window": {
+    "at": [
+      "problems/src/problem_list.rs:45"
+    ]
+  },
+  "Show": {
+    "at": [
+      "ui/reader.js:1652"
+    ],
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Show in folder": {
+    "at": [
+      "src/app.rs:879",
+      "src/convert/window.rs:398",
+      "src/convert/window.rs:401",
+      "ui/shelf.js:438"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Show page thumbnails": {
+    "at": [
+      "src/app.rs:4181"
+    ]
+  },
+  "Show problems": {
+    "at": [
+      "src/app.rs:4339"
+    ],
+    "room": "button, one line"
+  },
+  "Show the whole page again": {
+    "at": [
+      "src/crop.rs:176",
+      "ui/reader.js:802",
+      "ui/reader.js:849",
+      "ui/reader.js:997"
+    ],
+    "room": "button, one line"
+  },
+  "Showing an empty shelf.": {
+    "at": [
+      "ui/shelf.js:306"
+    ]
+  },
+  "Showing the backup.": {
+    "at": [
+      "ui/shelf.js:306"
+    ]
+  },
+  "Show||which books": {
+    "at": [
+      "ui/shelf.js:32"
+    ],
+    "hint": "which books"
+  },
+  "Side by side": {
+    "at": [
+      "ui/reader.js:1631"
+    ],
+    "room": "short label before choices or a slider"
+  },
+  "Sidebar": {
+    "at": [
+      "src/app.rs:811"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Size": {
+    "at": [
+      "ui/reader.js:1633"
+    ],
+    "room": "short label before choices or a slider"
+  },
+  "Size of the letters": {
+    "at": [
+      "ui/reader.js:1307"
+    ]
+  },
+  "Smaller text": {
+    "at": [
+      "ui/reader.js:1393",
+      "ui/reader.js:1464"
+    ]
+  },
+  "Some copies are waiting to return.": {
+    "at": [
+      "ui/shelf.js:302"
+    ]
+  },
+  "Some engine files stayed in the OCR folder. Shorui will retry busy files next time. Unverified files stay.": {
+    "at": [
+      "src/app.rs:1911"
+    ]
+  },
+  "Some pages couldn't be read and are empty: {pages}": {
+    "at": [
+      "src/convert/work.rs:299"
+    ],
+    "places": {
+      "pages": "numbers of the pages, with commas"
+    }
+  },
+  "Some pictures couldn't be read, and their pages are empty: {files}": {
+    "at": [
+      "src/convert/work.rs:238"
+    ],
+    "places": {
+      "files": "names of the files, with commas"
+    }
+  },
+  "Some records could not be verified or removed.": {
+    "at": [
+      "installer/src/main.rs:511"
+    ]
+  },
+  "Something else was opened meanwhile.": {
+    "at": [
+      "src/books/serve.rs:550"
+    ]
+  },
+  "Something failed that shouldn't have, then or some time before.": {
+    "at": [
+      "problems/src/problem_list.rs:43"
+    ]
+  },
+  "Something failed that shouldn't have.": {
+    "at": [
+      "problems/src/problem_list.rs:41"
+    ]
+  },
+  "Something in the file is damaged.": {
+    "at": [
+      "src/render.rs:48"
+    ]
+  },
+  "Something went wrong.": {
+    "at": [
+      "ui/lib.js:144",
+      "ui/main.js:74"
+    ]
+  },
+  "Sort by": {
+    "at": [
+      "ui/shelf.js:27"
+    ]
+  },
+  "Speech||what is said in quotation marks": {
+    "at": [
+      "ui/view.js:40"
+    ],
+    "hint": "what is said in quotation marks",
+    "room": "short label before choices or a slider"
+  },
+  "Starting": {
+    "at": [
+      "installer/src/main.rs:703"
+    ]
+  },
+  "Still working": {
+    "at": [
+      "src/app.rs:4563"
+    ]
+  },
+  "Stop": {
+    "at": [
+      "src/convert/window.rs:306"
+    ],
+    "room": "button, one line"
+  },
+  "Stop watching {folder}": {
+    "at": [
+      "ui/shelf.js:284"
+    ],
+    "places": {
+      "folder": "name of a folder"
+    },
+    "room": "menu entry, one line"
+  },
+  "Strike out": {
+    "at": [
+      "src/app.rs:726",
+      "ui/reader.js:894",
+      "ui/reader.js:1433"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Struck out.": {
+    "at": [
+      "src/render.rs:1890"
+    ]
+  },
+  "Take marks away": {
+    "at": [
+      "ui/reader.js:743"
+    ]
+  },
+  "Take off the list": {
+    "at": [
+      "src/convert/window.rs:367"
+    ]
+  },
+  "Tap a paragraph": {
+    "at": [
+      "ui/reader.js:1166"
+    ],
+    "room": "beside buttons in a bar on a phone: two or three words"
+  },
+  "Tap pages to change them": {
+    "at": [
+      "ui/reader.js:1022"
+    ],
+    "room": "beside buttons in a bar on a phone, short"
+  },
+  "Text size. Click for the default": {
+    "at": [
+      "ui/reader.js:1391"
+    ]
+  },
+  "Text||kind of file": {
+    "at": [
+      "src/app.rs:1652",
+      "src/convert/kinds.rs:79"
+    ],
+    "hint": "kind of file",
+    "room": "name on a small tile, one or two short words"
+  },
+  "That couldn't be copied.": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/MainActivity.kt:298"
+    ]
+  },
+  "That couldn't be saved: {why}": {
+    "at": [
+      "ui/reader.js:420"
+    ],
+    "places": {
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "That didn't work, as another program is using the clipboard. Wait a moment and try again.": {
+    "at": [
+      "src/problem_page.rs:38"
+    ]
+  },
+  "That didn't work, so nothing has changed. Another program may be using the file with the list. Wait a moment and try again.": {
+    "at": [
+      "src/problem_page.rs:39"
+    ]
+  },
+  "That didn't work, so nothing has changed. Wait a moment and try again.": {
+    "at": [
+      "ui/shelf.js:492"
+    ]
+  },
+  "That isn't the password.": {
+    "at": [
+      "ui/reader.js:61"
+    ]
+  },
+  "That part of the book isn't there.": {
+    "at": [
+      "ui/reader.js:302"
+    ]
+  },
+  "That password didn't open {name}.": {
+    "at": [
+      "src/app.rs:4664"
+    ],
+    "places": {
+      "name": "name of a file"
+    }
+  },
+  "That was the last paragraph of this chapter.": {
+    "at": [
+      "ui/reader.js:1217"
+    ]
+  },
+  "The Kindle is full.": {
+    "at": [
+      "src/books/kindle.rs:57"
+    ]
+  },
+  "The PDF couldn't be made.": {
+    "at": [
+      "src/convert/to_pdf.rs:60"
+    ]
+  },
+  "The PDF couldn't be saved.": {
+    "at": [
+      "src/convert/to_pdf.rs:64"
+    ]
+  },
+  "The PDF engine": {
+    "at": [
+      "problems/src/problem_list.rs:50"
+    ]
+  },
+  "The PDF engine isn't running.": {
+    "at": [
+      "src/render_pages.rs:18"
+    ]
+  },
+  "The Windows update isn't ready yet. Try again later.": {
+    "at": [
+      "src/updates.rs:170"
+    ]
+  },
+  "The answer wasn't what Shorui expected.": {
+    "at": [
+      "problems/src/problem_list.rs:72"
+    ]
+  },
+  "The book can't be read.": {
+    "at": [
+      "src/books/kindle.rs:65"
+    ]
+  },
+  "The book couldn't be copied. Is the Kindle still plugged in?": {
+    "at": [
+      "src/books/kindle.rs:58"
+    ]
+  },
+  "The book's own": {
+    "at": [
+      "ui/view.js:20",
+      "ui/view.js:29"
+    ],
+    "room": "entry of a small list"
+  },
+  "The bookshelf and reader": {
+    "at": [
+      "problems/src/problem_list.rs:44",
+      "problems/src/problem_list.rs:46",
+      "problems/src/problem_list.rs:47"
+    ]
+  },
+  "The bookshelf could not be read.": {
+    "at": [
+      "ui/shelf.js:299"
+    ]
+  },
+  "The bookshelf couldn't be saved: {why}": {
+    "at": [
+      "src/books/library.rs:218",
+      "src/books/library.rs:360",
+      "src/books/library.rs:361"
+    ],
+    "places": {
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "The bookshelf file is missing.": {
+    "at": [
+      "ui/shelf.js:298"
+    ]
+  },
+  "The browser engine of the system couldn't be started.": {
+    "at": [
+      "problems/src/problem_list.rs:46"
+    ]
+  },
+  "The check asks GitHub for the latest release. Nothing about you or your files is sent.": {
+    "at": [
+      "src/app.rs:4333"
+    ]
+  },
+  "The clipboard couldn't be used.": {
+    "at": [
+      "problems/src/problem_list.rs:79"
+    ]
+  },
+  "The conversion didn't start: {why}": {
+    "at": [
+      "src/convert/window.rs:205"
+    ],
+    "places": {
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "The converter couldn't be started.": {
+    "at": [
+      "problems/src/problem_list.rs:52"
+    ]
+  },
+  "The copy couldn't be saved.": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/MainActivity.kt:408"
+    ]
+  },
+  "The copy couldn't be saved: {why}": {
+    "at": [
+      "src/app.rs:1905"
+    ],
+    "places": {
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "The day's copy of the list couldn't be saved. The list itself was saved, and the copy before stays.": {
+    "at": [
+      "problems/src/problem_list.rs:63"
+    ]
+  },
+  "The disk is full.": {
+    "at": [
+      "src/convert/work.rs:177"
+    ]
+  },
+  "The document has no pages.": {
+    "at": [
+      "src/print.rs:70"
+    ]
+  },
+  "The download arrived damaged, so it wasn't used.": {
+    "at": [
+      "problems/src/problem_list.rs:66"
+    ]
+  },
+  "The download didn't match its checksum.": {
+    "at": [
+      "src/neural.rs:261"
+    ]
+  },
+  "The download didn't pass a check, so it wasn't used.": {
+    "at": [
+      "problems/src/problem_list.rs:75"
+    ]
+  },
+  "The download failed. Check the connection and try again.": {
+    "at": [
+      "src/neural.rs:257"
+    ]
+  },
+  "The download failed. Try again.": {
+    "at": [
+      "src/updates.rs:266"
+    ]
+  },
+  "The download stopped before it was complete.": {
+    "at": [
+      "problems/src/problem_list.rs:65",
+      "problems/src/problem_list.rs:73"
+    ]
+  },
+  "The download was damaged. Shorui won't open it.": {
+    "at": [
+      "src/updates.rs:274"
+    ]
+  },
+  "The end.": {
+    "at": [
+      "ui/reader.js:324"
+    ]
+  },
+  "The file can't be opened.": {
+    "at": [
+      "src/convert/from_pdf/mod.rs:65"
+    ]
+  },
+  "The file can't be read.": {
+    "at": [
+      "src/books/library.rs:613",
+      "android/core/src/files.rs:57",
+      "android/app/src/main/java/io/github/invictus1/shorui/MainActivity.kt:422",
+      "android/app/src/main/java/io/github/invictus1/shorui/MainActivity.kt:465"
+    ]
+  },
+  "The file can't be read: {why}": {
+    "at": [
+      "src/convert/work.rs:140",
+      "src/convert/work.rs:425"
+    ],
+    "places": {
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "The file couldn't be saved. Is there enough room?": {
+    "at": [
+      "src/convert/to_book.rs:30"
+    ]
+  },
+  "The file isn't there any more.": {
+    "at": [
+      "src/render.rs:492",
+      "src/books/serve.rs:646",
+      "src/books/serve.rs:655"
+    ]
+  },
+  "The file isn't there any more. If it was moved, add it again: your place and notes come back.": {
+    "at": [
+      "src/books/book.rs:74"
+    ]
+  },
+  "The file may be damaged, or too large. Look in the converter for the reason.": {
+    "at": [
+      "problems/src/problem_list.rs:51"
+    ]
+  },
+  "The file they're in couldn't be read, so Shorui started with its own.": {
+    "at": [
+      "problems/src/problem_list.rs:55"
+    ]
+  },
+  "The file with the list couldn't be read.": {
+    "at": [
+      "problems/src/problem_list.rs:57"
+    ]
+  },
+  "The file with the list was damaged, so Shorui went on from its last copy. The damaged one was kept beside it.": {
+    "at": [
+      "problems/src/problem_list.rs:58"
+    ]
+  },
+  "The file you opened has changed or can't be reached, so a copy would have holes.": {
+    "at": [
+      "src/render.rs:624"
+    ]
+  },
+  "The first 500 places": {
+    "at": [
+      "ui/reader.js:606"
+    ],
+    "room": "narrow line of status, best not longer than the English"
+  },
+  "The installer is damaged.": {
+    "at": [
+      "installer/src/main.rs:142"
+    ]
+  },
+  "The keeper counted the ships every evening, and wrote them down in a green book.": {
+    "at": [
+      "ui/reader.js:1527"
+    ]
+  },
+  "The last bookshelf save could not be verified.": {
+    "at": [
+      "ui/shelf.js:303"
+    ]
+  },
+  "The last time Shorui was open": {
+    "at": [
+      "problems/src/problem_list.rs:42"
+    ]
+  },
+  "The list can't be shown right now. Close Shorui and open it again.": {
+    "at": [
+      "ui/shelf.js:510"
+    ]
+  },
+  "The list couldn't be saved.": {
+    "at": [
+      "problems/src/problem_list.rs:59"
+    ]
+  },
+  "The neural OCR files are missing. Download them again in Settings.": {
+    "at": [
+      "src/neural.rs:323"
+    ]
+  },
+  "The neural engines read poor scans better and place every character exactly. They are a one-time download from Shorui's GitHub releases, checked against a fixed checksum, and run on this PC, on the graphics card when it can. Nothing you read is sent anywhere.": {
+    "at": [
+      "src/app.rs:4255"
+    ]
+  },
+  "The new file can't be saved: {why}": {
+    "at": [
+      "src/convert/work.rs:179"
+    ],
+    "places": {
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "The new version's setup couldn't be started.": {
+    "at": [
+      "problems/src/problem_list.rs:76"
+    ]
+  },
+  "The notes couldn't be saved.": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/MainActivity.kt:434"
+    ]
+  },
+  "The notes couldn't be saved: {why}": {
+    "at": [
+      "src/app.rs:1658"
+    ],
+    "places": {
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "The page keeps stopping. Close Shorui and open it again.": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/MainActivity.kt:245"
+    ]
+  },
+  "The page stopped working and was started again.": {
+    "at": [
+      "problems/src/problem_list.rs:47"
+    ]
+  },
+  "The page stopped working, so Books was started again.": {
+    "at": [
+      "src/books/mod.rs:223"
+    ]
+  },
+  "The page stopped working, so it was started again.": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/MainActivity.kt:246"
+    ]
+  },
+  "The pages of this book are more than pictures, so they can't be converted.": {
+    "at": [
+      "src/convert/from_book.rs:69",
+      "src/convert/work.rs:121"
+    ]
+  },
+  "The pictures in this book are AVIF, which Shorui can't convert yet.": {
+    "at": [
+      "src/convert/from_book.rs:80",
+      "src/convert/work.rs:122"
+    ]
+  },
+  "The printer isn't available.": {
+    "at": [
+      "src/print.rs:78"
+    ]
+  },
+  "The printer refused the job.": {
+    "at": [
+      "src/print.rs:90"
+    ]
+  },
+  "The printer stopped.": {
+    "at": [
+      "src/print.rs:106"
+    ]
+  },
+  "The reading settings are back to their defaults.": {
+    "at": [
+      "ui/reader.js:1500"
+    ]
+  },
+  "The result would be too large for this kind of file.": {
+    "at": [
+      "src/convert/to_book.rs:29",
+      "src/convert/work.rs:107"
+    ]
+  },
+  "The ribbon above keeps the page you are on.": {
+    "at": [
+      "ui/reader.js:564"
+    ]
+  },
+  "The small file that checks the list was damaged. It was kept beside it and a new one was written. The list itself is as it was.": {
+    "at": [
+      "problems/src/problem_list.rs:62"
+    ]
+  },
+  "The system couldn't open it.": {
+    "at": [
+      "problems/src/problem_list.rs:78"
+    ]
+  },
+  "The tables, for spreadsheets": {
+    "at": [
+      "src/convert/kinds.rs:80"
+    ]
+  },
+  "The update couldn't be saved or read again.": {
+    "at": [
+      "problems/src/problem_list.rs:74"
+    ]
+  },
+  "The whole page is shown again.": {
+    "at": [
+      "src/render.rs:1937"
+    ]
+  },
+  "The whole pages are shown again.": {
+    "at": [
+      "src/render.rs:1937"
+    ]
+  },
+  "There are no books in that folder yet. New ones will be added when they come.": {
+    "at": [
+      "ui/shelf.js:344"
+    ]
+  },
+  "There are no pages in this file.": {
+    "at": [
+      "src/convert/work.rs:385",
+      "src/convert/work.rs:109"
+    ]
+  },
+  "There are no pages to save.": {
+    "at": [
+      "src/convert/to_book.rs:854",
+      "src/convert/work.rs:110"
+    ]
+  },
+  "There are no pictures in it.": {
+    "at": [
+      "src/convert/to_pdf.rs:547",
+      "src/convert/work.rs:112"
+    ]
+  },
+  "There is a different file in the OCR folder. Check it before trying again.": {
+    "at": [
+      "src/neural.rs:162",
+      "src/neural.rs:178"
+    ]
+  },
+  "There is already a file with that name.": {
+    "at": [
+      "src/convert/work.rs:149",
+      "src/convert/work.rs:102"
+    ]
+  },
+  "There is no browser for this link.": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/MainActivity.kt:317"
+    ]
+  },
+  "There is no room for temporary files.": {
+    "at": [
+      "src/convert/to_pdf.rs:122"
+    ]
+  },
+  "There is no room for the book.": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/Native.kt:180"
+    ]
+  },
+  "There is no room for the copy: {why}": {
+    "at": [
+      "src/books/edit.rs:318",
+      "src/books/serve.rs:578",
+      "src/books/serve.rs:600"
+    ],
+    "places": {
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "There is no such page.": {
+    "at": [
+      "ui/reader.js:1005"
+    ]
+  },
+  "There is no table in this file.": {
+    "at": [
+      "src/convert/work.rs:346",
+      "src/convert/work.rs:108"
+    ]
+  },
+  "There is nothing in this book that can be converted.": {
+    "at": [
+      "src/convert/from_book.rs:635",
+      "src/convert/work.rs:113"
+    ]
+  },
+  "There is nothing in this file that could be converted.": {
+    "at": [
+      "src/convert/work.rs:114",
+      "src/convert/from_text/parts.rs:551"
+    ]
+  },
+  "There is nothing newer to install.": {
+    "at": [
+      "src/updates.rs:248"
+    ]
+  },
+  "There is nothing to read in this PDF.": {
+    "at": [
+      "src/convert/work.rs:115",
+      "src/convert/from_pdf/mod.rs:495"
+    ]
+  },
+  "There is too much text on this page.": {
+    "at": [
+      "src/books/edit.rs:302"
+    ]
+  },
+  "There isn't enough memory to make this PDF.": {
+    "at": [
+      "src/convert/to_pdf.rs:63"
+    ]
+  },
+  "These files don't match a Shorui installation. Check the folder before trying again.": {
+    "at": [
+      "installer/src/main.rs:206"
+    ]
+  },
+  "These groups may overlap. The backup lists books and their locations. It cannot replace a missing file. Viewing these counts changes nothing.": {
+    "at": [
+      "ui/shelf.js:315"
+    ]
+  },
+  "They couldn't be read just then.": {
+    "at": [
+      "problems/src/problem_list.rs:61"
+    ]
+  },
+  "They couldn't be saved.": {
+    "at": [
+      "problems/src/problem_list.rs:56"
+    ]
+  },
+  "Thickness": {
+    "at": [
+      "ui/reader.js:741"
+    ]
+  },
+  "This PC's graphics driver can't show the setup window ({why}).\n\nInstall Shorui without it?": {
+    "at": [
+      "installer/src/main.rs:1134"
+    ],
+    "places": {
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "This PC's graphics driver can't show the setup window ({why}).\n\nUninstall Shorui without it?": {
+    "at": [
+      "installer/src/main.rs:1135"
+    ],
+    "places": {
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "This PDF has a password": {
+    "at": [
+      "src/convert/window.rs:408"
+    ]
+  },
+  "This PDF has a password, and Shorui doesn't keep changed copies of it without one. Use \"Save a copy\" before you leave.": {
+    "at": [
+      "src/books/pdf.rs:125"
+    ]
+  },
+  "This PDF has a password.": {
+    "at": [
+      "ui/reader.js:61"
+    ]
+  },
+  "This PDF has no contents. \"Pages\" shows them all.": {
+    "at": [
+      "ui/reader.js:551"
+    ]
+  },
+  "This PDF has no pages.": {
+    "at": [
+      "src/render_pages.rs:20",
+      "src/convert/work.rs:111",
+      "src/convert/from_pdf/mod.rs:72"
+    ]
+  },
+  "This PDF is signed": {
+    "at": [
+      "src/app.rs:4527"
+    ]
+  },
+  "This PDF isn't open any more.": {
+    "at": [
+      "src/render_pages.rs:19",
+      "src/books/serve.rs:104"
+    ]
+  },
+  "This PDF stays closed without its password.": {
+    "at": [
+      "ui/reader.js:52"
+    ]
+  },
+  "This PDF takes too long.": {
+    "at": [
+      "src/render_pages.rs:30"
+    ]
+  },
+  "This PDF was changed in another Shorui window, too. Use \"Save a copy\" to keep what you did in this one.": {
+    "at": [
+      "src/books/pdf.rs:128"
+    ]
+  },
+  "This Shorui writes nothing down. It runs as administrator, or it can't write to its own folder.": {
+    "at": [
+      "src/problem_page.rs:37"
+    ]
+  },
+  "This book has no contents. The slider below goes to any page.": {
+    "at": [
+      "ui/reader.js:553"
+    ]
+  },
+  "This book is copy-protected (DRM), so only the shop's own app can open it.": {
+    "at": [
+      "src/books/book.rs:73"
+    ]
+  },
+  "This book is too large for a Kindle.": {
+    "at": [
+      "src/books/kindle.rs:468",
+      "src/books/kindle.rs:566",
+      "src/books/kindle.rs:661",
+      "src/convert/work.rs:105"
+    ]
+  },
+  "This book is too large to convert.": {
+    "at": [
+      "src/convert/from_book.rs:26",
+      "src/convert/work.rs:104"
+    ]
+  },
+  "This book isn't on the shelf any more.": {
+    "at": [
+      "src/books/serve.rs:198",
+      "src/books/serve.rs:532",
+      "src/books/serve.rs:665"
+    ]
+  },
+  "This bookshelf differs from the last save.": {
+    "at": [
+      "ui/shelf.js:300"
+    ]
+  },
+  "This bookshelf is empty.": {
+    "at": [
+      "ui/shelf.js:301"
+    ]
+  },
+  "This change can't be made.": {
+    "at": [
+      "src/books/pdf.rs:27"
+    ]
+  },
+  "This comic has no contents. \"Pages\" shows them all.": {
+    "at": [
+      "ui/reader.js:552"
+    ]
+  },
+  "This device can't print.": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/MainActivity.kt:334",
+      "android/app/src/main/java/io/github/invictus1/shorui/MainActivity.kt:350"
+    ]
+  },
+  "This device has no file manager for that.": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/MainActivity.kt:372"
+    ]
+  },
+  "This file can't be opened.": {
+    "at": [
+      "src/convert/from_office.rs:56",
+      "src/convert/from_text/parts.rs:47"
+    ]
+  },
+  "This file can't be read.": {
+    "at": [
+      "src/convert/from_text/parts.rs:39"
+    ]
+  },
+  "This file has a password.": {
+    "at": [
+      "src/convert/from_text/parts.rs:19"
+    ]
+  },
+  "This file is damaged or isn't really a book.": {
+    "at": [
+      "src/books/book.rs:75"
+    ]
+  },
+  "This file is damaged or isn't what its name says.": {
+    "at": [
+      "src/convert/from_text/parts.rs:18"
+    ]
+  },
+  "This file is damaged, or too much for Shorui.": {
+    "at": [
+      "src/convert/window.rs:190"
+    ]
+  },
+  "This file is too large to be a book.": {
+    "at": [
+      "src/books/mobi.rs:61",
+      "src/books/text.rs:52",
+      "src/convert/work.rs:106"
+    ]
+  },
+  "This file is too large to convert.": {
+    "at": [
+      "src/convert/work.rs:142",
+      "src/convert/work.rs:103",
+      "src/convert/from_text/parts.rs:17"
+    ]
+  },
+  "This file uses a kind of protection Shorui can't open.": {
+    "at": [
+      "src/convert/work.rs:119",
+      "src/convert/from_pdf/mod.rs:68"
+    ]
+  },
+  "This file was made by a very old version of Office. Save it in a newer format first.": {
+    "at": [
+      "src/convert/from_office.rs:30",
+      "src/convert/work.rs:124"
+    ]
+  },
+  "This folder doesn't match the registered Shorui installation. Nothing was removed.": {
+    "at": [
+      "installer/src/main.rs:470"
+    ]
+  },
+  "This is all that gets copied. Shorui never sends it: paste it wherever you ask for help.": {
+    "at": [
+      "src/problem_page.rs:35",
+      "ui/shelf.js:529"
+    ]
+  },
+  "This is the newest version.": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/Updater.kt:239"
+    ]
+  },
+  "This isn't a PDF, or it is damaged.": {
+    "at": [
+      "src/convert/from_pdf/mod.rs:69"
+    ]
+  },
+  "This needs Microsoft's WebView2, which is missing on this PC.": {
+    "at": [
+      "src/convert/to_pdf.rs:61"
+    ]
+  },
+  "This page ({n})": {
+    "at": [
+      "src/crop.rs:143",
+      "ui/reader.js:814"
+    ],
+    "places": {
+      "n": "number of a page"
+    },
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "This page can't be read.": {
+    "at": [
+      "src/books/pdf.rs:200",
+      "ui/reader.js:1289"
+    ]
+  },
+  "This page can't be shown.": {
+    "at": [
+      "ui/view.js:899"
+    ]
+  },
+  "This part of the book can't be edited.": {
+    "at": [
+      "src/books/edit.rs:29"
+    ]
+  },
+  "This removes the app, its shortcuts and its \"Open with\" entry. Your PDFs, books and notes stay.": {
+    "at": [
+      "installer/src/main.rs:914"
+    ]
+  },
+  "Those pages aren't there any more.": {
+    "at": [
+      "src/print.rs:67"
+    ]
+  },
+  "Throw away": {
+    "at": [
+      "ui/reader.js:924"
+    ],
+    "room": "button, one line"
+  },
+  "Throw away everything you changed in this book? The file itself was never touched.": {
+    "at": [
+      "ui/reader.js:905"
+    ]
+  },
+  "Throw away everything you changed in this comic? The file itself was never touched.": {
+    "at": [
+      "ui/reader.js:904"
+    ]
+  },
+  "Throw away everything you marked and changed in this PDF? The file itself was never touched.": {
+    "at": [
+      "ui/reader.js:903"
+    ]
+  },
+  "Thumbnails": {
+    "at": [
+      "src/app.rs:2749"
+    ]
+  },
+  "Title": {
+    "at": [
+      "ui/shelf.js:7"
+    ],
+    "room": "entry of a small list"
+  },
+  "To edit in LibreOffice": {
+    "at": [
+      "src/convert/kinds.rs:75"
+    ]
+  },
+  "Too many notes.": {
+    "at": [
+      "src/books/library.rs:802"
+    ]
+  },
+  "Try again in a moment. Another program may have been using the file.": {
+    "at": [
+      "problems/src/problem_list.rs:61"
+    ]
+  },
+  "Try again in an hour.": {
+    "at": [
+      "problems/src/problem_list.rs:70"
+    ]
+  },
+  "Try again later. If it stays, look on Shorui's GitHub page.": {
+    "at": [
+      "problems/src/problem_list.rs:72",
+      "problems/src/problem_list.rs:75"
+    ]
+  },
+  "Try again.": {
+    "at": [
+      "problems/src/problem_list.rs:66"
+    ]
+  },
+  "Try again. An antivirus may have stopped it.": {
+    "at": [
+      "problems/src/problem_list.rs:52"
+    ]
+  },
+  "Try again. Another program may have been using it.": {
+    "at": [
+      "problems/src/problem_list.rs:79"
+    ]
+  },
+  "Try again. If it stays, restart the device.": {
+    "at": [
+      "problems/src/problem_list.rs:78"
+    ]
+  },
+  "Try again||button": {
+    "at": [
+      "installer/src/main.rs:976"
+    ],
+    "hint": "button",
+    "room": "button, one line"
+  },
+  "Try it again. An antivirus may have stopped it.": {
+    "at": [
+      "problems/src/problem_list.rs:76"
+    ]
+  },
+  "Turn left": {
+    "at": [
+      "ui/reader.js:1012"
+    ]
+  },
+  "Turn pages": {
+    "at": [
+      "ui/reader.js:1563"
+    ],
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Turn right": {
+    "at": [
+      "ui/reader.js:1013"
+    ]
+  },
+  "Turning it off also deletes the list.": {
+    "at": [
+      "src/problem_page.rs:141",
+      "ui/shelf.js:535"
+    ]
+  },
+  "Two pages side by side": {
+    "at": [
+      "src/app.rs:809",
+      "src/app.rs:2948",
+      "ui/reader.js:1394",
+      "ui/reader.js:1441",
+      "ui/reader.js:1466"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Two||pages": {
+    "at": [
+      "ui/reader.js:1631"
+    ],
+    "hint": "pages",
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Type the text": {
+    "at": [
+      "ui/reader.js:1305"
+    ],
+    "room": "grey text in a small field, one line"
+  },
+  "Typewriter": {
+    "at": [
+      "ui/view.js:29"
+    ],
+    "room": "entry of a small list"
+  },
+  "Underline": {
+    "at": [
+      "src/app.rs:723",
+      "ui/reader.js:893",
+      "ui/reader.js:1433"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Underlined": {
+    "at": [
+      "ui/view.js:40"
+    ],
+    "room": "short label before choices or a slider"
+  },
+  "Underlined.": {
+    "at": [
+      "src/render.rs:1889"
+    ]
+  },
+  "Undo": {
+    "at": [
+      "src/app.rs:779",
+      "src/app.rs:2883",
+      "ui/reader.js:502",
+      "ui/reader.js:669",
+      "ui/reader.js:745",
+      "ui/reader.js:1020",
+      "ui/reader.js:1161",
+      "ui/reader.js:1223",
+      "ui/reader.js:1396",
+      "ui/reader.js:1500",
+      "ui/shelf.js:215",
+      "ui/shelf.js:442"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Undone.": {
+    "at": [
+      "src/render.rs:2052"
+    ]
+  },
+  "Uninstall||button": {
+    "at": [
+      "installer/src/main.rs:900",
+      "installer/src/main.rs:917"
+    ],
+    "hint": "button",
+    "room": "button, one line"
+  },
+  "Unknown OCR pack.": {
+    "at": [
+      "src/neural.rs:274"
+    ]
+  },
+  "Unpin": {
+    "at": [
+      "src/app.rs:3470",
+      "src/app.rs:3481"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Unsaved changes in a PDF": {
+    "at": [
+      "src/shutdown.rs:66"
+    ]
+  },
+  "Untitled": {
+    "at": [
+      "src/app.rs:200"
+    ]
+  },
+  "Update available": {
+    "at": [
+      "src/app.rs:4420"
+    ]
+  },
+  "Update now": {
+    "at": [
+      "src/app.rs:4438"
+    ],
+    "room": "button, one line"
+  },
+  "Update now downloads the installer from GitHub, then Shorui closes so the installer can run.": {
+    "at": [
+      "src/app.rs:4433"
+    ]
+  },
+  "Updates": {
+    "at": [
+      "src/app.rs:4296",
+      "problems/src/problem_list.rs:71"
+    ]
+  },
+  "Update||button": {
+    "at": [
+      "ui/shelf.js:470",
+      "ui/shelf.js:473",
+      "ui/shelf.js:486"
+    ],
+    "hint": "button",
+    "room": "button, one line"
+  },
+  "Update||button: put the newer version in place of the installed one": {
+    "at": [
+      "installer/src/main.rs:896"
+    ],
+    "hint": "button: put the newer version in place of the installed one",
+    "room": "button, one line"
+  },
+  "Updating Shorui": {
+    "at": [
+      "problems/src/problem_list.rs:73",
+      "problems/src/problem_list.rs:74",
+      "problems/src/problem_list.rs:75",
+      "problems/src/problem_list.rs:76"
+    ]
+  },
+  "Version {version}. Installs for you only, to\n{folder}": {
+    "at": [
+      "installer/src/main.rs:905"
+    ],
+    "places": {
+      "folder": "path of a folder",
+      "version": "number of a version, like 1.6.0"
+    }
+  },
+  "Vertical": {
+    "at": [
+      "ui/reader.js:1651"
+    ],
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "View||menu: how the pages look": {
+    "at": [
+      "src/app.rs:803"
+    ],
+    "hint": "menu: how the pages look",
+    "room": "menu entry, one line"
+  },
+  "Visible now — {n} books": {
+    "at": [
+      "ui/shelf.js:311"
+    ],
+    "forms": [
+      "Visible now — {n} book",
+      "Visible now — {n} books"
+    ],
+    "places": {
+      "n": "how many books or copies"
+    }
+  },
+  "Volume keys": {
+    "at": [
+      "ui/reader.js:1563"
+    ],
+    "room": "short label before choices or a slider"
+  },
+  "Volume||loudness": {
+    "at": [
+      "ui/reader.js:1563"
+    ],
+    "hint": "loudness",
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Web page": {
+    "at": [
+      "src/convert/kinds.rs:77"
+    ],
+    "room": "name on a small tile, one or two short words"
+  },
+  "What is hidden in the file was left out (rows: {rows}, columns: {columns}, sheets: {sheets})": {
+    "at": [
+      "src/convert/work.rs:225"
+    ],
+    "places": {
+      "columns": "how many columns",
+      "rows": "how many rows",
+      "sheets": "how many sheets"
+    }
+  },
+  "What went wrong lately, without names of files or anything you typed. It stays on this PC.": {
+    "at": [
+      "src/problem_page.rs:33"
+    ]
+  },
+  "What you changed on a comic's pages isn't in the copy.": {
+    "at": [
+      "ui/shelf.js:268"
+    ]
+  },
+  "What you changed on the shelf isn't in the file itself. To take your changes along, open the book, save a copy, and use that copy.": {
+    "at": [
+      "ui/shelf.js:245"
+    ]
+  },
+  "What's new": {
+    "at": [
+      "src/app.rs:4426"
+    ]
+  },
+  "When a PDF opens": {
+    "at": [
+      "src/app.rs:4165"
+    ]
+  },
+  "When something goes wrong, Shorui writes down what, when, and in which part of the app, so it's easier to fix. It never writes down names of files or folders, what is in them, or anything you typed. Most problems are written down only once in a few days, however often they happen. The list stays on this PC, and entries older than 30 days are removed.": {
+    "at": [
+      "src/problem_page.rs:34"
+    ]
+  },
+  "When something goes wrong, Shorui writes down what, when, and in which part of the app, so it's easier to fix. It never writes down names of files or folders, what is in them, or anything you typed. Most problems are written down only once in a few days, however often they happen. The list stays on this device, and entries older than 30 days are removed.": {
+    "at": [
+      "ui/shelf.js:509"
+    ]
+  },
+  "When you open a book, it will appear here.": {
+    "at": [
+      "ui/shelf.js:97"
+    ]
+  },
+  "While this is off, no page is changed by accident. Highlights, notes and drawing always work.": {
+    "at": [
+      "src/app.rs:4192"
+    ]
+  },
+  "White": {
+    "at": [
+      "ui/view.js:14"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Whole page": {
+    "at": [
+      "ui/reader.js:16"
+    ],
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Whole words only": {
+    "at": [
+      "src/app.rs:3017"
+    ]
+  },
+  "Width": {
+    "at": [
+      "ui/reader.js:1645"
+    ],
+    "room": "short label before choices or a slider"
+  },
+  "Width||fit": {
+    "at": [
+      "ui/reader.js:1655"
+    ],
+    "hint": "fit",
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "Windows OCR reads in the languages installed in Windows.": {
+    "at": [
+      "src/app.rs:4250"
+    ]
+  },
+  "Windows OCR, in the languages installed in Windows.": {
+    "at": [
+      "src/ocr.rs:250"
+    ]
+  },
+  "Windows can't read this picture. For HEIC and AVIF it needs Microsoft's extension from the Store.": {
+    "at": [
+      "src/convert/work.rs:433",
+      "src/convert/work.rs:123"
+    ]
+  },
+  "Windows can't write this file name properly. Rename it and add it again.": {
+    "at": [
+      "src/books/library.rs:612"
+    ]
+  },
+  "Windows doesn't allow saving in this folder.": {
+    "at": [
+      "src/convert/work.rs:178",
+      "src/convert/work.rs:125"
+    ]
+  },
+  "Windows doesn't let Shorui use it.": {
+    "at": [
+      "src/render.rs:493"
+    ]
+  },
+  "Windows' folder for temporary files can't be used: {why}": {
+    "at": [
+      "src/convert/work.rs:55"
+    ],
+    "places": {
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "With serifs": {
+    "at": [
+      "ui/view.js:29"
+    ],
+    "room": "entry of a small list"
+  },
+  "Without serifs": {
+    "at": [
+      "ui/view.js:29"
+    ],
+    "room": "entry of a small list"
+  },
+  "Write a note": {
+    "at": [
+      "ui/reader.js:481",
+      "ui/reader.js:857"
+    ],
+    "room": "grey text in a small field, one line"
+  },
+  "Write on the pages": {
+    "at": [
+      "ui/reader.js:1069",
+      "ui/reader.js:1400"
+    ],
+    "room": "menu entry, one line"
+  },
+  "Writing": {
+    "at": [
+      "ui/reader.js:1165"
+    ]
+  },
+  "Yellow": {
+    "at": [
+      "src/settings.rs:19"
+    ]
+  },
+  "You have the latest version.": {
+    "at": [
+      "src/app.rs:4325"
+    ]
+  },
+  "Your books go here": {
+    "at": [
+      "ui/shelf.js:371"
+    ],
+    "room": "heading, one line"
+  },
+  "Your bookshelf": {
+    "at": [
+      "problems/src/problem_list.rs:57",
+      "problems/src/problem_list.rs:58",
+      "problems/src/problem_list.rs:59",
+      "problems/src/problem_list.rs:62",
+      "problems/src/problem_list.rs:63"
+    ]
+  },
+  "Your change couldn't be saved: {why}": {
+    "at": [
+      "src/books/edit.rs:193"
+    ],
+    "places": {
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "Your changes couldn't be saved: {why}": {
+    "at": [
+      "src/books/pdf.rs:133"
+    ],
+    "places": {
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "Your changes to this book can't be read: {why}": {
+    "at": [
+      "src/books/edit.rs:160"
+    ],
+    "places": {
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "Your first book": {
+    "at": [
+      "ui/shelf.js:96"
+    ],
+    "room": "heading, one line"
+  },
+  "Your marks, notes or changes": {
+    "at": [
+      "problems/src/problem_list.rs:60",
+      "problems/src/problem_list.rs:61"
+    ]
+  },
+  "Zoom in": {
+    "at": [
+      "src/app.rs:2939",
+      "ui/reader.js:1393",
+      "ui/reader.js:1463"
+    ]
+  },
+  "Zoom out": {
+    "at": [
+      "src/app.rs:2914",
+      "ui/reader.js:1393",
+      "ui/reader.js:1464"
+    ]
+  },
+  "amber": {
+    "at": [
+      "ui/view.js:38"
+    ]
+  },
+  "beside the original||follows: Save": {
+    "at": [
+      "src/convert/window.rs:493"
+    ],
+    "hint": "follows: Save",
+    "room": "follows its label in one line"
+  },
+  "black": {
+    "at": [
+      "ui/reader.js:614"
+    ]
+  },
+  "blue": {
+    "at": [
+      "ui/reader.js:614",
+      "ui/view.js:38"
+    ]
+  },
+  "can't read this install's signature": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/Updater.kt:178"
+    ]
+  },
+  "can't save": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/Updater.kt:126"
+    ]
+  },
+  "can't save the download": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/Updater.kt:298",
+      "android/app/src/main/java/io/github/invictus1/shorui/Updater.kt:306"
+    ]
+  },
+  "code {code}": {
+    "at": [
+      "src/problem_page.rs:189",
+      "ui/shelf.js:526"
+    ],
+    "places": {
+      "code": "a number that names the fault"
+    }
+  },
+  "download cut off": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/Updater.kt:305"
+    ]
+  },
+  "download failed ({code})": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/Updater.kt:287"
+    ],
+    "places": {
+      "code": "a number that names the fault"
+    }
+  },
+  "green": {
+    "at": [
+      "ui/reader.js:614",
+      "ui/view.js:38"
+    ]
+  },
+  "in another folder||follows: Save": {
+    "at": [
+      "src/convert/window.rs:497"
+    ],
+    "hint": "follows: Save",
+    "room": "follows its label in one line"
+  },
+  "in {folder}||follows: Save": {
+    "at": [
+      "src/convert/window.rs:497"
+    ],
+    "hint": "follows: Save",
+    "places": {
+      "folder": "name of a folder"
+    },
+    "room": "follows its label in one line"
+  },
+  "just now": {
+    "at": [
+      "src/app.rs:893"
+    ],
+    "room": "under a small picture, a few letters"
+  },
+  "last page": {
+    "at": [
+      "ui/reader.js:250"
+    ],
+    "room": "at the lower edge of the reader, on phones too: one short line"
+  },
+  "no update to install": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/Updater.kt:143"
+    ]
+  },
+  "not installed": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/Updater.kt:60",
+      "android/app/src/main/java/io/github/invictus1/shorui/Updater.kt:225"
+    ]
+  },
+  "or open one with Ctrl+O": {
+    "at": [
+      "src/app.rs:3356"
+    ],
+    "room": "one line"
+  },
+  "orange": {
+    "at": [
+      "ui/view.js:38"
+    ]
+  },
+  "picture": {
+    "at": [
+      "ui/write.js:45"
+    ]
+  },
+  "pink": {
+    "at": [
+      "ui/view.js:38"
+    ]
+  },
+  "problem records||in a list of what stayed": {
+    "at": [
+      "installer/src/forget.rs:243"
+    ],
+    "hint": "in a list of what stayed"
+  },
+  "red": {
+    "at": [
+      "ui/reader.js:614",
+      "ui/view.js:38"
+    ]
+  },
+  "teal": {
+    "at": [
+      "ui/view.js:38"
+    ]
+  },
+  "the download is not Shorui": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/Updater.kt:172"
+    ]
+  },
+  "the download is not an APK": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/Updater.kt:171"
+    ]
+  },
+  "the download is not signed": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/Updater.kt:179"
+    ]
+  },
+  "the download is not signed with Shorui's key": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/Updater.kt:181"
+    ]
+  },
+  "the download is version {got}, not {version}": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/Updater.kt:173"
+    ],
+    "places": {
+      "got": "number of the version that came",
+      "version": "number of a version, like 1.6.0"
+    }
+  },
+  "violet": {
+    "at": [
+      "ui/view.js:38"
+    ]
+  },
+  "yesterday": {
+    "at": [
+      "src/app.rs:896"
+    ],
+    "room": "under a small picture, a few letters"
+  },
+  "{at} / {found}, reading page {n} of {all}": {
+    "at": [
+      "src/app.rs:3039"
+    ],
+    "places": {
+      "all": "how many there are in all",
+      "at": "which of them is shown, a number",
+      "found": "how many were found",
+      "n": "number of a page"
+    },
+    "room": "narrow line of status, best not longer than the English"
+  },
+  "{folder} leads to another folder through a link, so nothing in it was deleted.": {
+    "at": [
+      "installer/src/forget.rs:240"
+    ],
+    "places": {
+      "folder": "path of a folder"
+    }
+  },
+  "{name} (pages)||name for a file with some pages of a PDF": {
+    "at": [
+      "src/books/serve.rs:598"
+    ],
+    "hint": "name for a file with some pages of a PDF",
+    "places": {
+      "name": "name of a file"
+    },
+    "room": "part of a file's name: none of \\ / : * ? \" < > |"
+  },
+  "{name} can't be read.": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/Native.kt:196"
+    ],
+    "places": {
+      "name": "name of a file"
+    }
+  },
+  "{name} has changes that aren't saved.": {
+    "at": [
+      "src/app.rs:4587"
+    ],
+    "places": {
+      "name": "name of a file"
+    }
+  },
+  "{name} is locked.": {
+    "at": [
+      "src/app.rs:4664"
+    ],
+    "places": {
+      "name": "name of a file"
+    }
+  },
+  "{name} is too large.": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/Native.kt:205"
+    ],
+    "places": {
+      "name": "name of a file"
+    }
+  },
+  "{name} pages||name of a new file with some pages of that PDF": {
+    "at": [
+      "src/app.rs:2586"
+    ],
+    "hint": "name of a new file with some pages of that PDF",
+    "places": {
+      "name": "name of a file"
+    },
+    "room": "part of a file's name: none of \\ / : * ? \" < > |"
+  },
+  "{name}, {n} MB download": {
+    "at": [
+      "src/app.rs:4217"
+    ],
+    "places": {
+      "n": "how many MB",
+      "name": "name of a text recognition engine, like Neural: Latin"
+    }
+  },
+  "{name}: Shorui doesn't know this kind of file.": {
+    "at": [
+      "android/app/src/main/java/io/github/invictus1/shorui/Native.kt:188"
+    ],
+    "places": {
+      "name": "name of a file"
+    }
+  },
+  "{n} books are on your Kindle. Eject it in Windows before you unplug it.": {
+    "at": [
+      "ui/shelf.js:267"
+    ],
+    "forms": [
+      "The book is on your Kindle. Eject it in Windows before you unplug it.",
+      "{n} books are on your Kindle. Eject it in Windows before you unplug it."
+    ],
+    "places": {
+      "n": "how many books"
+    }
+  },
+  "{n} chosen pages": {
+    "at": [
+      "src/crop.rs:145",
+      "ui/reader.js:815"
+    ],
+    "forms": [
+      "{n} chosen page",
+      "{n} chosen pages"
+    ],
+    "places": {
+      "n": "how many pages"
+    },
+    "room": "one of several choices side by side: one or two short words"
+  },
+  "{n} days ago": {
+    "at": [
+      "src/app.rs:897"
+    ],
+    "forms": [
+      "{n} day ago",
+      "{n} days ago"
+    ],
+    "places": {
+      "n": "how many days"
+    },
+    "room": "under a small picture, a few letters"
+  },
+  "{n} documents have changes that aren't saved.": {
+    "at": [
+      "src/app.rs:4591"
+    ],
+    "forms": [
+      "{n} document has changes that aren't saved.",
+      "{n} documents have changes that aren't saved."
+    ],
+    "places": {
+      "n": "how many documents"
+    }
+  },
+  "{n} files converted, {bad} not. Ctrl+E shows why.": {
+    "at": [
+      "src/convert/window.rs:263"
+    ],
+    "forms": [
+      "{n} file converted, {bad} not. Ctrl+E shows why.",
+      "{n} files converted, {bad} not. Ctrl+E shows why."
+    ],
+    "places": {
+      "bad": "how many files were not converted",
+      "n": "how many files"
+    }
+  },
+  "{n} files converted.": {
+    "at": [
+      "src/convert/window.rs:262"
+    ],
+    "forms": [
+      "{n} file converted.",
+      "{n} files converted."
+    ],
+    "places": {
+      "n": "how many files"
+    }
+  },
+  "{n} files converted. Something was left out: Ctrl+E shows what.": {
+    "at": [
+      "src/convert/window.rs:261"
+    ],
+    "forms": [
+      "{n} file converted. Something was left out: Ctrl+E shows what.",
+      "{n} files converted. Something was left out: Ctrl+E shows what."
+    ],
+    "places": {
+      "n": "how many files"
+    }
+  },
+  "{n} files couldn't be added. The first: {why}": {
+    "at": [
+      "ui/shelf.js:346"
+    ],
+    "forms": [
+      "{n} file couldn't be added: {why}",
+      "{n} files couldn't be added. The first: {why}"
+    ],
+    "places": {
+      "n": "how many files",
+      "why": "the reason, a whole sentence with its full stop"
+    }
+  },
+  "{n} h ago": {
+    "at": [
+      "src/app.rs:895"
+    ],
+    "forms": [
+      "{n} h ago",
+      "{n} h ago"
+    ],
+    "places": {
+      "n": "how many hours"
+    },
+    "room": "under a small picture, a few letters"
+  },
+  "{n} min ago": {
+    "at": [
+      "src/app.rs:894"
+    ],
+    "forms": [
+      "{n} min ago",
+      "{n} min ago"
+    ],
+    "places": {
+      "n": "how many minutes"
+    },
+    "room": "under a small picture, a few letters"
+  },
+  "{n} months ago": {
+    "at": [
+      "src/app.rs:898"
+    ],
+    "forms": [
+      "{n} month ago",
+      "{n} months ago"
+    ],
+    "places": {
+      "n": "how many months"
+    },
+    "room": "under a small picture, a few letters"
+  },
+  "{n} new books.": {
+    "at": [
+      "ui/shelf.js:336"
+    ],
+    "forms": [
+      "One new book.",
+      "{n} new books."
+    ],
+    "places": {
+      "n": "how many books"
+    }
+  },
+  "{n} of {all} copied.": {
+    "at": [
+      "ui/shelf.js:266"
+    ],
+    "places": {
+      "all": "how many there are in all",
+      "n": "how many so far"
+    }
+  },
+  "{n} pages": {
+    "at": [
+      "src/app.rs:3448",
+      "ui/reader.js:1011"
+    ],
+    "forms": [
+      "{n} page",
+      "{n} pages"
+    ],
+    "places": {
+      "n": "how many pages"
+    },
+    "room": "under a small picture, one short line"
+  },
+  "{n} pages left": {
+    "at": [
+      "ui/reader.js:250"
+    ],
+    "forms": [
+      "{n} page left",
+      "{n} pages left"
+    ],
+    "places": {
+      "n": "how many pages"
+    },
+    "room": "at the lower edge of the reader, on phones too: one short line"
+  },
+  "{n} pages stay as they are, because less than 1 cm of them would be left.": {
+    "at": [
+      "src/render.rs:1920"
+    ],
+    "forms": [
+      "{n} page stays as it is, because less than 1 cm of it would be left.",
+      "{n} pages stay as they are, because less than 1 cm of them would be left."
+    ],
+    "places": {
+      "n": "how many pages"
+    }
+  },
+  "{n} places": {
+    "at": [
+      "ui/reader.js:606",
+      "ui/reader.js:1057"
+    ],
+    "forms": [
+      "{n} place",
+      "{n} places"
+    ],
+    "places": {
+      "n": "how many places"
+    },
+    "room": "narrow line of status, best not longer than the English"
+  },
+  "{n} pt": {
+    "at": [
+      "ui/reader.js:739"
+    ],
+    "places": {
+      "n": "how thick the pen is, in points"
+    }
+  },
+  "{n} results": {
+    "at": [
+      "src/app.rs:3113"
+    ],
+    "forms": [
+      "{n} result",
+      "{n} results"
+    ],
+    "places": {
+      "n": "how many results"
+    },
+    "room": "narrow line of status, best not longer than the English"
+  },
+  "{n} so far": {
+    "at": [
+      "src/app.rs:3115"
+    ],
+    "forms": [
+      "{n} so far",
+      "{n} so far"
+    ],
+    "places": {
+      "n": "how many so far"
+    },
+    "room": "narrow line of status, best not longer than the English"
+  },
+  "{n} so far, page {page} of {all}": {
+    "at": [
+      "ui/reader.js:1055"
+    ],
+    "places": {
+      "all": "how many there are in all",
+      "n": "how many so far",
+      "page": "number of a page"
+    },
+    "room": "narrow line of status, best not longer than the English"
+  },
+  "{n} so far, reading page {page}": {
+    "at": [
+      "src/app.rs:3111"
+    ],
+    "forms": [
+      "{n} so far, reading page {page}",
+      "{n} so far, reading page {page}"
+    ],
+    "places": {
+      "n": "how many so far",
+      "page": "number of a page"
+    },
+    "room": "narrow line of status, best not longer than the English"
+  },
+  "{n} times": {
+    "at": [
+      "src/problem_page.rs:186",
+      "ui/shelf.js:524"
+    ],
+    "forms": [
+      "{n} time",
+      "{n} times"
+    ],
+    "places": {
+      "n": "how often it happened"
+    }
+  },
+  "{percent} read": {
+    "at": [
+      "ui/shelf.js:74"
+    ],
+    "places": {
+      "percent": "a number with its sign, like 45%"
+    },
+    "room": "under the cover of a book, one short line"
+  },
+  "{title} (edited)": {
+    "at": [
+      "src/app.rs:5275"
+    ],
+    "places": {
+      "title": "name of the open PDF"
+    }
+  },
+  "{title} notes": {
+    "at": [
+      "ui/reader.js:514"
+    ],
+    "places": {
+      "title": "title of a book"
+    },
+    "room": "part of a file's name: none of \\ / : * ? \" < > |"
+  },
+  "{what}. Keeps text and pictures, not the exact layout||what: For Kindles, old ones too": {
+    "at": [
+      "src/convert/window.rs:463"
+    ],
+    "hint": "what: For Kindles, old ones too",
+    "places": {
+      "what": "what the format is good for, translated by itself, like: For Kindles, old ones too"
+    }
+  },
+  "{what}: any colour": {
+    "at": [
+      "ui/reader.js:1603"
+    ],
+    "places": {
+      "what": "what gets the colour, like Headings or Paper, translated by itself"
+    }
+  },
+  "{what}: {colour}": {
+    "at": [
+      "ui/reader.js:1605"
+    ],
+    "places": {
+      "colour": "name of a colour, translated by itself",
+      "what": "what gets the colour, like Headings or Paper, translated by itself"
+    }
+  }
+}

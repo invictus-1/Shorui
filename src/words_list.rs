@@ -1,6 +1,7 @@
 //! Finds every text that goes through `words`, in Rust, the page and Kotlin, and holds the translations against
-//! them. For translators, the whole list as JSON, with file and line:
-//! `SHORUI_WORDS_LIST=<file> cargo test --release words_list::list_for_translators -- --ignored`
+//! them. For translators, `lang/list.json` has every text with its place, hint and number forms, how much
+//! room there is, and what its places `{…}` stand for. After a text was added or changed:
+//! `cargo test --release words_list::write_the_list -- --ignored`, then fill in the empty ones.
 
 use crate::words::Lang;
 use serde_json::{Map, Value, json};
@@ -202,30 +203,55 @@ fn nothing_is_left_in_english() {
     assert!(left.is_empty(), "{} left\n{}", left.len(), left.join("\n"));
 }
 
-/// Not a test: the list for translators.
+/// One text in the list for translators: where it is and the hint and number forms it has. What was written
+/// by hand stays: how much `room` there is, and what stands in each of the `places`.
+fn entry(key: &str, u: &Use, english: &Map<String, Value>, before: Option<&Value>) -> Value {
+    let mut v = json!({ "at": u.at });
+    if let Some((_, hint)) = key.split_once("||") {
+        v["hint"] = hint.into();
+    }
+    if u.counted {
+        v["forms"] = english.get(key).cloned().unwrap_or_default();
+    }
+    if let Some(room) = before.and_then(|b| b.get("room")) {
+        v["room"] = room.clone();
+    }
+    for p in places(key) {
+        v["places"][p] = before.map_or("", |b| b["places"][p].as_str().unwrap_or("")).into();
+    }
+    v
+}
+
+/// Not a test: writes `lang/list.json` again.
 #[test]
 #[ignore = "writes the list, see the top of the file"]
-fn list_for_translators() {
-    let english = table("en");
-    let all: Vec<_> = used()
-        .iter()
-        .map(|(k, u)| {
-            let (text, hint) = k.split_once("||").unwrap_or((k, ""));
-            let mut v = json!({ "key": k, "at": u.at });
-            if !hint.is_empty() {
-                (v["shown"], v["hint"]) = (text.into(), hint.into());
-            }
-            if u.counted {
-                v["counted"] = english.get(k).cloned().unwrap_or(true.into());
-            }
-            v
-        })
-        .collect();
-    let text = serde_json::to_string_pretty(&all).unwrap();
-    match std::env::var_os("SHORUI_WORDS_LIST") {
-        Some(p) => std::fs::write(p, text).unwrap(),
-        None => println!("{text}"),
+fn write_the_list() {
+    let (english, before) = (table("en"), table("list"));
+    let all: Map<String, Value> = used().iter().map(|(k, u)| (k.clone(), entry(k, u, &english, before.get(k)))).collect();
+    std::fs::write(root().join("lang/list.json"), serde_json::to_string_pretty(&all).unwrap() + "\n").unwrap();
+}
+
+/// Lines may have moved meanwhile, so only the files are compared.
+#[test]
+fn the_list_is_whole() {
+    let (used, english, list) = (used(), table("en"), table("list"));
+    let files = |v: &Value| v["at"].as_array().into_iter().flatten().filter_map(|a| Some(a.as_str()?.rsplit_once(':')?.0.to_string())).collect::<Vec<_>>();
+    let mut wrong: Vec<String> = list.keys().filter(|k| !used.contains_key(*k)).map(|k| format!("{k:?} isn't used anywhere")).collect();
+    wrong.extend(english.keys().filter(|k| !used.get(*k).is_some_and(|u| u.counted)).map(|k| format!("en: {k:?} isn't counted anywhere")));
+    for (k, u) in &used {
+        let Some(has) = list.get(k) else {
+            wrong.push(format!("{k:?} is missing ({})", u.at[0]));
+            continue;
+        };
+        let want = entry(k, u, &english, Some(has));
+        if files(&want) != files(has) || ["hint", "forms", "places"].iter().any(|p| want.get(p) != has.get(p)) {
+            wrong.push(format!("{k:?} has changed"));
+        }
+        if places(k).iter().any(|p| want["places"][p] == "") {
+            wrong.push(format!("{k:?} doesn't say what its places stand for"));
+        }
     }
+    assert!(wrong.is_empty(), "lang/list.json, see the top of src/words_list.rs\n{}", wrong.join("\n"));
 }
 
 #[test]

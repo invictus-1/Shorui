@@ -15,8 +15,9 @@ impl Call {
     }
 }
 
-const GONE: &str = if cfg!(windows) { "The PDF engine isn't running." } else { "PDFs can't be opened on this device. They need Android 6 or newer." };
-const CLOSED: &str = "This PDF isn't open any more.";
+const GONE: &str = if cfg!(windows) { key("The PDF engine isn't running.") } else { key("PDFs can't be opened on this device. They need Android 6 or newer.") };
+const CLOSED: &str = key("This PDF isn't open any more.");
+const EMPTY: &str = key("This PDF has no pages.");
 /// Dots of one picture, whatever is asked for.
 const MOST_DOTS: f32 = 24e6;
 
@@ -25,8 +26,8 @@ pub(super) fn call<T: Send + 'static>(f: impl FnOnce(&mut Worker) -> T + Send + 
     let go = Call(Box::new(move |w| {
         let _ = tx.send(f(w));
     }));
-    WORKER.get().and_then(|w| w.send(Req::Call(go)).ok()).ok_or(GONE)?;
-    rx.recv_timeout(Duration::from_secs(120)).map_err(|e| if e.is_timeout() { "This PDF takes too long.".into() } else { GONE.to_string() })
+    WORKER.get().and_then(|w| w.send(Req::Call(go)).ok()).ok_or(tr(GONE))?;
+    rx.recv_timeout(Duration::from_secs(120)).map_err(|e| if e.is_timeout() { tr("This PDF takes too long.") } else { tr(GONE) }.to_string())
 }
 
 /// The window has documents of its own, with small numbers.
@@ -82,7 +83,7 @@ pub fn open(path: &Path, password: Option<String>) -> Result<(DocId, Sheets), St
         match r {
             Resp::Opened { sizes, .. } if sizes.is_empty() => {
                 close(id);
-                return Err("This PDF has no pages.".into());
+                return Err(tr(EMPTY).into());
             }
             Resp::Opened { sizes, outline, .. } => return Ok((id, Sheets { sizes, outline })),
             Resp::OpenFailed { needs_password: true, .. } => return Err("password".into()),
@@ -90,7 +91,7 @@ pub fn open(path: &Path, password: Option<String>) -> Result<(DocId, Sheets), St
             _ => {}
         }
     }
-    Err(GONE.into())
+    Err(tr(GONE).into())
 }
 
 pub fn close(id: DocId) {
@@ -117,7 +118,7 @@ pub fn look(path: &Path) -> Result<(u32, Option<Vec<u8>>), String> {
             Err(PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError)) => return Ok((0, None)),
             Err(e) => return Err(explain(&e)),
         };
-        let first = doc.pages().get(0).map_err(|_| "This PDF has no pages.")?;
+        let first = doc.pages().get(0).map_err(|_| tr(EMPTY))?;
         let high = (first.height().value * WIDE as f32 / first.width().value.max(1.0)).round().clamp(1.0, WIDE as f32 * 2.0) as i32;
         Ok((doc.pages().len() as u32, render(&first, WIDE, high, 0, 0, WIDE, high, false)))
     })??;
@@ -157,7 +158,7 @@ pub fn find_from(id: DocId, query: &str, case: bool, whole: bool, next: u32) -> 
     }
     call(move |w| {
         let start = std::time::Instant::now();
-        let pages = w.docs.get(&id).map(|d| d.doc.pages().len() as u32).ok_or(CLOSED)?;
+        let pages = w.docs.get(&id).map(|d| d.doc.pages().len() as u32).ok_or(tr(CLOSED))?;
         let mut job = SearchJob { id, query, stamp: 0, next, case, whole, waiting: false };
         let mut out = Vec::new();
         while job.next < pages && start.elapsed() < Duration::from_millis(120) && out.len() < 200 {
@@ -201,7 +202,7 @@ pub fn edit(id: DocId, edit: Edit, seen: Option<u64>) -> Outcome {
             _ => None,
         };
         if pages.is_some_and(|p| w.still(id, seen, p).is_empty()) {
-            return vec![Resp::EditFailed { error: NOT_THERE.into() }];
+            return vec![Resp::EditFailed { error: tr(NOT_THERE).into() }];
         }
         w.apart(|w| w.edit(id, edit, seen))
     })?)
@@ -235,14 +236,14 @@ pub fn extract(id: DocId, mut pages: Vec<u32>) -> Result<Vec<u8>, String> {
     pages.sort_unstable();
     pages.dedup();
     call(move |w| {
-        let d = w.docs.get(&id).ok_or(CLOSED)?;
-        d.whole().map_err(|e| format!("Can't extract. {}", explain(&e)))?;
+        let d = w.docs.get(&id).ok_or(tr(CLOSED))?;
+        d.whole().map_err(|e| fill("Can't extract. {why}", &[("why", &explain(&e))]))?;
         let list = pages.iter().map(|p| (p + 1).to_string()).collect::<Vec<_>>().join(",");
         let make = || {
             let mut new = w.pdfium.create_new_pdf()?;
             new.pages_mut().copy_pages_from_document(&d.doc, &list, 0)?;
             new.save_to_bytes()
         };
-        make().map_err(|e| format!("Can't extract. {}", explain(&e)))
+        make().map_err(|e| fill("Can't extract. {why}", &[("why", &explain(&e))]))
     })?
 }
