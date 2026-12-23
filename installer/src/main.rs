@@ -17,6 +17,8 @@ mod cache_guard;
 #[allow(dead_code)]
 #[path = "../../src/theme.rs"]
 mod theme;
+#[path = "../../src/words.rs"]
+mod words;
 
 use std::{
     io::Write,
@@ -47,6 +49,7 @@ use shorui_problems::quietly;
 
 use egui::{Color32, CornerRadius, Id, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use theme::*;
+use words::{fill, key, tr};
 
 static APP_EXE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shorui.exe.z"));
 static PDFIUM_DLL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pdfium.dll.z"));
@@ -126,7 +129,7 @@ fn make_link(link: &Path, target: &Path) -> windows::core::Result<()> {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         shell.SetPath(&HSTRING::from(target.as_os_str()))?;
-        shell.SetDescription(&HSTRING::from("Shorui PDF reader"))?;
+        shell.SetDescription(&HSTRING::from(tr("Shorui PDF reader")))?;
         shell.cast::<IPersistFile>()?.Save(&HSTRING::from(link.as_os_str()), true)
     }
 }
@@ -136,15 +139,15 @@ fn system(exe: &str) -> PathBuf {
 }
 
 fn unpack(packed: &[u8]) -> Result<Vec<u8>, String> {
-    miniz_oxide::inflate::decompress_to_vec(packed).map_err(|_| "The installer is damaged.".to_string())
+    miniz_oxide::inflate::decompress_to_vec(packed).map_err(|_| tr("The installer is damaged.").to_string())
 }
 
 fn explain(e: std::io::Error, path: &Path) -> String {
     // 32 = sharing violation, 5 = access denied: the app is running.
     if matches!(e.raw_os_error(), Some(32 | 5)) {
-        "Shorui is open. Close it and try again.".to_string()
+        tr("Shorui is open. Close it and try again.").to_string()
     } else {
-        format!("Can't write {}. {e}", path.display())
+        fill("Can't write {file}. {why}", &[("file", &path.display()), ("why", &e)])
     }
 }
 
@@ -173,7 +176,7 @@ fn our_terms(dir: &Path) -> bool {
 
 fn check_files(dir: &Path, installing: bool) -> Result<(), String> {
     if !forget::ordinary_folder(dir) || !forget::ordinary_folder(&dir.join("licenses")) {
-        return Err("Shorui found a link, so nothing was removed.".into());
+        return Err(tr("Shorui found a link, so nothing was removed.").into());
     }
     let mut occupied = false;
     let mut leftovers = Vec::new();
@@ -186,13 +189,13 @@ fn check_files(dir: &Path, installing: bool) -> Result<(), String> {
             match std::fs::symlink_metadata(&left) {
                 Ok(m) if m.is_file() && !m.file_type().is_symlink() => leftovers.push(left),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                _ => return Err("An earlier setup left something here that isn't a plain file. Check this folder before trying again.".into()),
+                _ => return Err(tr("An earlier setup left something here that isn't a plain file. Check this folder before trying again.").into()),
             }
         }
         match std::fs::symlink_metadata(&path) {
             Ok(m) if m.is_file() && !forget::is_link(&path) => occupied = true,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            _ => return Err("Shorui couldn't check the files here, so nothing was removed.".into()),
+            _ => return Err(tr("Shorui couldn't check the files here, so nothing was removed.").into()),
         }
     }
     // Ours: its terms are a text a Shorui setup wrote. Installs from before 0.6.0 have none: then the three
@@ -200,7 +203,7 @@ fn check_files(dir: &Path, installing: bool) -> Result<(), String> {
     let complete = ["shorui.exe", "pdfium.dll", "uninstall.exe"].iter().all(|n| dir.join(n).is_file());
     let without_terms = !dir.join("licenses/ADDITIONAL-TERMS.md").exists();
     if occupied && !(our_terms(dir) || (without_terms && complete)) {
-        return Err("These files don't match a Shorui installation. Check the folder before trying again.".into());
+        return Err(tr("These files don't match a Shorui installation. Check the folder before trying again.").into());
     }
     for left in leftovers {
         if !forget::is_link(&left) {
@@ -266,7 +269,7 @@ fn replace(files: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
             for (p, _) in &files[..index] {
                 let _ = std::fs::remove_file(beside(p, ".new"));
             }
-            format!("Can't write {}. {e}", path.display())
+            fill("Can't write {file}. {why}", &[("file", &path.display()), ("why", &e)])
         })?;
     }
     // Windows lets a running exe be renamed, so see first whether it can be written.
@@ -304,55 +307,55 @@ fn replace(files: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
     Ok(())
 }
 
-fn install(o: &Opts, progress: &dyn Fn(&str, f32)) -> Result<(), String> {
-    progress("Creating folder", 0.05);
+fn install(o: &Opts, progress: &dyn Fn(&'static str, f32)) -> Result<(), String> {
+    progress(key("Creating folder"), 0.05);
     if !forget::ordinary_folder(&o.dir) || !forget::ordinary_folder(&o.dir.join("licenses")) {
-        return Err("Choose a folder that isn't a link.".into());
+        return Err(tr("Choose a folder that isn't a link.").into());
     }
     check_files(&o.dir, true)?;
-    std::fs::create_dir_all(&o.dir).map_err(|e| format!("Can't create {}. {e}", o.dir.display()))?;
+    std::fs::create_dir_all(&o.dir).map_err(|e| fill("Can't create {folder}. {why}", &[("folder", &o.dir.display()), ("why", &e)]))?;
     let exe = o.dir.join("shorui.exe");
     let uninstaller = o.dir.join("uninstall.exe");
 
-    progress("Copying Shorui", 0.2);
+    progress(key("Copying Shorui"), 0.2);
     let mut files = vec![(exe.clone(), unpack(APP_EXE)?), (o.dir.join("pdfium.dll"), unpack(PDFIUM_DLL)?)];
     for (name, data) in RUNTIME {
         files.push((o.dir.join(name), unpack(data)?));
     }
-    progress("Copying PDF engine", 0.5);
+    progress(key("Copying PDF engine"), 0.5);
     let licenses = o.dir.join("licenses");
     std::fs::create_dir_all(&licenses).map_err(|e| explain(e, &licenses))?;
     for (name, text) in LICENSES {
         files.push((licenses.join(name), text.to_vec()));
     }
 
-    progress("Adding uninstaller", 0.75);
+    progress(key("Adding uninstaller"), 0.75);
     if let Ok(me) = std::env::current_exe() {
         let same = std::fs::canonicalize(&me).ok() == std::fs::canonicalize(&uninstaller).ok();
         if !same {
-            files.push((uninstaller.clone(), std::fs::read(&me).map_err(|e| format!("Can't read the uninstaller. {e}"))?));
+            files.push((uninstaller.clone(), std::fs::read(&me).map_err(|e| fill("Can't read the uninstaller. {why}", &[("why", &e)]))?));
         }
     }
 
     replace(&files)?;
     let size: u64 = files.iter().map(|f| f.1.len() as u64).sum();
     if o.register {
-        progress("Adding shortcuts", 0.85);
+        progress(key("Adding shortcuts"), 0.85);
         let link = |to: Option<PathBuf>| -> Result<(), String> {
             let Some(to) = to else { return Ok(()) };
             if !forget::no_links(&to) || forget::is_link(&to) || (to.exists() && !opens(&to,&exe)) {
                 return Ok(());
             }
-            make_link(&to, &exe).map_err(|e| format!("Can't create the shortcut. {}", e.message()))
+            make_link(&to, &exe).map_err(|e| fill("Can't create the shortcut. {why}", &[("why", &e.message())]))
         };
         link(start_menu_link())?;
         if o.desktop {
             link(desktop_link())?;
         }
-        progress("Registering", 0.93);
-        register(o, &exe, &uninstaller, size).map_err(|e| format!("Can't register Shorui. {e}"))?;
+        progress(key("Registering"), 0.93);
+        register(o, &exe, &uninstaller, size).map_err(|e| fill("Can't register Shorui. {why}", &[("why", &e)]))?;
     }
-    progress("Done", 1.0);
+    progress(key("Finishing"), 1.0);
     Ok(())
 }
 
@@ -379,7 +382,7 @@ fn register(o: &Opts, exe: &Path, uninstaller: &Path, size: u64) -> std::io::Res
 
     // "Open with" for PDFs. This offers Shorui; it does not take over the default.
     let (k, _) = hkcu.create_subkey(r"Software\Classes\Shorui.pdf")?;
-    k.set_value("", &"PDF document")?;
+    k.set_value("", &tr("PDF document"))?;
     let (k, _) = hkcu.create_subkey(r"Software\Classes\Shorui.pdf\shell\open\command")?;
     k.set_value("", &open_cmd)?;
     let (k, _) = hkcu.create_subkey(r"Software\Classes\.pdf\OpenWithProgids")?;
@@ -391,7 +394,7 @@ fn register(o: &Opts, exe: &Path, uninstaller: &Path, size: u64) -> std::io::Res
 
     // The same for books.
     let (k, _) = hkcu.create_subkey(r"Software\Classes\Shorui.book")?;
-    k.set_value("", &"Book")?;
+    k.set_value("", &tr("Book||kind of file, as Windows lists it"))?;
     let (k, _) = hkcu.create_subkey(r"Software\Classes\Shorui.book\shell\open\command")?;
     k.set_value("", &open_cmd)?;
     let (types, _) = hkcu.create_subkey(r"Software\Classes\Applications\shorui.exe\SupportedTypes")?;
@@ -406,7 +409,7 @@ fn register(o: &Opts, exe: &Path, uninstaller: &Path, size: u64) -> std::io::Res
     // Lists Shorui on Windows' "Default apps" page, where the user can make it the default.
     let (k, _) = hkcu.create_subkey(r"Software\Shorui\Capabilities")?;
     k.set_value("ApplicationName", &"Shorui")?;
-    k.set_value("ApplicationDescription", &"A fast PDF reader and editor, and a bookshelf.")?;
+    k.set_value("ApplicationDescription", &tr("A fast PDF reader and editor, and a bookshelf."))?;
     let (k, _) = hkcu.create_subkey(r"Software\Shorui\Capabilities\FileAssociations")?;
     k.set_value(".pdf", &"Shorui.pdf")?;
     let (k, _) = hkcu.create_subkey(r"Software\RegisteredApplications")?;
@@ -416,7 +419,7 @@ fn register(o: &Opts, exe: &Path, uninstaller: &Path, size: u64) -> std::io::Res
 }
 
 /// Says what had to stay, or nothing.
-fn uninstall(o: &Opts, progress: &dyn Fn(&str, f32)) -> Result<String, String> {
+fn uninstall(o: &Opts, progress: &dyn Fn(&'static str, f32)) -> Result<String, String> {
     uninstall_as(o, shorui_problems::raised(), progress)
 }
 
@@ -445,17 +448,17 @@ fn an_empty_directory_is_not_a_registered_installation() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
-fn uninstall_as(o: &Opts, admin: bool, progress: &dyn Fn(&str, f32)) -> Result<String, String> {
-    progress("Removing Shorui", 0.15);
+fn uninstall_as(o: &Opts, admin: bool, progress: &dyn Fn(&'static str, f32)) -> Result<String, String> {
+    progress(key("Removing Shorui"), 0.15);
     // Anyone could have put the link there, to lead an administrator's rights to a folder that isn't theirs.
     let dir = std::path::absolute(&o.dir).unwrap_or_else(|_| o.dir.clone());
     if !forget::ordinary_folder(&dir) || !forget::ordinary_folder(&dir.join("licenses")) {
-        return Err(format!("Shorui couldn't check {} or found a link there, so nothing was removed.", o.dir.display()));
+        return Err(fill("Shorui couldn't check {folder} or found a link there, so nothing was removed.", &[("folder", &o.dir.display())]));
     }
     // The same for what Shorui kept, and before anything goes: afterwards there would be no uninstaller left.
     let data = std::env::var_os("LOCALAPPDATA").filter(|_| o.register).map(|d| PathBuf::from(d).join("Shorui"));
     if let Some(d) = data.as_ref().filter(|d| !forget::data_folders(d)) {
-        return Err(format!("Shorui couldn't check {} or found a link there, so nothing was removed.", d.display()));
+        return Err(fill("Shorui couldn't check {folder} or found a link there, so nothing was removed.", &[("folder", &d.display())]));
     }
     check_files(&dir, false)?;
     let profile = std::env::var_os("APPDATA").filter(|_| o.register).map(|d| PathBuf::from(d).join("Shorui"));
@@ -464,11 +467,11 @@ fn uninstall_as(o: &Opts, admin: bool, progress: &dyn Fn(&str, f32)) -> Result<S
         let registered = RegKey::predef(HKEY_CURRENT_USER).open_subkey(UNINSTALL_KEY)
             .and_then(|k| k.get_value::<String,_>("InstallLocation")).ok().map(PathBuf::from);
         if !belongs_here(&dir, registered.as_deref()) {
-            return Err("This folder doesn't match the registered Shorui installation. Nothing was removed.".into());
+            return Err(tr("This folder doesn't match the registered Shorui installation. Nothing was removed.").into());
         }
         // The roaming folder with the bookshelf is only checked if it is to go (below): left alone, it's no stop.
         if data.is_none() {
-            return Err("Shorui couldn't verify its data folders. Nothing was removed.".into());
+            return Err(tr("Shorui couldn't verify its data folders. Nothing was removed.").into());
         }
     }
     let mut left = String::new();
@@ -480,9 +483,9 @@ fn uninstall_as(o: &Opts, admin: bool, progress: &dyn Fn(&str, f32)) -> Result<S
         if path.exists() && forget::no_links(&dir.join(name)) {
             std::fs::remove_file(&path).map_err(|e| {
                 if matches!(e.raw_os_error(), Some(32) | Some(5)) {
-                    "Shorui is open. Close it and try again.".to_string()
+                    tr("Shorui is open. Close it and try again.").to_string()
                 } else {
-                    format!("Can't remove {}. {e}", path.display())
+                    fill("Can't remove {file}. {why}", &[("file", &path.display()), ("why", &e)])
                 }
             })?;
         }
@@ -505,16 +508,17 @@ fn uninstall_as(o: &Opts, admin: bool, progress: &dyn Fn(&str, f32)) -> Result<S
             let expected = known_folder(&windows::Win32::UI::Shell::FOLDERID_RoamingAppData).map(|p| p.join("Shorui"));
             let same = |p: &PathBuf| expected.as_ref().is_some_and(|e| e.to_string_lossy().to_lowercase() == p.to_string_lossy().to_lowercase());
             if !profile.as_ref().is_some_and(|p| same(p) && forget::ordinary_folder(&p.join("books")) && forget::records(p)) {
-                left.push_str(" Some records could not be verified or removed.");
+                left.push(' ');
+                left.push_str(tr("Some records could not be verified or removed."));
             }
         }
-        progress("Removing shortcuts", 0.6);
+        progress(key("Removing shortcuts"), 0.6);
         for link in [start_menu_link(), desktop_link()].into_iter().flatten() {
             if opens(&link, &dir.join("shorui.exe")) {
                 let _ = std::fs::remove_file(link);
             }
         }
-        progress("Cleaning up", 0.8);
+        progress(key("Cleaning up"), 0.8);
         use winreg::{RegKey, enums::HKEY_CURRENT_USER};
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         // Only keys this installer created.
@@ -535,7 +539,7 @@ fn uninstall_as(o: &Opts, admin: bool, progress: &dyn Fn(&str, f32)) -> Result<S
             let _ = k.delete_value("Shorui.pdf");
         }
     }
-    progress("Done", 1.0);
+    progress(key("Finishing"), 1.0);
     Ok(left)
 }
 
@@ -686,25 +690,9 @@ impl Setup {
                 let _ = tx.send(Msg::Step(step, p));
                 ctx.request_repaint();
             };
-            // The step names are static strings, so adapt the callback signature.
-            let cb = |s: &str, p: f32| {
-                let s: &'static str = match s {
-                    "Creating folder" => "Creating folder",
-                    "Copying Shorui" => "Copying Shorui",
-                    "Copying PDF engine" => "Copying PDF engine",
-                    "Adding uninstaller" => "Adding uninstaller",
-                    "Adding shortcuts" => "Adding shortcuts",
-                    "Registering" => "Registering",
-                    "Removing Shorui" => "Removing Shorui",
-                    "Removing shortcuts" => "Removing shortcuts",
-                    "Cleaning up" => "Cleaning up",
-                    _ => "Finishing",
-                };
-                progress(s, p);
-            };
             let result = match mode {
-                Mode::Install => install(&opts, &cb).map(|()| String::new()),
-                Mode::Uninstall => uninstall(&opts, &cb),
+                Mode::Install => install(&opts, &progress).map(|()| String::new()),
+                Mode::Uninstall => uninstall(&opts, &progress),
             };
             let _ = tx.send(Msg::Finished(result));
             ctx.request_repaint();
@@ -713,7 +701,7 @@ impl Setup {
         self.result = None;
         self.target = 0.0;
         self.shown = 0.0;
-        self.step = "Starting";
+        self.step = key("Starting");
         self.screen = Screen::Working;
         self.entered = now;
     }
@@ -814,8 +802,9 @@ fn plain(text: &str) -> egui::Button<'static> {
     egui::Button::new(RichText::new(text.to_owned()).font(theme::label()).size(13.0))
 }
 
-impl eframe::App for Setup {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+impl Setup {
+    /// Draws the window. Says where the texts and buttons ended up.
+    fn show(&mut self, ui: &mut Ui) -> Rect {
         let ctx = ui.ctx().clone();
         let (now, dt) = ctx.input(|i| (i.time, i.stable_dt.min(0.05)));
         if self.born.is_none() {
@@ -873,7 +862,7 @@ impl eframe::App for Setup {
         }
         let close_rect = Rect::from_min_size(pos2(W - 42.0, 10.0), vec2(32.0, 32.0));
         let closing = ui.scope_builder(egui::UiBuilder::new().max_rect(close_rect), |ui| {
-            theme::icon_button(ui, Icon::Close, "Close", true, false).clicked()
+            theme::icon_button(ui, Icon::Close, tr("Close||button"), true, false).clicked()
         });
         if closing.inner && !matches!(self.screen, Screen::Working) {
             self.close(&ctx);
@@ -887,53 +876,57 @@ impl eframe::App for Setup {
         let mut start = false;
         let mut switch_to_uninstall = false;
         let mut finish = false;
-        ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+        let used = ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
             ui.spacing_mut().item_spacing.y = SPACE_2;
+            // Longer in some languages: then it's set smaller, and only on two lines if that isn't enough.
             let heading = |ui: &mut Ui, text: &str, size: f32| {
+                let font = egui::FontId::new(size, theme::display().family);
+                let wide = ui.painter().layout_no_wrap(text.into(), font, ink).size().x;
+                let size = (size * (ui.available_width() / wide).min(1.0)).floor().max(size.min(24.0));
                 ui.label(RichText::new(text).font(theme::display()).size(size).color(ink));
             };
             match &self.screen {
                 Screen::Welcome => {
                     if self.mode == Mode::Install {
                         heading(ui, "Shorui", 52.0);
-                        ui.label(RichText::new("PDFs, books and comics, open before you finish clicking.").font(theme::body()).color(muted));
+                        ui.label(RichText::new(tr("PDFs, books and comics, open before you finish clicking.")).font(theme::body()).color(muted));
                         ui.add_space(SPACE_3);
-                        ui.checkbox(&mut self.opts.desktop, RichText::new("Add a desktop shortcut").font(theme::body()));
+                        ui.checkbox(&mut self.opts.desktop, RichText::new(tr("Add a desktop shortcut")).font(theme::body()));
                         ui.add_space(SPACE_3);
-                        ui.horizontal(|ui| {
-                            let label = if self.existing { "Update" } else { "Install" };
-                            if ui.add_sized([112.0, 36.0], primary(label)).clicked() {
+                        ui.horizontal_wrapped(|ui| {
+                            let label = if self.existing { tr("Update||button: put the newer version in place of the installed one") } else { tr("Install||button") };
+                            if ui.add(primary(label).min_size(vec2(112.0, 36.0))).clicked() {
                                 start = true;
                             }
-                            if self.existing && ui.add_sized([96.0, 36.0], plain("Uninstall")).clicked() {
+                            if self.existing && ui.add(plain(tr("Uninstall||button")).min_size(vec2(96.0, 36.0))).clicked() {
                                 switch_to_uninstall = true;
                             }
                         });
                         ui.add_space(SPACE_2);
-                        let note = format!("Version {VERSION}. Installs for you only, to\n{}", self.opts.dir.display());
+                        let note = fill("Version {version}. Installs for you only, to\n{folder}", &[("version", &VERSION), ("folder", &self.opts.dir.display())]);
                         ui.label(RichText::new(note).font(theme::caption()).color(muted));
                     } else {
-                        heading(ui, "Remove Shorui?", 32.0);
+                        heading(ui, tr("Remove Shorui?"), 32.0);
                         if self.opts.register {
                             ui.checkbox(&mut self.opts.remove_records,
-                                RichText::new("Also delete settings and bookshelf records").font(theme::body()));
+                                RichText::new(tr("Also delete settings and bookshelf records")).font(theme::body()));
                             ui.add_space(SPACE_2);
                         }
-                        ui.label(RichText::new("This removes the app, its shortcuts and its \"Open with\" entry. Your PDFs, books and notes stay.").font(theme::body()).color(muted));
+                        ui.label(RichText::new(tr("This removes the app, its shortcuts and its \"Open with\" entry. Your PDFs, books and notes stay.")).font(theme::body()).color(muted));
                         ui.add_space(SPACE_4);
-                        ui.horizontal(|ui| {
-                            if ui.add_sized([112.0, 36.0], primary("Uninstall")).clicked() {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.add(primary(tr("Uninstall||button")).min_size(vec2(112.0, 36.0))).clicked() {
                                 start = true;
                             }
-                            if ui.add_sized([96.0, 36.0], plain("Cancel")).clicked() {
+                            if ui.add(plain(tr("Cancel||button")).min_size(vec2(96.0, 36.0))).clicked() {
                                 finish = true;
                             }
                         });
                     }
                 }
                 Screen::Working => {
-                    heading(ui, if self.mode == Mode::Install { "Installing" } else { "Removing" }, 32.0);
-                    ui.label(RichText::new(self.step).font(theme::body()).color(muted));
+                    heading(ui, if self.mode == Mode::Install { tr("Installing||heading while it works") } else { tr("Removing||heading while it works") }, 32.0);
+                    ui.label(RichText::new(tr(self.step)).font(theme::body()).color(muted));
                     ui.add_space(SPACE_4);
                     let (bar, _) = ui.allocate_exact_size(vec2(240.0, 6.0), Sense::hover());
                     ui.painter().rect_filled(bar, CornerRadius::same(3), LINE);
@@ -943,48 +936,48 @@ impl eframe::App for Setup {
                 }
                 Screen::Done => {
                     if self.mode == Mode::Install {
-                        heading(ui, "Installed.", 40.0);
-                        ui.label(RichText::new("Shorui is in your Start menu, and in \"Open with\" for PDFs and books.").font(theme::body()).color(muted));
+                        heading(ui, tr("Installed."), 40.0);
+                        ui.label(RichText::new(tr("Shorui is in your Start menu, and in \"Open with\" for PDFs and books.")).font(theme::body()).color(muted));
                     } else {
-                        heading(ui, "Removed.", 40.0);
+                        heading(ui, tr("Removed."), 40.0);
                         let left = self.result.as_ref().and_then(|r| r.as_ref().ok()).filter(|l| !l.is_empty());
                         egui::ScrollArea::vertical().max_height(138.0).show(ui, |ui| {
-                            ui.label(RichText::new(left.map_or("Shorui was removed.", |l| l.as_str())).font(theme::body()).color(muted));
+                            ui.label(RichText::new(left.map_or(tr("Shorui was removed."), |l| l.as_str())).font(theme::body()).color(muted));
                         });
                     }
                     ui.add_space(SPACE_4);
                     if self.mode == Mode::Install && self.opts.register {
-                        if ui.link(RichText::new("Make Shorui the default PDF app").font(theme::body())).clicked() {
+                        if ui.link(RichText::new(tr("Make Shorui the default PDF app")).font(theme::body())).clicked() {
                             let mut page = std::process::Command::new(system("explorer.exe"));
                             page.arg("ms-settings:defaultapps?registeredAppUser=Shorui");
                             let _ = quietly(|| page.spawn());
                         }
                         ui.add_space(SPACE_2);
                     }
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if self.mode == Mode::Install {
-                            if ui.add_sized([128.0, 36.0], primary("Open Shorui")).clicked() {
+                            if ui.add(primary(tr("Open Shorui")).min_size(vec2(128.0, 36.0))).clicked() {
                                 self.launch = true;
                                 finish = true;
                             }
-                            if ui.add_sized([96.0, 36.0], plain("Close")).clicked() {
+                            if ui.add(plain(tr("Close||button")).min_size(vec2(96.0, 36.0))).clicked() {
                                 self.launch = false;
                                 finish = true;
                             }
-                        } else if ui.add_sized([112.0, 36.0], primary("Close")).clicked() {
+                        } else if ui.add(primary(tr("Close||button")).min_size(vec2(112.0, 36.0))).clicked() {
                             finish = true;
                         }
                     });
                 }
                 Screen::Failed(e) => {
-                    heading(ui, if self.mode == Mode::Install { "Can't install." } else { "Can't remove." }, 32.0);
-                    ui.label(RichText::new(e).font(theme::body()).color(DANGER));
+                    heading(ui, if self.mode == Mode::Install { tr("Can't install.") } else { tr("Can't remove.") }, 32.0);
+                    egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| ui.label(RichText::new(e).font(theme::body()).color(DANGER)));
                     ui.add_space(SPACE_4);
-                    ui.horizontal(|ui| {
-                        if ui.add_sized([112.0, 36.0], primary("Try again")).clicked() {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.add(primary(tr("Try again||button")).min_size(vec2(112.0, 36.0))).clicked() {
                             start = true;
                         }
-                        if ui.add_sized([96.0, 36.0], plain("Close")).clicked() {
+                        if ui.add(plain(tr("Close||button")).min_size(vec2(96.0, 36.0))).clicked() {
                             self.launch = false;
                             finish = true;
                         }
@@ -1040,6 +1033,13 @@ impl eframe::App for Setup {
                 _ => {}
             }
         }
+        used.response.rect
+    }
+}
+
+impl eframe::App for Setup {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.show(ui);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -1047,6 +1047,33 @@ impl eframe::App for Setup {
             step_aside(&self.opts.dir);
         } else if self.launch && matches!(self.screen, Screen::Done) && self.mode == Mode::Install {
             let _ = quietly(|| std::process::Command::new(self.opts.dir.join("shorui.exe")).current_dir(&self.opts.dir).spawn());
+        }
+    }
+}
+
+/// Every screen has room for longer languages: the texts stay in their column, left of the pictures, and in the window.
+#[test]
+fn longer_languages_fit() {
+    let opts = Opts { dir: PathBuf::from(r"C:\Users\someone.with.a.name\AppData\Local\Programs\Shorui"), register: true, desktop: true, remove_records: false };
+    for l in words::Lang::ALL.into_iter().chain([words::Lang::Long]) {
+        words::set(l);
+        let failed = fill("Can't write {file}. {why}", &[("file", &opts.dir.join("vcruntime140_1.dll").display()), ("why", &"Not enough space on the disk. (os error 112)")]);
+        for (mode, existing) in [(Mode::Install, false), (Mode::Install, true), (Mode::Uninstall, true)] {
+            for screen in [Screen::Welcome, Screen::Working, Screen::Done, Screen::Failed(failed.repeat(3))] {
+                let ctx = egui::Context::default();
+                theme::apply(&ctx);
+                let mut s = Setup {
+                    mode, opts: opts.clone(), existing, launch: false, screen, born: None, entered: 0.0, step: "Adding uninstaller", target: 0.0, shown: 0.5,
+                    result: None, rx: None, removed: false, shots: None,
+                };
+                let mut used = Rect::NOTHING;
+                for time in [0.0, 1.0, 2.0] {
+                    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(W, H))), time: Some(time), ..Default::default() };
+                    let mut out = ctx.run_ui(input, |ui| used = s.show(ui));
+                    out.textures_delta.clear();
+                }
+                assert!(used.right() <= 306.0 && used.bottom() <= H - 8.0, "{l:?} {used:?} {}", ctx.input(|i| i.time));
+            }
         }
     }
 }
@@ -1103,21 +1130,26 @@ extern "system" fn leave_a_row(h: HWND, message: u32, w: WPARAM, l: LPARAM, _: u
 
 /// Some PCs have no OpenGL 2 for the window. Windows' own message boxes always work.
 fn without_window(mode: Mode, opts: &Opts, e: &eframe::Error) {
-    let say = |text: String, kind: MESSAGEBOX_STYLE| unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from("Shorui Setup"), kind) };
-    let (what, done) = if mode == Mode::Install { ("Install", "installed") } else { ("Uninstall", "uninstalled") };
-    if say(format!("This PC's graphics driver can't show the setup window ({e}).\n\n{what} Shorui without it?"), MB_YESNO) != IDYES {
+    let say = |text: String, kind: MESSAGEBOX_STYLE| unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(tr("Shorui Setup")), kind) };
+    let ask = match mode {
+        Mode::Install => fill("This PC's graphics driver can't show the setup window ({why}).\n\nInstall Shorui without it?", &[("why", e)]),
+        Mode::Uninstall => fill("This PC's graphics driver can't show the setup window ({why}).\n\nUninstall Shorui without it?", &[("why", e)]),
+    };
+    let done = if mode == Mode::Install { tr("Shorui is installed.") } else { tr("Shorui is uninstalled.") };
+    if say(ask, MB_YESNO) != IDYES {
         return;
     }
     let result = match mode {
         Mode::Install => install(opts, &|_, _| {}).map(|()| String::new()),
         Mode::Uninstall => uninstall(opts, &|_, _| {}).inspect(|_| step_aside(&opts.dir)),
     };
-    say(result.map_or_else(|e| e, |left| format!("Shorui is {done}. {left}").trim_end().into()), MB_OK);
+    say(result.map_or_else(|e| e, |left| format!("{done} {left}").trim_end().into()), MB_OK);
 }
 
 fn main() -> eframe::Result {
     // See build.rs: the same for libraries loaded later on.
     let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    words::speak(None);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |flag: &str| args.iter().any(|a| a.eq_ignore_ascii_case(flag));
     let silent = has("--silent") || has("/S");
@@ -1126,7 +1158,7 @@ fn main() -> eframe::Result {
     if let Some((told, code)) = refusal(shorui_problems::raised(), silent) {
         if told {
             // The same words as in Seikatsu and in Shorui itself.
-            let text = "Close this window and open Shorui normally, without Run as administrator. This also applies to setup and removal.";
+            let text = tr("Close this window and open Shorui normally, without Run as administrator. This also applies to setup and removal.");
             unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from("Shorui"), MB_ICONINFORMATION) };
         }
         std::process::exit(code);
@@ -1154,7 +1186,7 @@ fn main() -> eframe::Result {
     let shots = std::env::var_os("SHORUI_SETUP_SHOT").map(|d| (PathBuf::from(d), 0));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Shorui Setup")
+            .with_title(tr("Shorui Setup"))
             .with_inner_size([W, H])
             .with_resizable(false)
             .with_decorations(false)

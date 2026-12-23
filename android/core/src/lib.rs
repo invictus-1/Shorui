@@ -10,6 +10,8 @@ mod ocr;
 #[path = "../../../src/render.rs"]
 mod render;
 mod settings;
+#[path = "../../../src/words.rs"]
+mod words;
 
 /// Documents for the shelf. What the converter writes isn't offered here yet.
 #[allow(dead_code)]
@@ -68,6 +70,7 @@ use jni::{
 };
 use serde_json::{Value, json};
 use shorui_problems::{self as problems, Detail, Problem};
+use words::tr;
 
 struct App {
     shared: Arc<Shared>,
@@ -129,7 +132,7 @@ pub extern "system" fn Java_io_github_invictus1_shorui_Native_serve(mut env: JNI
     let query = if query.is_null() { None } else { text(&mut env, &query) };
     let body = if api.is_null() { None } else { env.convert_byte_array(&api).ok() };
     let s = app.shared.clone();
-    let a: Answer = if let ("/api/problems", Some(wish)) = (path.as_str(), &body) { problem_page(wish) } else { apart(move || serve(&s, &Ask { path: &path, query: query.as_deref(), api: body.as_deref() })).unwrap_or_else(|| fail(book::DAMAGED)) };
+    let a: Answer = if let ("/api/problems", Some(wish)) = (path.as_str(), &body) { problem_page(wish) } else { apart(move || serve(&s, &Ask { path: &path, query: query.as_deref(), api: body.as_deref() })).unwrap_or_else(|| fail(tr(book::DAMAGED))) };
     let headers: serde_json::Map<String, Value> = a.headers().into_iter().map(|(k, v)| (k.to_string(), v.into())).collect();
     let mut out = json!({"code": a.code, "mime": a.mime, "headers": headers}).to_string().into_bytes();
     out.push(b'\n');
@@ -150,7 +153,7 @@ fn problem_page(wish: &[u8]) -> Answer {
     // The list first: it reads the file again if that failed before, and so decides what is on.
     let list: Vec<Value> = problems::list()
         .into_iter()
-        .map(|e| json!({"when": e.when, "version": e.version, "place": e.place, "what": e.what, "fix": e.fix, "code": e.code, "detail": e.detail, "spot": e.spot, "times": e.times}))
+        .map(|e| json!({"when": e.when, "version": e.version, "place": tr(e.place), "what": tr(e.what), "fix": tr(e.fix), "code": e.code, "detail": e.detail, "spot": e.spot, "times": e.times}))
         .collect();
     let mut a = fail("");
     a.code = 200;
@@ -172,6 +175,19 @@ pub extern "system" fn Java_io_github_invictus1_shorui_Native_problem(_: JNIEnv,
         (_, Some(a @ (403 | 429 | 500..))) => problems::answered(a),
         (_, a) => problems::note(problem, a.map_or(Detail::None, Detail::Http)),
     }
+}
+
+/// The words in the language that counts, as the page gets them: `{"lang", "table", "en"}`. `tag` is the phone's
+/// language ("de-AT"), which counts unless another one was chosen. For Kotlin's own texts; it's asked first of all,
+/// and again when the phone's language changes.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_invictus1_shorui_Native_words(mut env: JNIEnv, _: JClass, tag: JString) -> jstring {
+    words::phone_speaks(&text(&mut env, &tag).unwrap_or_default());
+    match APP.get() {
+        Some(app) => app.shared.speak(),
+        None => words::speak(None),
+    }
+    env.new_string(words::json(words::lang())).map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
 
 /// Waits for the next thing the page or the engine wants, as JSON.

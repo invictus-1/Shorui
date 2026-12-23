@@ -54,7 +54,7 @@ pub fn open(path: &Path) -> std::io::Result<File> {
     match ask("open", "(Ljava/lang/String;)I", a, |_, v| v.i()) {
         // Ours alone: Kotlin let go of it.
         Some(fd) if fd >= 0 => Ok(unsafe { File::from_raw_fd(fd) }),
-        _ => Err(Error::new(ErrorKind::NotFound, "The file can't be read.")),
+        _ => Err(Error::new(ErrorKind::NotFound, crate::words::tr("The file can't be read."))),
     }
 }
 
