@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only what is shown before the book engine runs, and so before the words in lang/ are there. -->
+<resources>
+    <string name="webview_off">Shorui needs \"Android System WebView\", which isn\'t working right now. It may be updating. Try again in a minute, or turn it on in Android\'s settings under Apps.</string>
+    <string name="webview_old">\"Android System WebView\" on this device is too old for Shorui (version %1$d, and it takes 51). Update it in the Play Store, then open Shorui again.</string>
+</resources>

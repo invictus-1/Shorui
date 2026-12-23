@@ -9,6 +9,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -76,6 +77,7 @@ class MainActivity : Activity() {
         setContentView(place)
         edges()
         Native.start(filesDir.path, Files.own(this).path)
+        Words.load()
         now = this
         // A test build keeps the screen on.
         test = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
@@ -104,6 +106,13 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         open(intent)
+    }
+
+    override fun onConfigurationChanged(c: Configuration) {
+        super.onConfigurationChanged(c)
+        if (!Words.old()) return
+        Words.load()
+        event(JSONObject().put("type", "language"))
     }
 
     override fun onResume() {
@@ -147,13 +156,13 @@ class MainActivity : Activity() {
             // It is being updated this very moment, or turned off.
             Log.w("Shorui", "WebView", e)
             Native.problem(Problem.PAGE_START, 0)
-            return tooOld("Shorui needs \"Android System WebView\", which isn't working right now. It may be updating. Try again in a minute, or turn it on in Android's settings under Apps.")
+            return tooOld(getString(R.string.webview_off))
         }
         val chrome = Regex("Chrome/(\\d+)").find(w.settings.userAgentString)?.groupValues?.get(1)?.toIntOrNull() ?: 0
         if (chrome < 51) {
             w.destroy()
             Native.problem(Problem.PAGE_START, 0)
-            return tooOld("\"Android System WebView\" on this device is too old for Shorui (version $chrome, and it takes 51). Update it in the Play Store, then open Shorui again.")
+            return tooOld(getString(R.string.webview_old, chrome))
         }
         w.setBackgroundColor(Color.BLACK)
         w.overScrollMode = View.OVER_SCROLL_NEVER
@@ -233,8 +242,8 @@ class MainActivity : Activity() {
             ready = false
             Native.problem(Problem.PAGE_STOPPED, 0)
             reading(false)
-            if (++crashes > 5) tooOld("The page keeps stopping. Close Shorui and open it again.") else {
-                waiting.add(JSONObject().put("type", "say").put("text", "The page stopped working, so it was started again."))
+            if (++crashes > 5) tooOld(t("The page keeps stopping. Close Shorui and open it again.")) else {
+                waiting.add(JSONObject().put("type", "say").put("text", t("The page stopped working, so it was started again.")))
                 startWeb()
             }
             return true
@@ -269,6 +278,7 @@ class MainActivity : Activity() {
         when (w.optString("do")) {
             "ready" -> {
                 ready = true
+                Words.load() // the page may have come again for another language
                 web?.requestApplyInsets()
                 waiting.toList().also { waiting.clear() }.forEach { event(it) }
                 updater.tell()
@@ -282,19 +292,19 @@ class MainActivity : Activity() {
             "volume" -> volumeTurns = w.optBoolean("on")
             "copy" -> try {
                 (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Shorui", w.optString("text")))
-                if (Build.VERSION.SDK_INT < 33) say("Copied.") // newer ones show it themselves
+                if (Build.VERSION.SDK_INT < 33) say(t("Copied.")) // newer ones show it themselves
             } catch (e: Exception) {
                 Native.problem(Problem.CLIPBOARD, 0)
-                say("That couldn't be copied.")
+                say(t("That couldn't be copied."))
             }
             "notes" -> {
                 notes = w.optString("text")
-                val name = w.optString("name").replace(Regex("[\\\\/:*?\"<>|\\x00-\\x1f]"), " ").trim().take(80).ifEmpty { "Notes" }
+                val name = w.optString("name").replace(Regex("[\\\\/:*?\"<>|\\x00-\\x1f]"), " ").trim().take(80).ifEmpty { t("Notes") }
                 ask(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("text/plain").putExtra(Intent.EXTRA_TITLE, "$name.txt"), NOTES, null)
             }
             "file" -> {
                 out = w.optString("file")
-                val name = w.optString("name").replace(Regex("[\\\\/:*?\"<>|\\x00-\\x1f]"), " ").trim().takeLast(90).ifEmpty { "Copy" }
+                val name = w.optString("name").replace(Regex("[\\\\/:*?\"<>|\\x00-\\x1f]"), " ").trim().takeLast(90).ifEmpty { t("Copy||file name") }
                 // The only file it may be is the one the engine made for this.
                 if (File(out).parentFile != File(filesDir, "books/out")) return
                 if (w.optBoolean("print")) print(File(out), name)
@@ -304,7 +314,7 @@ class MainActivity : Activity() {
                 insertAt = w.optInt("at")
                 ask(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/pdf"), INSERT, null)
             }
-            "link" -> try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(w.optString("url"))).addCategory(Intent.CATEGORY_BROWSABLE)) } catch (e: Exception) { say("There is no browser for this link.") }
+            "link" -> try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(w.optString("url"))).addCategory(Intent.CATEGORY_BROWSABLE)) } catch (e: Exception) { say(t("There is no browser for this link.")) }
             "licences" -> tooLong(assets.open("licences.txt").use { it.readBytes().decodeToString() })
             "daily" -> updater.daily = w.optBoolean("on")
             "check" -> updater.now()
@@ -321,7 +331,7 @@ class MainActivity : Activity() {
 
     /** Hands a PDF to Android's own print window. */
     private fun print(file: File, name: String) {
-        val jobs = getSystemService(PRINT_SERVICE) as? android.print.PrintManager ?: return say("This device can't print.")
+        val jobs = getSystemService(PRINT_SERVICE) as? android.print.PrintManager ?: return say(t("This device can't print."))
         try {
             jobs.print(name, object : android.print.PrintDocumentAdapter() {
                 override fun onLayout(old: android.print.PrintAttributes?, new: android.print.PrintAttributes?, stop: android.os.CancellationSignal?, to: LayoutResultCallback, b: Bundle?) {
@@ -337,19 +347,19 @@ class MainActivity : Activity() {
                     }
                 }
             }, null)
-        } catch (e: Exception) { say("This device can't print.") }
+        } catch (e: Exception) { say(t("This device can't print.")) }
     }
 
     /** A long text to scroll through. */
     private fun tooLong(text: String) {
-        val t = TextView(this)
-        t.text = text
-        t.textSize = 12f
+        val v = TextView(this)
+        v.text = text
+        v.textSize = 12f
         val p = (16 * resources.displayMetrics.density).toInt()
-        t.setPadding(p, p, p, p)
+        v.setPadding(p, p, p, p)
         val s = android.widget.ScrollView(this)
-        s.addView(t)
-        android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle("Licences").setView(s).setPositiveButton("Close", null).show()
+        s.addView(v)
+        android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle(t("Licences")).setView(s).setPositiveButton(t("Close"), null).show()
     }
 
     // ---- books from elsewhere
@@ -359,7 +369,7 @@ class MainActivity : Activity() {
         // Old Android hides its own storage unless it's asked for.
         i.putExtra("android.content.extra.SHOW_ADVANCED", true)
         try { startActivityForResult(i, code) } catch (e: Exception) {
-            if (or != null) ask(or, code, null) else say("This device has no file manager for that.")
+            if (or != null) ask(or, code, null) else say(t("This device has no file manager for that."))
         }
     }
 
@@ -383,7 +393,7 @@ class MainActivity : Activity() {
                     try {
                         contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         Native.addFolder(Files.folder(tree))
-                    } catch (e: Exception) { say("Android doesn't let Shorui read that folder.") }
+                    } catch (e: Exception) { say(t("Android doesn't let Shorui read that folder.")) }
                 }
             }
             COPY -> data.data?.let { to ->
@@ -392,10 +402,10 @@ class MainActivity : Activity() {
                     try {
                         // "t": what is longer in an older file there goes. So first see that there is a copy.
                         from.inputStream().use { i -> contentResolver.openOutputStream(to, "wt")!!.use { i.copyTo(it) } }
-                        say("Saved.")
+                        say(t("Saved."))
                     } catch (e: Exception) {
                         Native.problem(Problem.SAVE, 0)
-                        say("The copy couldn't be saved.")
+                        say(t("The copy couldn't be saved."))
                     }
                 }
             }
@@ -409,7 +419,7 @@ class MainActivity : Activity() {
                         f.parentFile?.delete()
                     } catch (e: Exception) {
                         Problem.note(e, Problem.OPEN)
-                        say(e.message ?: "The file can't be read.")
+                        say(e.message ?: t("The file can't be read."))
                     }
                 }
             }
@@ -418,10 +428,10 @@ class MainActivity : Activity() {
                     try {
                         if (text.isEmpty()) throw java.io.IOException()
                         contentResolver.openOutputStream(to, "wt")!!.use { it.write(text.toByteArray()) }
-                        say("Saved.")
+                        say(t("Saved."))
                     } catch (e: Exception) {
                         Native.problem(Problem.SAVE, 0)
-                        say("The notes couldn't be saved.")
+                        say(t("The notes couldn't be saved."))
                     }
                 }
             }
@@ -452,7 +462,7 @@ class MainActivity : Activity() {
                 try { got.add(Files.copy(this, u, said).path) } catch (e: Exception) {
                     Log.w("Shorui", "copy: ${e.javaClass.simpleName}") // its text can name the file
                     Problem.note(e, Problem.OPEN)
-                    bad = e.message ?: "The file can't be read."
+                    bad = e.message ?: t("The file can't be read.")
                 }
             }
             if (got.isNotEmpty() || bad == null) Native.add(got.joinToString("\n"), read) else event(JSONObject().put("type", "shelf"))
