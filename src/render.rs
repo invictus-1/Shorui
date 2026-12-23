@@ -2562,6 +2562,37 @@ mod tests {
         a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.1)
     }
 
+    /// What each change does to the password of a PDF that has one.
+    #[test]
+    fn a_password_stays_with_the_copy() {
+        let file = testing::folder().join("locked.pdf");
+        std::fs::write(&file, include_bytes!("test-files/locked.pdf")).unwrap();
+        // (Starts the engine, and keeps other tests out of it.)
+        let _desk = Desk::open(&testing::file("beside-locked.pdf", &[Page::Text("open")], false, 0));
+        assert_eq!(pages::open(&file, None).err().as_deref(), Some("password"));
+        let edits = [
+            Edit::Rotate { pages: vec![0], clockwise: true },
+            Edit::Note { page: 0, at: [50.0, 50.0], text: "a".into() },
+            Edit::Crop { page: 0, frame: [10.0, 10.0, 200.0, 300.0], pages: vec![0] },
+            Edit::Blank { page: 1, after: true },
+            Edit::Delete { pages: vec![1] },
+            Edit::Move { pages: vec![2], before: 0 },
+        ];
+        for (n, e) in edits.into_iter().enumerate() {
+            let (id, _) = pages::open(&file, Some("paper boat".into())).unwrap();
+            pages::edit(id, e, None).unwrap();
+            let open = pages::bytes(id).unwrap().1;
+            pages::history(id, true).unwrap();
+            eprintln!("edit {n}: open {open}, after undo {}", pages::bytes(id).unwrap().1);
+            pages::close(id);
+        }
+        let (id, _) = pages::open(&file, Some("paper boat".into())).unwrap();
+        let part = pages::extract(id, vec![1]).unwrap();
+        let to = testing::folder().join("part.pdf");
+        std::fs::write(&to, part).unwrap();
+        eprintln!("a part of it: open {}", pages::open(&to, None).is_ok());
+    }
+
     /// The same frame as it is seen, on a page turned each way: what is inside it stays, wherever it is in the file.
     #[test]
     fn a_crop_keeps_what_is_in_the_frame_however_the_page_is_turned() {

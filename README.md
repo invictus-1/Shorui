@@ -59,6 +59,10 @@ Each release also has `Shorui-<version>.apk`: books, comics, PDFs and documents 
 - Tap the sides or swipe to turn pages, tap the middle for the menu, hold a word to highlight it. The volume buttons can turn pages.
 - It looks for updates once a day, which can be turned off, and Android asks you before anything is installed.
 
+## Languages
+
+English, German, Spanish, Russian, Chinese, Japanese and Korean. Shorui takes the language of Windows or of the phone; another one can be picked in the settings. The translations were made with a language model and read twice. If something reads wrong in yours, open an issue or change its file in [`lang`](lang): each line is the English text and its translation.
+
 ## Build from source
 
 You need Rust (stable, MSVC toolchain) on Windows.
