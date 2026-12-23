@@ -85,6 +85,21 @@ function upTo(list, key, v) {
   return a;
 }
 
+/** A text for finding words in it: small letters, one space for any white space and where `breaks` has
+ * a new paragraph, and no soft hyphens. `at`: where each letter is in `s`. */
+export function simple(s, breaks = new Set()) {
+  const all = s.toLowerCase(), same = all.length === s.length, at = [];
+  let low = '', gap = true;
+  for (let i = 0; i < s.length; i++) {
+    const space = /\s/.test(s[i]);
+    if ((space || breaks.has(i)) && !gap) { low += ' '; at.push(i); gap = true; }
+    if (space || s[i] === '\u00ad') continue;
+    gap = false;
+    for (const c of same ? all[i] : s[i].toLowerCase()) { low += c; at.push(i); }
+  }
+  return { low, at };
+}
+
 /** The text as it's read, without furigana, and a way back to places. */
 export function plain(text) {
   let s = '', last = null;
@@ -99,6 +114,7 @@ export function plain(text) {
   }
   return {
     s,
+    simple: () => simple(s, breaks),
     /** Whether a new paragraph starts inside this piece. */
     broken: (a, b) => { for (let i = a + 1; i < b; i++) if (breaks.has(i)) return true; return false; },
     /** A piece of it on one line, with a space between paragraphs. */

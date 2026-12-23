@@ -2,7 +2,7 @@
 
 import { menu, api, askName, closePopup, droid, el, hush, icon, iconButton, bookUrl, percent, popup, refusal, say, tell, trouble } from './lib.js';
 import { Sheets, inside } from './pdf.js';
-import { canSpeak, chapterDoc, COLORS, Flow, FONTS, INKS, inkOf, KINDS, Pages, PAPERS, plain, textOf, written } from './view.js';
+import { canSpeak, chapterDoc, COLORS, Flow, FONTS, INKS, inkOf, KINDS, Pages, PAPERS, plain, simple, textOf, written } from './view.js';
 import { BLOCKS, colours as around, editor, paragraph } from './write.js';
 
 const DEFAULTS = { font: 'book', size: 19, line: 1.6, width: 640, margin: 64, align: 'book', paper: 'dark', mode: 'pages', fill: false, columns: 'auto', direction: 'auto', furigana: true, fit: 'page', light: 'normal', editing: false, sort: 'opened', side: true,
@@ -551,24 +551,25 @@ function searchBox() {
   const input = el('input', { type: 'search', placeholder: 'Find in this book', spellcheck: false, oninput: () => { clearTimeout(timer); timer = setTimeout(run, 250); } });
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(timer); (list.querySelector('button') ?? { click: run }).click(); } });
   async function run() {
-    const me = ++searching, b = book, want = input.value.trim().toLowerCase();
+    const me = ++searching, b = book, want = simple(input.value).low.trim();
     list.replaceChildren();
     status.textContent = want ? 'Looking' : '';
     let n = 0;
     for (let c = 0; want && c < b.spine.length && n < 500; c++) {
       const p = await chapterDoc(b, c).then((d) => plain(textOf(d)), () => null);
       if (me !== searching || book !== b) return;
-      const low = p?.s.toLowerCase() ?? '';
+      const { low, at } = p?.simple() ?? { low: '', at: [] };
       for (let i = low.indexOf(want); i >= 0 && n < 500; i = low.indexOf(want, i + want.length), n++) {
-        const hit = { chapter: c, start: p.place(i), end: p.place(i + want.length - 1) + 1 };
+        const from = at[i], to = at[i + want.length - 1] + 1;
+        const hit = { chapter: c, start: p.place(from), end: p.place(to - 1) + 1 };
         // From a whole word on, in languages with spaces.
-        const before = p.line(i - 40, i), cut = i > 40 ? before.indexOf(' ') : -1;
-        const end = i + want.length + 60, after = p.line(i + want.length, end);
+        const before = p.line(from - 40, from), cut = from > 40 ? before.indexOf(' ') : -1;
+        const end = to + 60, after = p.line(to, end);
         list.append(el('button', { onclick: (e) => {
           list.querySelector('.on')?.classList.remove('on');
           e.currentTarget.classList.add('on');
           jump(async () => { found = hit; await view.go({ chapter: c, offset: hit.start }); view.mark(marks.highlights, found); });
-        } }, cut >= 0 && cut < 30 ? before.slice(cut + 1) : before.slice(i > 40 ? -20 : 0), el('mark', {}, p.s.slice(i, i + want.length)), end < p.s.length ? after.replace(/\s\S{0,15}$/, '') + '…' : after));
+        } }, cut >= 0 && cut < 30 ? before.slice(cut + 1) : before.slice(from > 40 ? -20 : 0), el('mark', {}, p.line(from, to).trim()), end < p.s.length ? after.replace(/\s\S{0,15}$/, '') + '…' : after));
       }
     }
     if (me === searching) status.textContent = !want ? '' : n >= 500 ? 'The first 500 places' : n === 0 ? 'Not in this book.' : n === 1 ? '1 place' : `${n} places`;
