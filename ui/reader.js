@@ -24,11 +24,14 @@ let opening = 0;
 let zoom = 1;
 
 export async function loadSettings() {
-  const s = (await api('settings').catch(() => null)) ?? {};
+  let s = null;
+  for (let i = 0; i < 3 && !s; i++) s = await api('settings').then((v) => v ?? {}, () => null); // another window may be writing them
+  s = s ?? {};
   for (const k of Object.keys(DEFAULTS)) if (typeof s[k] === typeof DEFAULTS[k]) settings[k] = s[k];
   settings.colors = { ...DEFAULTS.colors, ...settings.colors };
   if (!PAPERS[settings.paper]) settings.paper = DEFAULTS.paper;
   for (const [k, [a, b]] of Object.entries(RANGES)) settings[k] = Math.max(a, Math.min(b, settings[k]));
+  kept = JSON.stringify(settings);
 }
 
 /** Settings of the shelf, kept with those of the reader. */
@@ -1307,6 +1310,8 @@ function usual(kind, again) {
 }
 
 let settingsTimer;
+/** The settings as they were last loaded or saved here. Only what is different from them is written. */
+let kept = JSON.stringify(settings);
 function set(name, value) {
   if (RANGES[name]) {
     const [a, b, step] = RANGES[name];
@@ -1358,7 +1363,10 @@ const editSwitch = () => el('div', {}, choice('Editing', 'editing', [[false, 'Of
 
 function keep() {
   clearTimeout(settingsTimer);
-  settingsTimer = setTimeout(() => api('set-settings', { settings }).catch(() => {}), 400);
+  settingsTimer = setTimeout(async () => {
+    const now = JSON.stringify(settings);
+    try { await api('set-settings', { settings: JSON.parse(now), base: JSON.parse(kept) }); kept = now; } catch { /* with the next change */ }
+  }, 400);
 }
 
 function choice(label, name, options, get = () => settings[name], put = (v) => set(name, v)) {
