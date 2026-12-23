@@ -5351,10 +5351,9 @@ mod tests {
         b.say(pages_now(3, false));
         b.step(Vec::new());
         assert_eq!(b.app.docs[0].targets(None), [1, 2]);
-        b.app.docs[0].picked = true;
         b.say(pages_now(8, true));
         b.step(Vec::new());
-        assert!(b.app.docs[0].selected.is_empty() && !b.app.docs[0].picked);
+        assert_eq!(b.app.docs[0].targets(None), [0]);
     }
 
     #[test]
