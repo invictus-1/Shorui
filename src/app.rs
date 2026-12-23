@@ -146,8 +146,8 @@ struct DocView {
     picked: bool,
     /// Page and zoom to return to, from the last session.
     restore: Option<(u32, f32)>,
-    /// The pen stroke being drawn: page and points in page points.
-    stroke: Option<(u32, Vec<[f32; 2]>)>,
+    /// The pen stroke being drawn: page, points in page points, and the epoch they are for.
+    stroke: Option<(u32, Vec<[f32; 2]>, u64)>,
 
     /// Layout rows: one page each, or two side by side in two-page view.
     two_page: bool,
@@ -276,6 +276,19 @@ impl DocView {
     fn change(&mut self, to: &Sender<Req>, req: Req) {
         self.waiting += 1;
         let _ = to.send(req);
+    }
+
+    /// The same for a change to the pages as they are shown now.
+    fn edit(&mut self, to: &Sender<Req>, edit: Edit) {
+        self.change(to, Req::Edit { id: self.id, edit, seen: self.epoch });
+    }
+
+    /// Adds the pen stroke being drawn to the page it was begun on.
+    fn end_stroke(&mut self, to: &Sender<Req>) {
+        if let Some((page, points, seen)) = self.stroke.take().filter(|s| s.1.len() > 1) {
+            let edit = Edit::Ink { page, points, color: [124, 58, 237], width: 2.0 };
+            self.change(to, Req::Edit { id: self.id, edit, seen });
+        }
     }
 
     fn set_sizes(&mut self, sizes: Vec<[f32; 2]>, epoch: u64) {
@@ -1036,6 +1049,8 @@ pub struct App {
     settings: Settings,
     settings_open: bool,
     problems: ProblemPage,
+    /// Pages have moved: an open menu may mean others now.
+    close_menus: bool,
     /// Shorui ended without closing, and nobody was told yet: what to say.
     ended_badly: Option<&'static str>,
     update: Update,
@@ -1049,7 +1064,8 @@ pub struct App {
     put_off: bool,
     about_icon: Option<TextureHandle>,
     pen: bool,
-    note_prompt: Option<(DocId, u32, Vec2, String)>,
+    /// The note being typed: document, page, place and text, and the epoch the page and place are for.
+    note_prompt: Option<(DocId, u32, Vec2, String, u64)>,
     side_tab: SideTab,
     /// Tabs closed this session, newest last, for Ctrl+Shift+T: file, page, zoom.
     closed: Vec<(PathBuf, u32, f32)>,
@@ -1201,6 +1217,7 @@ impl App {
             settings,
             settings_open: launch.show_settings,
             problems: ProblemPage::default(),
+            close_menus: false,
             ended_badly: launch.ended_badly.then_some("Shorui ended without closing last time. Settings, Problems has a list of what went wrong."),
             update: Update::Idle,
             update_tx,
@@ -1314,6 +1331,12 @@ impl App {
         }
     }
 
+    fn edit(&mut self, id: DocId, edit: Edit) {
+        if let Some(d) = self.docs.iter_mut().find(|d| d.id == id) {
+            d.edit(&self.req, edit);
+        }
+    }
+
     /// Sends a save, an extract or a print. Closing waits until it is done.
     fn job(&self, req: Req) {
         self.jobs.fetch_add(1, Ordering::Relaxed);
@@ -1369,10 +1392,10 @@ impl App {
 
     /// Adds the typed note and closes its box.
     fn add_note(&mut self) {
-        let Some((id, page, at, text)) = self.note_prompt.take() else { return };
+        let Some((id, page, at, text, seen)) = self.note_prompt.take() else { return };
         if !text.trim().is_empty() {
             let edit = Edit::Note { page, at: [at.x, at.y], text: text.trim().to_string() };
-            self.change(id, Req::Edit { id, edit });
+            self.change(id, Req::Edit { id, edit, seen });
         }
     }
 
@@ -1921,7 +1944,7 @@ impl App {
                     }
                 }
                 Resp::Edited { id, epoch, sizes, outline, pages, moved, note, can_undo, can_redo } => {
-                    let Self { docs, req, gens, .. } = self;
+                    let Self { docs, req, gens, close_menus, .. } = self;
                     if let Some(d) = docs.iter_mut().find(|d| d.id == id) {
                         match pages {
                             // Only annotations changed: redraw just those pages.
@@ -1941,6 +1964,9 @@ impl App {
                             }
                             // The page list changed: lay everything out again.
                             None => {
+                                // What was begun on a page stays on it. A line ends there: the page may be somewhere else now.
+                                d.end_stroke(req);
+                                d.menu_at = None;
                                 d.set_sizes(sizes, epoch);
                                 d.outline = outline;
                                 if moved {
@@ -1949,6 +1975,7 @@ impl App {
                                     d.picked = false;
                                     d.drag_pages = None;
                                     d.drop_before = None;
+                                    *close_menus = true;
                                 }
                                 d.clamp_scroll();
                                 if d.search_open && !d.query.trim().is_empty() {
@@ -2398,12 +2425,12 @@ impl App {
                         _ => (Markup::Highlight, self.settings.highlight_rgb()),
                     };
                     if let Some((id, Some((from, to)))) = self.docs.get(self.active).map(|d| (d.id, d.sel_range())) {
-                        self.change(id, Req::Edit { id, edit: Edit::Markup { kind, from, to, color } });
+                        self.edit(id, Edit::Markup { kind, from, to, color });
                     }
                 }
                 Action::Unhighlight(page, at) => {
                     if let Some(id) = self.docs.get(self.active).map(|d| d.id) {
-                        self.change(id, Req::Edit { id, edit: Edit::RemoveAnnot { page, at: [at.x, at.y] } });
+                        self.edit(id, Edit::RemoveAnnot { page, at: [at.x, at.y] });
                     }
                 }
                 Action::Undo => {
@@ -2436,19 +2463,19 @@ impl App {
                     }
                 }
                 Action::NoteAt(page, at) => {
-                    self.note_prompt = self.docs.get(self.active).map(|d| (d.id, page, at, String::new()));
+                    self.note_prompt = self.docs.get(self.active).map(|d| (d.id, page, at, String::new(), d.epoch));
                 }
                 Action::MovePages(pages, before) => {
                     if let Some(d) = self.doc() {
                         d.selected.clear();
                         let (id, edit) = (d.id, Edit::Move { pages, before });
-                        self.change(id, Req::Edit { id, edit });
+                        self.edit(id, edit);
                     }
                 }
                 Action::InsertPdf(at) => {
                     let Some(id) = self.docs.get(self.active).map(|d| d.id) else { continue };
                     if let Some(path) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).pick_file() {
-                        self.change(id, Req::Edit { id, edit: Edit::Insert { path, at } });
+                        self.edit(id, Edit::Insert { path, at });
                     }
                 }
                 Action::Extract(only) => {
@@ -2565,7 +2592,7 @@ impl App {
                 Action::Rotate(clockwise, only) => {
                     if let Some(d) = self.docs.get(self.active).filter(|d| !d.loading && d.n() > 0) {
                         let (id, pages) = (d.id, d.targets(only));
-                        self.change(id, Req::Edit { id, edit: Edit::Rotate { pages, clockwise } });
+                        self.edit(id, Edit::Rotate { pages, clockwise });
                     }
                 }
                 Action::Delete(only) => {
@@ -2580,7 +2607,7 @@ impl App {
                     }
                     let (id, count) = (d.id, pages.len());
                     d.selected.clear();
-                    self.change(id, Req::Edit { id, edit: Edit::Delete { pages } });
+                    self.edit(id, Edit::Delete { pages });
                     self.say(if count == 1 { "Deleted 1 page.".into() } else { format!("Deleted {count} pages.") }, false, now);
                 }
             }
@@ -3663,7 +3690,7 @@ impl App {
                 d.stroke = origin.and_then(|pos| {
                     let (page, r) = vis.iter().copied().find(|(_, r)| r.contains(pos))?;
                     let at = (pos - r.min) / k_cur;
-                    Some((page, vec![[at.x, at.y]]))
+                    Some((page, vec![[at.x, at.y]], d.epoch))
                 });
             } else {
                 let hit = origin.and_then(|p| locate(d, p, true));
@@ -3671,7 +3698,7 @@ impl App {
                 d.selecting = hit.is_some();
             }
         }
-        if let (Some((page, points)), Some(pos), true) = (&mut d.stroke, pointer, resp.dragged_by(egui::PointerButton::Primary)) {
+        if let (Some((page, points, _)), Some(pos), true) = (&mut d.stroke, pointer, resp.dragged_by(egui::PointerButton::Primary)) {
             if let Some((_, r)) = vis.iter().find(|(p, _)| p == page) {
                 let at = (pos.clamp(r.min, r.max) - r.min) / k_cur;
                 let far = points.last().is_none_or(|l| (l[0] - at.x).abs() + (l[1] - at.y).abs() > 0.75);
@@ -3699,14 +3726,9 @@ impl App {
         }
         if resp.drag_stopped() {
             d.selecting = false;
-            if let Some((page, points)) = d.stroke.take() {
-                if points.len() > 1 {
-                    let edit = Edit::Ink { page, points, color: [124, 58, 237], width: 2.0 };
-                    d.change(req, Req::Edit { id: d.id, edit });
-                }
-            }
+            d.end_stroke(req);
         }
-        if let Some((page, points)) = &d.stroke {
+        if let Some((page, points, _)) = &d.stroke {
             // The stroke in progress, drawn where the saved one will land.
             if let Some((_, r)) = vis.iter().find(|(p, _)| p == page) {
                 let line: Vec<egui::Pos2> = points.iter().map(|p| r.min + vec2(p[0], p[1]) * k_cur).collect();
@@ -4232,7 +4254,7 @@ impl App {
 
     fn modals(&mut self, ctx: &egui::Context) {
         let asking = self.confirm.is_some();
-        if let Some((_, _, _, text)) = &mut self.note_prompt {
+        if let Some((_, _, _, text, _)) = &mut self.note_prompt {
             let mut choice = 0;
             let modal = egui::Modal::new(Id::unique("note")).frame(theme::modal_frame()).show(ctx, |ui| {
                 ui.set_width(360.0);
@@ -4670,9 +4692,9 @@ impl App {
                 self.side_tab = SideTab::Pages;
                 // Highlight a selection that spans the title and three lines, plus one on page 2.
                 let yellow = [255, 216, 77];
-                d.change(&self.req, Req::Edit { id: d.id, edit: Edit::Markup { kind: Markup::Highlight, from: (0, 0), to: (0, 260), color: yellow } });
-                d.change(&self.req, Req::Edit { id: d.id, edit: Edit::Markup { kind: Markup::Highlight, from: (1, 30), to: (1, 120), color: yellow } });
-                d.change(&self.req, Req::Edit { id: d.id, edit: Edit::RemoveAnnot { page: 1, at: [200.0, 90.0] } });
+                d.edit(&self.req, Edit::Markup { kind: Markup::Highlight, from: (0, 0), to: (0, 260), color: yellow });
+                d.edit(&self.req, Edit::Markup { kind: Markup::Highlight, from: (1, 30), to: (1, 120), color: yellow });
+                d.edit(&self.req, Edit::RemoveAnnot { page: 1, at: [200.0, 90.0] });
                 d.search_open = false;
                 d.hits.clear();
                 d.fit = Fit::Page;
@@ -4710,7 +4732,7 @@ impl App {
                 self.settings_open = false;
                 // Move page 1 to third place and read it back from there.
                 self.last_copied = None;
-                d.change(&self.req, Req::Edit { id: d.id, edit: Edit::Move { pages: vec![0], before: 3 } });
+                d.edit(&self.req, Edit::Move { pages: vec![0], before: 3 });
                 let _ = self.req.send(Req::Copy { id: d.id, from: (2, 0), to: (2, 23) });
                 t.phase = 70;
             }
@@ -4733,7 +4755,7 @@ impl App {
                     Edit::Note { page: 0, at: [470.0, 60.0], text: "Check this figure against the source.".into() },
                     Edit::Ink { page: 0, points: zigzag, color: [124, 58, 237], width: 2.0 },
                 ] {
-                    d.change(&self.req, Req::Edit { id, edit });
+                    d.edit(&self.req, edit);
                 }
                 let extract = t.dir.join("extract.pdf");
                 job(Req::Extract { id, pages: vec![0, 1, 2], path: extract.clone() });
@@ -4743,7 +4765,7 @@ impl App {
                     pages: 2,
                 };
                 job(Req::Print { id, job: paper });
-                d.change(&self.req, Req::Edit { id, edit: Edit::Insert { path: extract, at: 1 } });
+                d.edit(&self.req, Edit::Insert { path: extract, at: 1 });
                 d.fit = Fit::Page;
                 d.go_to(0);
                 t.phase = 72;
@@ -4788,8 +4810,8 @@ impl App {
             76 if d.n() == 300 => {
                 t.log += &format!("undo the insert: back to {} pages\n", d.n());
                 // Edit round trip: rotate page 1, delete page 2, save a copy.
-                d.change(&self.req, Req::Edit { id: d.id, edit: Edit::Rotate { pages: vec![0], clockwise: true } });
-                d.change(&self.req, Req::Edit { id: d.id, edit: Edit::Delete { pages: vec![1] } });
+                d.edit(&self.req, Edit::Rotate { pages: vec![0], clockwise: true });
+                d.edit(&self.req, Edit::Delete { pages: vec![1] });
                 job(Req::Save { id: d.id, path: t.dir.join("edited.pdf"), over: false });
                 d.go_to(0);
                 t.zoom_started = Some(Instant::now());
@@ -4916,6 +4938,9 @@ impl eframe::App for App {
     /// Before each `ui`, and in its place while the window is minimized.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain(ctx.input(|i| i.time));
+        if std::mem::take(&mut self.close_menus) {
+            egui::Popup::close_all(ctx);
+        }
         self.closing(ctx);
     }
 
@@ -5167,6 +5192,15 @@ mod tests {
             self.press(pos)
         }
 
+        /// Opens the menu of what is there.
+        fn right_click(&mut self, pos: egui::Pos2) {
+            let button = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+            self.step(vec![Event::PointerMoved(pos)]);
+            self.step(vec![button(true)]);
+            self.step(vec![button(false)]);
+            self.step(Vec::new());
+        }
+
         fn press(&mut self, pos: egui::Pos2) -> Vec<Cmd> {
             let button = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
             let mut all = self.step(vec![Event::PointerMoved(pos)]);
@@ -5403,6 +5437,41 @@ mod tests {
     /// Other pages than before: how many, and whether they moved or were only turned.
     fn pages_now(count: usize, moved: bool) -> Resp {
         Resp::Edited { id: 1, epoch: 1, sizes: vec![[400.0, 600.0]; count], outline: Vec::new(), pages: None, moved, note: "", can_undo: true, can_redo: false }
+    }
+
+    /// A page is put in before the one that is drawn or written on.
+    #[test]
+    fn what_was_begun_on_a_page_stays_there() {
+        let mut b = Bench::new(&["a.pdf"]);
+        b.act(Action::TogglePen);
+        let at = |x: f32, y: f32| Event::PointerMoved(pos2(x, y));
+        let button = |x: f32, y: f32, pressed| Event::PointerButton { pos: pos2(x, y), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        b.step(vec![at(700.0, 300.0)]);
+        b.step(vec![button(700.0, 300.0, true)]);
+        b.step(vec![at(720.0, 330.0)]);
+        b.step(vec![at(740.0, 360.0)]);
+        b.say(pages_now(4, true));
+        b.step(vec![at(760.0, 390.0)]);
+        assert!(matches!(b.asks()[..], [Req::Edit { edit: Edit::Ink { page: 0, .. }, seen: 0, .. }]));
+        // The rest of the movement draws nothing on the page that is there now.
+        b.step(vec![at(780.0, 420.0)]);
+        b.step(vec![button(780.0, 420.0, false)]);
+        assert!(b.asks().is_empty() && b.app.docs[0].stroke.is_none());
+        b.act(Action::TogglePen);
+
+        b.act(Action::NoteAt(2, vec2(50.0, 50.0)));
+        b.step(Vec::new());
+        b.step(vec![Event::Text("mine".into())]);
+        b.say(Resp::Edited { id: 1, epoch: 2, sizes: vec![[400.0, 600.0]; 5], outline: Vec::new(), pages: None, moved: true, note: "", can_undo: true, can_redo: false });
+        b.click("Add");
+        assert!(matches!(b.asks()[..], [Req::Edit { edit: Edit::Note { page: 2, .. }, seen: 1, .. }]));
+
+        // A menu that means other pages now is closed.
+        b.right_click(pos2(700.0, 300.0));
+        assert!(egui::Popup::is_any_open(&b.ctx));
+        b.say(pages_now(6, true));
+        b.step(Vec::new());
+        assert!(!egui::Popup::is_any_open(&b.ctx));
     }
 
     #[test]
