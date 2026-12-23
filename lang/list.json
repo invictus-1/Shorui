@@ -4381,7 +4381,7 @@
       "installer/src/main.rs:1134"
     ],
     "places": {
-      "why": "the reason, a whole sentence with its full stop"
+      "why": "what the graphics driver or Windows said, in brackets"
     }
   },
   "This PC's graphics driver can't show the setup window ({why}).\n\nUninstall Shorui without it?": {
@@ -4389,7 +4389,7 @@
       "installer/src/main.rs:1135"
     ],
     "places": {
-      "why": "the reason, a whole sentence with its full stop"
+      "why": "what the graphics driver or Windows said, in brackets"
     }
   },
   "This PDF has a password": {
