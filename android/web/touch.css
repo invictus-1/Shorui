@@ -115,7 +115,7 @@
 .touch .book > .ib, .touch .book > .ib:hover { opacity: 1; left: 87px; right: auto; top: 150px; background: none; }
 .touch .book > .ib .icon { box-sizing: content-box; width: 18px; height: 18px; padding: 5px; border-radius: 50%; background: rgba(11, 10, 15, .75); }
 .touch .card, .touch .card:hover, .touch .card:active { background: none; height: auto; padding: 4px; }
-.touch .big { height: 136px; }
+.touch .big { height: 136px; padding: 12px 14px; }
 .touch .empty .row { flex-wrap: wrap; }
 .about { display: flex; flex-direction: column; padding: 16px 0 4px; border-top: 1px solid var(--line); }
 .about output { color: var(--muted); min-height: 24px; margin: 4px 0 8px; }

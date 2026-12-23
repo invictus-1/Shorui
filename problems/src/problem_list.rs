@@ -13,7 +13,7 @@ pub const APP: &str = "Shorui";
 /// the folders in `SOURCES`. Those in `TELLING` never get that far.
 #[rustfmt::skip]
 pub const FILES: &[&str] = &[
-    "app.rs", "book.rs", "cache_guard.rs", "comic.rs", "css.rs", "doc.rs", "docx.rs", "edit.rs", "epub.rs", "files.rs", "flow.rs", "from_book.rs",
+    "app.rs", "book.rs", "cache_guard.rs", "comic.rs", "crop.rs", "css.rs", "doc.rs", "docx.rs", "edit.rs", "epub.rs", "files.rs", "flow.rs", "from_book.rs",
     "from_office.rs", "from_text.rs", "html.rs", "kindle.rs", "kinds.rs", "layout.rs", "lib.rs", "library.rs", "main.rs", "markdown.rs",
     "menu.rs", "mobi.rs", "mod.rs", "neural.rs", "ocr.rs", "odf.rs", "ole.rs", "parts.rs", "pdf.rs", "pptx.rs", "print.rs",
     "problem_list.rs", "problem_page.rs", "problem_share.rs", "problems.rs", "problems_test.rs", "read.rs", "render.rs",

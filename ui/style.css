@@ -232,7 +232,7 @@ aside nav button.on { background: var(--deep); color: var(--ink); }
 .paper-dots { display: flex; gap: 8px; padding: 8px 12px; }
 .paper-dots button, .menu.rich .paper-dots button { width: 26px; height: 26px; padding: 0; justify-content: center; border: 1px solid var(--line-strong); border-radius: 50%; font-size: 13px; flex: none; }
 .paper-dots button[aria-pressed=true] { box-shadow: 0 0 0 2px var(--bright); }
-.usual { width: 100%; flex: none; position: sticky; bottom: 12px; justify-content: center; margin-top: 4px; box-shadow: 0 0 0 12px var(--bg-200); border-color: var(--line-strong); }
+.usual { width: 100%; flex: none; position: sticky; bottom: 11px; justify-content: center; margin-top: 4px; box-shadow: 0 0 0 12px var(--bg-200); border-color: var(--line-strong); }
 .naming { display: flex; gap: 8px; padding: 12px; }
 .naming.tags { flex-wrap: wrap; width: 290px; }
 .naming input[type=text] { flex: 1; min-width: 0; }
