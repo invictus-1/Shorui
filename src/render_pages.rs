@@ -20,7 +20,7 @@ const CLOSED: &str = "This PDF isn't open any more.";
 /// Dots of one picture, whatever is asked for.
 const MOST_DOTS: f32 = 24e6;
 
-fn call<T: Send + 'static>(f: impl FnOnce(&mut Worker) -> T + Send + 'static) -> Result<T, String> {
+pub(super) fn call<T: Send + 'static>(f: impl FnOnce(&mut Worker) -> T + Send + 'static) -> Result<T, String> {
     let (tx, rx) = unbounded();
     let go = Call(Box::new(move |w| {
         let _ = tx.send(f(w));
@@ -159,7 +159,9 @@ pub fn find_from(id: DocId, query: &str, case: bool, whole: bool, next: u32) -> 
         let mut job = SearchJob { id, query, stamp: 0, next, case, whole, waiting: false };
         let mut out = Vec::new();
         while job.next < pages && start.elapsed() < Duration::from_millis(120) && out.len() < 200 {
-            if let Some(t) = w.text(id, job.next) {
+            if !w.lacks(&job)
+                && let Some(t) = w.searched(&job, |w| w.text(id, job.next))
+            {
                 out.extend(find(&t, &job).into_iter().map(|f| (job.next, f)));
             }
             job.next += 1;
@@ -212,6 +214,7 @@ pub fn extract(id: DocId, mut pages: Vec<u32>) -> Result<Vec<u8>, String> {
     pages.dedup();
     call(move |w| {
         let d = w.docs.get(&id).ok_or(CLOSED)?;
+        d.whole().map_err(|e| format!("Can't extract. {}", explain(&e)))?;
         let list = pages.iter().map(|p| (p + 1).to_string()).collect::<Vec<_>>().join(",");
         let make = || {
             let mut new = w.pdfium.create_new_pdf()?;

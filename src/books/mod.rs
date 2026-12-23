@@ -58,6 +58,16 @@ fn spawn(f: impl FnOnce() + Send + 'static) {
     let _ = std::thread::Builder::new().name(THREAD.into()).stack_size(8 << 20).spawn(run);
 }
 
+/// What was done to the open PDF goes into its copy. What it gives hangs up when that is done.
+fn keep(s: &Arc<Shared>) -> Receiver<()> {
+    let (s, (done, wait)) = (s.clone(), channel());
+    spawn(move || {
+        let _done = done;
+        let _ = s.keep();
+    });
+    wait
+}
+
 /// Whether this file belongs to the books, and not in a PDF tab.
 pub fn is_book(path: &Path) -> bool {
     book::book_format(path).is_some()
@@ -226,12 +236,15 @@ impl Books {
 
     /// Shorui is closing: what was done to the PDF on screen goes into its copy now, and this waits for it.
     pub fn keep(&self) {
-        let (s, (done, wait)) = (self.shared.clone(), channel::<()>());
-        spawn(move || {
-            let _ = s.keep();
-            drop(done);
-        });
-        let _ = wait.recv();
+        let _ = keep(&self.shared).recv();
+    }
+
+    /// The same for when Windows ends Shorui, which waits five seconds at most.
+    pub fn keeper(&self) -> impl Fn() + Send + 'static {
+        let s = self.shared.clone();
+        move || {
+            let _ = keep(&s).recv_timeout(std::time::Duration::from_secs(4));
+        }
     }
 
     /// Shows a message on the page.

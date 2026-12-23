@@ -17,7 +17,7 @@ pub const FILES: &[&str] = &[
     "from_office.rs", "from_text.rs", "html.rs", "kindle.rs", "kinds.rs", "layout.rs", "lib.rs", "library.rs", "main.rs", "markdown.rs",
     "menu.rs", "mobi.rs", "mod.rs", "neural.rs", "ocr.rs", "odf.rs", "ole.rs", "parts.rs", "pdf.rs", "pptx.rs", "print.rs",
     "problem_list.rs", "problem_page.rs", "problem_share.rs", "problems.rs", "problems_test.rs", "read.rs", "render.rs",
-    "render_pages.rs", "rtf.rs", "serve.rs", "settings.rs", "simple.rs", "single.rs", "soup.rs", "text.rs", "theme.rs", "to_book.rs",
+    "render_pages.rs", "rtf.rs", "serve.rs", "settings.rs", "shutdown.rs", "simple.rs", "single.rs", "soup.rs", "testing.rs", "text.rs", "theme.rs", "to_book.rs",
     "to_office.rs", "to_pdf.rs", "to_text.rs", "updates.rs", "window.rs", "work.rs", "xls.rs", "xlsx.rs", "xml.rs", "zip.rs",
 ];
 #[cfg(test)]

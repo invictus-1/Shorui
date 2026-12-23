@@ -28,6 +28,10 @@ use crate::{
 pub const TILE: u32 = 1024;
 /// How many parsed pages stay loaded for fast re-rendering.
 const PAGE_CACHE: usize = 24;
+/// How many of those may be scans: PDFium keeps their pictures unpacked, 10 MB and more each.
+const SCAN_CACHE: usize = if cfg!(windows) { 8 } else { 2 };
+/// How much of a document's plain text is kept for searching.
+const LETTERS: usize = if cfg!(windows) { 64 << 20 } else { 16 << 20 };
 /// Undo history: how many steps, and how much memory whole-document snapshots may hold.
 const UNDO_STEPS: usize = 40;
 const UNDO_BYTES: usize = if cfg!(windows) { 512 << 20 } else { 96 << 20 };
@@ -38,6 +42,7 @@ const IN_MEMORY: u64 = 64 << 20;
 const IN_MEMORY_ALL: usize = 1 << 30;
 /// Texts in a PDF that are only shown are cut here: some have megabytes of them.
 const SHOWN: usize = 2000;
+const UNREADABLE: &str = "Something in the file is damaged.";
 
 // Annotation subtypes, from the PDF specification as PDFium numbers them.
 const ANNOT_TEXT: c_int = 1;
@@ -92,7 +97,8 @@ pub enum Req {
     Close { id: DocId },
     Tile { id: DocId, page: u32, scale: f32, tx: u32, ty: u32, stamp: u64 },
     Thumb { id: DocId, page: u32, width: u32, stamp: u64 },
-    Save { id: DocId, path: PathBuf },
+    /// `over`: also when that breaks the signature in the file.
+    Save { id: DocId, path: PathBuf, over: bool },
     /// Text, links and annotation areas of one page.
     Text { id: DocId, page: u32 },
     /// Search of the whole document. A newer search stamp cancels this one.
@@ -230,8 +236,9 @@ pub enum Resp {
     Fatal(String),
     Opened { id: DocId, sizes: Vec<[f32; 2]>, outline: Vec<OutlineItem> },
     OpenFailed { id: DocId, error: String, needs_password: bool, missing: bool },
-    Tile { id: DocId, epoch: u64, page: u32, scale: f32, tx: u32, ty: u32, tex: TextureHandle, bytes: usize },
-    Thumb { id: DocId, epoch: u64, page: u32, tex: TextureHandle },
+    /// `night`: drawn for night reading. By the time it arrives, that may have been switched.
+    Tile { id: DocId, epoch: u64, night: bool, page: u32, scale: f32, tx: u32, ty: u32, tex: TextureHandle, bytes: usize },
+    Thumb { id: DocId, epoch: u64, night: bool, page: u32, tex: TextureHandle },
     /// The document changed. `pages` set: only those pages need redrawing (annotations).
     /// Otherwise the page list itself changed and everything is laid out again.
     Edited {
@@ -241,19 +248,27 @@ pub enum Resp {
         sizes: Vec<[f32; 2]>,
         outline: Vec<OutlineItem>,
         pages: Option<Vec<u32>>,
+        /// Page numbers may mean other pages now.
+        moved: bool,
         note: &'static str,
         can_undo: bool,
         can_redo: bool,
     },
     EditFailed { error: String },
+    /// The window's `Edit`, `Undo` or `Redo` is dealt with, whatever came of it. One for each, after the rest.
+    EditDone { id: DocId },
+    /// The same for `Save`, `Extract` and `Print`.
+    JobDone,
     Saved { id: DocId, path: PathBuf },
     SaveFailed { id: DocId, error: String },
+    /// Not saved: the file has a signature that wouldn't count any more. Asks for `Save` again.
+    Signed { id: DocId },
     Text { id: DocId, epoch: u64, page: u32, text: Arc<PageText> },
     Hits { id: DocId, stamp: u64, page: u32, hits: Vec<Found> },
     /// The search is waiting for OCR to read this page.
     SearchReading { id: DocId, stamp: u64, page: u32 },
     SearchDone { id: DocId, stamp: u64 },
-    Cover { path: PathBuf, tex: Option<TextureHandle>, pages: u32 },
+    Cover { path: PathBuf, night: bool, tex: Option<TextureHandle>, pages: u32 },
     Copied(String),
     /// A one-line result to show the user: extract and print outcomes.
     Notice { text: String, error: bool },
@@ -382,13 +397,14 @@ fn explain(e: &PdfiumError) -> String {
         PdfiumError::PdfiumLibraryInternalError(FormatError | FileError) => "It isn't a PDF, or it is damaged.".into(),
         PdfiumError::PdfiumLibraryInternalError(PasswordError) => "It is locked with a password.".into(),
         PdfiumError::PdfiumLibraryInternalError(SecurityError) => "It uses a kind of protection Shorui can't open.".into(),
-        _ => "Something in the file is damaged.".into(),
+        _ => UNREADABLE.into(),
     }
 }
 
-/// What a step touched: every page, or just the annotations of some.
+/// What a step touched: every page, how some of them lie, or just the annotations of some.
 enum Changed {
     All,
+    Turned,
     Pages(Vec<u32>),
 }
 
@@ -404,16 +420,50 @@ struct Doc {
     stamp: Stamp,
     /// For a big file read from disk as needed: the file, and its stamp then.
     file: Option<(File, Stamp)>,
+    /// The file has a digital signature.
+    signed: bool,
     _held: Option<Held>,
     undo: Vec<Step>,
     redo: Vec<Step>,
     /// Recognised text of scanned pages, kept so each page is read once.
     ocr: HashMap<u32, Arc<Recognised>>,
+    /// The letters of pages read so far, as `normalise` gives them, and whether OCR had its say: a search opens only
+    /// pages that have the word.
+    letters: HashMap<u32, (String, bool)>,
+    /// How many bytes those are.
+    lettered: usize,
     /// True while the page order is still the file's, so recognised text can go in the disk cache.
     pristine: bool,
     cache_loaded: bool,
     /// Identifies the file's contents in the disk cache; worked out on first use.
     key: Option<String>,
+}
+
+impl Doc {
+    fn forget_letters(&mut self) {
+        self.letters.clear();
+        self.lettered = 0;
+    }
+
+    /// Most of a big file is still only on the disk: it has to be there, and be the same.
+    fn whole(&self) -> Result<(), PdfiumError> {
+        let Some((mut f, stamp)) = self.file.as_ref().and_then(|(f, s)| Some((f.try_clone().ok()?, *s))) else { return Ok(()) };
+        let same = f.metadata().is_ok_and(|m| stamp_of(&m) == stamp)
+            && f.seek(SeekFrom::End(-1)).is_ok()
+            && f.read_exact(&mut [0]).is_ok();
+        if !same {
+            shorui_problems::not_made();
+            return Err(PdfiumError::IoError(std::io::Error::other("The file you opened has changed or can't be reached, so a copy would have holes.")));
+        }
+        Ok(())
+    }
+
+    /// What its recognised text goes by in the disk cache. Nothing once another program has changed the file: the
+    /// pages here are still the old ones.
+    fn cache_key(&self) -> Option<String> {
+        let key = ocr::file_key(&self.path)?;
+        std::fs::metadata(&self.path).is_ok_and(|m| stamp_of(&m) == self.stamp).then_some(key)
+    }
 }
 
 /// Renders a page for OCR at about 180 dpi, white behind it, annotations left out.
@@ -506,19 +556,58 @@ struct SearchJob {
     waiting: bool,
 }
 
-/// Drops carriage returns and turns every whitespace run into one space (lower-casing too,
-/// unless `case`), keeping each output character's index in the input.
+/// PDFium's signs for a word split at the end of a line.
+fn split_sign(c: char) -> bool {
+    matches!(c, '\u{2}' | '\u{fffe}' | '\u{ffff}')
+}
+
+/// Japanese and Chinese letters and their punctuation, which are written without spaces.
+pub fn cjk(c: char) -> bool {
+    matches!(c, '\u{3001}'..='\u{30ff}' | '\u{31f0}'..='\u{31ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{ff01}'..='\u{ff9f}' | '\u{20000}'..='\u{3ffff}')
+}
+
+/// Turns every whitespace run into one space (lower-casing too, unless `case`), keeping each output character's
+/// index in the input. A word split at the end of a line comes out whole, and so does Japanese and Chinese text
+/// that goes on in the next line.
 fn normalise(chars: impl Iterator<Item = char>, case: bool) -> Vec<(char, usize)> {
+    let chars: Vec<char> = chars.collect();
+    let line_end = |c: Option<&char>| matches!(c, Some('\r' | '\n'));
     let mut out: Vec<(char, usize)> = Vec::new();
-    for (i, c) in chars.enumerate() {
-        if c.is_whitespace() {
-            if out.last().is_some_and(|l| l.0 != ' ') {
-                out.push((' ', i));
+    let mut i = 0;
+    while i < chars.len() {
+        let (c, at) = (chars[i], i);
+        i += 1;
+        if split_sign(c) || c == '\u{ad}' {
+            while line_end(chars.get(i)) {
+                i += 1;
+            }
+        } else if c.is_whitespace() {
+            while chars.get(i).is_some_and(|c| c.is_whitespace()) {
+                i += 1;
+            }
+            let goes_on = out.last().is_some_and(|l| cjk(l.0)) && chars.get(i).is_some_and(|c| cjk(*c)) && chars[at..i].iter().any(|c| line_end(Some(c)));
+            if !goes_on && out.last().is_some_and(|l| l.0 != ' ') {
+                out.push((' ', at));
             }
         } else if case {
-            out.push((c, i));
+            out.push((c, at));
         } else {
-            out.push((c.to_lowercase().next().unwrap_or(c), i));
+            out.push((c.to_lowercase().next().unwrap_or(c), at));
+        }
+    }
+    out
+}
+
+/// Text as it is copied: words split at the end of a line are whole again.
+fn copied(chars: &[char]) -> String {
+    let mut out = String::new();
+    let mut split = false;
+    for &c in chars {
+        if split_sign(c) {
+            split = true;
+        } else if !(split && matches!(c, '\r' | '\n')) {
+            split = false;
+            out.push(c);
         }
     }
     out
@@ -527,7 +616,7 @@ fn normalise(chars: impl Iterator<Item = char>, case: bool) -> Vec<(char, usize)
 /// Up to `n` characters of page text, each whitespace run shown as one space.
 fn snippet(chars: &[char], n: usize, from_end: bool) -> String {
     let mut out: Vec<char> = Vec::new();
-    let clean = |c: char| if c.is_whitespace() || c == '\u{fffe}' || c == '\u{ffff}' { ' ' } else { c };
+    let clean = |c: char| if c.is_whitespace() || split_sign(c) { ' ' } else { c };
     let it: Box<dyn Iterator<Item = &char>> = if from_end { Box::new(chars.iter().rev()) } else { Box::new(chars.iter()) };
     for &c in it.take(n) {
         let c = clean(c);
@@ -688,8 +777,21 @@ fn create_annot(page: &PdfPage<'static>, spec: &AnnotSpec) -> Result<(), PdfiumE
     Ok(())
 }
 
+/// Whether a page shows a picture of more than two million dots. A scan's comes among the first things on it.
+fn is_scan(page: &PdfPage<'static>) -> bool {
+    let b = page.bindings();
+    let handle = b.get_handle_from_page(page);
+    let (mut w, mut h) = (0, 0);
+    // SAFETY: the page is open, and lets go of none of its things meanwhile. Anything but a picture answers 0.
+    (0..unsafe { b.FPDFPage_CountObjects(handle) }.min(20)).any(|k| unsafe {
+        b.FPDFImageObj_GetImagePixelSize(b.FPDFPage_GetObject(handle, k), &mut w, &mut h) != 0 && u64::from(w) * u64::from(h) > 2_000_000
+    })
+}
+
 /// Reads a page's characters, links and annotations, mapped into top-left page points.
 fn extract(page: &PdfPage<'static>) -> Option<PageText> {
+    #[cfg(all(test, windows))]
+    tests::EXTRACTED.fetch_add(1, Ordering::Relaxed);
     // Recover the page-to-view transform (rotation, crop offset) from three probe points.
     const S: f32 = 8.0;
     let config = PdfRenderConfig::new()
@@ -813,8 +915,12 @@ fn run(
         let ours = maps.lines().find_map(|l| l.get(l.find('/')?..)?.strip_suffix("/libshorui.so"));
         Path::new(ours.unwrap_or_default()).join("libpdfium.so")
     };
-    let bindings = match Pdfium::bind_to_library(&lib) {
-        Ok(b) => b,
+    #[cfg(all(test, windows))]
+    let lib = { drop(lib); crate::testing::pdfium() };
+    let pdfium = match Pdfium::bind_to_library(&lib) {
+        Ok(b) => Pdfium::new(b),
+        // Only in the tests: another one has loaded it. This takes the same one.
+        Err(PdfiumError::PdfiumLibraryBindingsAlreadyInitialized) => Pdfium::default(),
         Err(e) => {
             shorui_problems::no_engine();
             let _ = out.send(Resp::Fatal(format!("Can't load {}. {e}", lib.file_name().unwrap_or_default().to_string_lossy())));
@@ -823,7 +929,7 @@ fn run(
         }
     };
     // Leaked on purpose: documents borrow the library for the life of the process.
-    let pdfium: &'static Pdfium = Box::leak(Box::new(Pdfium::new(bindings)));
+    let pdfium: &'static Pdfium = Box::leak(Box::new(pdfium));
     let mut w = Worker {
         pdfium,
         docs: HashMap::new(),
@@ -914,9 +1020,11 @@ fn run(
             } else if job.next >= pages {
                 w.send(Resp::SearchDone { id: job.id, stamp: job.stamp });
                 search = None;
+            } else if w.lacks(job) {
+                job.next += 1;
             } else {
                 let page = job.next;
-                match w.page_text(job.id, page, false) {
+                match w.searched(job, |w| w.page_text(job.id, page, false)) {
                     Some(Text::Reading) => {
                         job.waiting = true;
                         w.send(Resp::SearchReading { id: job.id, stamp: job.stamp, page });
@@ -976,9 +1084,33 @@ impl Worker {
             t.ocr_checked = true;
         }
         let text = Arc::new(t);
+        if let Some(d) = self.docs.get_mut(&id).filter(|d| d.lettered < LETTERS && !d.letters.contains_key(&page)) {
+            let letters: String = normalise(text.chars.iter().copied(), false).into_iter().map(|c| c.0).collect();
+            d.lettered += letters.len();
+            d.letters.insert(page, (letters, text.ocr_checked));
+        }
         self.texts.push_front(((id, page), text.clone()));
         self.texts.truncate(64);
         Some(Text::Ready(text))
+    }
+
+    /// True if the next page of a search was read before and doesn't have the word.
+    fn lacks(&self, job: &SearchJob) -> bool {
+        let want_ocr = self.gens.ocr.load(Ordering::Relaxed);
+        let Some((letters, checked)) = self.docs.get(&job.id).and_then(|d| d.letters.get(&job.next)) else { return false };
+        let query: String = job.query.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
+        (*checked || !want_ocr) && !letters.contains(&query)
+    }
+
+    /// The text of a page opened only for a search doesn't push out the pages someone is looking at.
+    fn searched<T>(&mut self, job: &SearchJob, read: impl FnOnce(&mut Self) -> T) -> T {
+        let key = (job.id, job.next);
+        let open = self.pages.iter().any(|(k, _)| *k == key);
+        let text = read(self);
+        if !open {
+            self.pages.retain(|(k, _)| *k != key);
+        }
+        text
     }
 
     /// A page's text as it is now, without waiting for OCR.
@@ -1046,13 +1178,16 @@ impl Worker {
         // Text from a file with a password isn't left readable on the disk.
         if d.pristine && d.password.is_none() && !r.0.is_empty() {
             if d.key.is_none() {
-                d.key = ocr::file_key(&d.path);
+                d.key = d.cache_key();
             }
             if let Some(key) = &d.key {
                 ocr::cache_store(key, kind, page, &r);
             }
         }
         d.ocr.insert(page, r);
+        if let Some((letters, _)) = d.letters.remove(&page) {
+            d.lettered -= letters.len();
+        }
         self.texts.retain(|(k, _)| *k != (id, page));
         if self.text_waiters.remove(&(id, page)) {
             if let Some(Text::Ready(text)) = self.page_text(id, page, true) {
@@ -1070,7 +1205,7 @@ impl Worker {
             return;
         }
         d.cache_loaded = true;
-        d.key = ocr::file_key(&d.path);
+        d.key = d.cache_key();
         let Some(key) = &d.key else { return };
         for (page, r) in ocr::cache_load(key, kind) {
             d.ocr.entry(page).or_insert_with(|| Arc::new(r));
@@ -1098,7 +1233,7 @@ impl Worker {
             let start = if page == from.0 { from.1 as usize } else { 0 };
             let end = if page == to.0 { (to.1 as usize + 1).min(text.chars.len()) } else { text.chars.len() };
             if start < end {
-                out.extend(text.chars[start..end].iter().filter(|c| **c != '\u{fffe}' && **c != '\u{ffff}'));
+                out += &copied(&text.chars[start..end]);
             }
             if page != to.0 && !out.ends_with('\n') {
                 out.push_str("\r\n");
@@ -1110,15 +1245,16 @@ impl Worker {
     /// Renders the first page of a file that isn't open, for the start screen.
     fn cover(&mut self, path: PathBuf, width: u32, file: Option<File>) {
         let mut pages = 0;
+        let night = self.gens.night.load(Ordering::Relaxed);
         let tex = file.and_then(|f| self.pdfium.load_pdf_from_reader(f, None).ok()).and_then(|doc| {
             pages = doc.pages().len() as u32;
             let page = doc.pages().get(0).ok()?;
             let scale = width as f32 / page.width().value.max(1.0);
             let ph = (page.height().value * scale).round().clamp(1.0, width as f32 * 2.0) as i32;
-            let image = render(&page, width as i32, ph, 0, 0, width as i32, ph, self.gens.night.load(Ordering::Relaxed))?;
+            let image = render(&page, width as i32, ph, 0, 0, width as i32, ph, night)?;
             Some(self.ctx.load_texture("cover", image, TextureOptions::LINEAR))
         });
-        self.send(Resp::Cover { path, tex, pages });
+        self.send(Resp::Cover { path, night, tex, pages });
     }
 
     fn drop_pages(&mut self, id: DocId) {
@@ -1137,6 +1273,12 @@ impl Worker {
             let p = self.docs.get(&id)?.doc.pages().get(page as PdfPageIndex).ok()?;
             self.pages.push_front(((id, page), p));
             self.pages.truncate(PAGE_CACHE);
+            let mut scans = 0;
+            self.pages.retain(|(_, p)| {
+                let scan = is_scan(p);
+                scans += usize::from(scan);
+                !scan || scans <= SCAN_CACHE
+            });
         }
         self.pages.front().map(|(_, p)| p)
     }
@@ -1180,6 +1322,8 @@ impl Worker {
                 match result {
                     Ok(doc) => {
                         let (sizes, outline) = (sizes_of(&doc), outline_of(&doc));
+                        // A field that is still to be signed has nothing in it.
+                        let signed = doc.signatures().iter().any(|s| !s.bytes().is_empty());
                         let d = Doc {
                             doc,
                             path,
@@ -1188,10 +1332,13 @@ impl Worker {
                             password,
                             stamp,
                             file,
+                            signed,
                             _held: held,
                             undo: Vec::new(),
                             redo: Vec::new(),
                             ocr: HashMap::new(),
+                            letters: HashMap::new(),
+                            lettered: 0,
                             pristine: true,
                             cache_loaded: false,
                             key: None,
@@ -1217,21 +1364,33 @@ impl Worker {
                 self.ocr_queue.retain(|k| k.0 != id);
                 self.text_waiters.retain(|k| k.0 != id);
             }
-            Req::Save { id, path } => {
-                match self.save(id, &path) {
-                    Ok(()) => self.send(Resp::Saved { id, path }),
+            Req::Save { id, path, over } => {
+                match self.save(id, &path, over) {
+                    Ok(true) => self.send(Resp::Saved { id, path }),
+                    Ok(false) => self.send(Resp::Signed { id }),
                     Err(error) => self.send(Resp::SaveFailed { id, error }),
                 }
+                self.send(Resp::JobDone);
             }
             Req::Copy { id, from, to } => self.copy(id, from, to),
-            Req::Edit { id, edit } => self.edit(id, edit),
-            Req::Undo { id } => self.history(id, true),
-            Req::Redo { id } => self.history(id, false),
+            Req::Edit { id, edit } => {
+                self.edit(id, edit);
+                self.send(Resp::EditDone { id });
+            }
+            Req::Undo { id } => {
+                self.history(id, true);
+                self.send(Resp::EditDone { id });
+            }
+            Req::Redo { id } => {
+                self.history(id, false);
+                self.send(Resp::EditDone { id });
+            }
             Req::Extract { id, mut pages, path } => {
                 pages.sort_unstable();
                 pages.dedup();
                 let result = (|| -> Result<(), PdfiumError> {
                     let Some(d) = self.docs.get(&id) else { return Ok(()) };
+                    d.whole()?;
                     let failed = |_: &PdfiumError| shorui_problems::not_made();
                     let mut new = self.pdfium.create_new_pdf().inspect_err(failed)?;
                     let list = pages.iter().map(|p| (p + 1).to_string()).collect::<Vec<_>>().join(",");
@@ -1246,6 +1405,7 @@ impl Worker {
                     },
                     Err(e) => Resp::Notice { text: format!("Can't extract. {}", explain(&e)), error: true },
                 });
+                self.send(Resp::JobDone);
             }
             #[cfg(windows)]
             Req::Print { id, job } => {
@@ -1272,6 +1432,7 @@ impl Worker {
                     Ok(count) => Resp::Notice { text: format!("Sent {count} pages to the printer."), error: false },
                     Err(e) => Resp::Notice { text: format!("Can't print. {e}"), error: true },
                 });
+                self.send(Resp::JobDone);
             }
             Req::Call(f) => f.run(self),
             Req::Cover { path, width } => {
@@ -1288,6 +1449,7 @@ impl Worker {
                     // Everything read by the old engine goes; pages are read again on demand.
                     for d in self.docs.values_mut() {
                         d.ocr.clear();
+                        d.forget_letters();
                         d.cache_loaded = false;
                     }
                     self.texts.clear();
@@ -1302,23 +1464,17 @@ impl Worker {
     }
 
     /// Writes the document to a file. The whole PDF is made first and then swapped in, so a
-    /// failed save never leaves half of one.
-    fn save(&mut self, id: DocId, path: &Path) -> Result<(), String> {
+    /// failed save never leaves half of one. False if it would break a signature and wasn't done (see `over`).
+    fn save(&mut self, id: DocId, path: &Path, over: bool) -> Result<bool, String> {
         let d = self.docs.get(&id).ok_or("It isn't open any more.")?;
         let own = path == d.path;
         if own && std::fs::metadata(path).is_ok_and(|m| stamp_of(&m) != d.stamp) {
             return Err("Another program changed this file after you opened it. Save as keeps both.".into());
         }
-        if let Some((mut f, stamp)) = d.file.as_ref().and_then(|(f, s)| Some((f.try_clone().ok()?, *s))) {
-            // Most of a big file is still only on the disk: it has to be there, and be the same.
-            let same = f.metadata().is_ok_and(|m| stamp_of(&m) == stamp)
-                && f.seek(SeekFrom::End(-1)).is_ok()
-                && f.read_exact(&mut [0]).is_ok();
-            if !same {
-                shorui_problems::not_made();
-                return Err("The file you opened has changed or can't be reached, so a copy would have holes.".into());
-            }
+        if own && d.signed && !over {
+            return Ok(false);
         }
+        d.whole().map_err(|e| explain(&e))?;
         let failed = |_: &PdfiumError| shorui_problems::not_made();
         let bytes = d.doc.save_to_bytes().inspect_err(failed).map_err(|e| explain(&e))?;
         let from = d.path.clone();
@@ -1337,8 +1493,10 @@ impl Worker {
         if let Some(d) = self.docs.get_mut(&id) {
             d.path = path.to_path_buf();
             d.stamp = std::fs::metadata(path).map(|m| stamp_of(&m)).unwrap_or_default();
+            // Its signature doesn't count any more, so there is nothing left to ask about.
+            d.signed = false;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Opens a document's own saved bytes.
@@ -1368,7 +1526,9 @@ impl Worker {
 
     /// The whole document as bytes, for an undo point.
     fn snapshot(&self, id: DocId) -> Result<Vec<u8>, PdfiumError> {
-        self.docs.get(&id).ok_or(PdfiumError::PageIndexOutOfBounds)?.doc.save_to_bytes()
+        let d = self.docs.get(&id).ok_or(PdfiumError::PageIndexOutOfBounds)?;
+        d.whole()?;
+        d.doc.save_to_bytes()
     }
 
     /// Applies a user edit and records how to undo it.
@@ -1400,9 +1560,16 @@ impl Worker {
             }
             Edit::Markup { kind, from, to, color } => {
                 // Line rectangles come from the cached page text, converted to page space.
-                let mut specs = Vec::new();
+                let (mut specs, mut unread) = (Vec::new(), 0);
                 for page in from.0..=to.0.min(pages_len.saturating_sub(1)) {
-                    let Some(text) = self.text(id, page) else { continue };
+                    let text = match self.page_text(id, page, false) {
+                        Some(Text::Ready(text)) => text,
+                        Some(Text::Reading) => {
+                            unread += 1;
+                            continue;
+                        }
+                        None => continue,
+                    };
                     if text.boxes.is_empty() {
                         continue;
                     }
@@ -1417,6 +1584,15 @@ impl Worker {
                         specs.push(AnnotSpec::Markup { page, kind, rects, color });
                     }
                 }
+                if unread > 0 {
+                    // A part of it would look like all of it.
+                    let text = if unread == 1 {
+                        "Nothing was marked, as 1 of these pages is still being read. Try again in a moment.".into()
+                    } else {
+                        format!("Nothing was marked, as {unread} of these pages are still being read. Try again in a moment.")
+                    };
+                    return self.send(Resp::Notice { text, error: true });
+                }
                 if specs.is_empty() {
                     return;
                 }
@@ -1428,12 +1604,12 @@ impl Worker {
                 (note, self.run_step(id, Step::AddAnnots(specs)))
             }
             Edit::Note { page, at, text } => {
-                let Some(t) = self.text(id, page) else { return };
+                let Some(t) = self.text(id, page) else { return self.send(Resp::EditFailed { error: UNREADABLE.into() }) };
                 let (x, y) = t.to_page(at[0], at[1]);
                 ("Note added.", self.run_step(id, Step::AddAnnots(vec![AnnotSpec::Note { page, at: [x, y], text }])))
             }
             Edit::Ink { page, points, color, width } => {
-                let Some(t) = self.text(id, page) else { return };
+                let Some(t) = self.text(id, page) else { return self.send(Resp::EditFailed { error: UNREADABLE.into() }) };
                 let points: Vec<[f32; 2]> = points.iter().map(|p| t.to_page(p[0], p[1])).map(|(x, y)| [x, y]).collect();
                 if points.len() < 2 {
                     return;
@@ -1562,7 +1738,7 @@ impl Worker {
                     };
                     p.set_rotation(next);
                 }
-                Ok((Step::Rotate { pages, clockwise: !clockwise }, Changed::All))
+                Ok((Step::Rotate { pages, clockwise: !clockwise }, Changed::Turned))
             }
             Step::Moves(moves) => {
                 let d = self.docs.get(&id).ok_or(missing)?;
@@ -1625,21 +1801,23 @@ impl Worker {
         self.drop_pages(id);
         let Some(d) = self.docs.get_mut(&id) else { return };
         d.epoch += 1;
-        if matches!(changed, Changed::All) {
+        let all = !matches!(changed, Changed::Pages(_));
+        if all {
             // Pages may have moved, so recognised text no longer lines up with page numbers.
             d.ocr.clear();
+            d.forget_letters();
             d.layout += 1;
             d.pristine = false;
             self.copying.take_if(|c| c.id == id);
         }
-        let all = matches!(changed, Changed::All);
         let resp = Resp::Edited {
             id,
             epoch: d.epoch,
             sizes: if all { sizes_of(&d.doc) } else { Vec::new() },
             outline: if all { outline_of(&d.doc) } else { Vec::new() },
+            moved: matches!(changed, Changed::All),
             pages: match changed {
-                Changed::All => None,
+                Changed::All | Changed::Turned => None,
                 Changed::Pages(p) => Some(p),
             },
             note,
@@ -1663,7 +1841,7 @@ impl Worker {
         let Some(image) = render(page, pw, ph, x0, y0, w, h, night) else { return };
         let bytes = (w * h * 4) as usize;
         let tex = self.ctx.load_texture("tile", image, TextureOptions::LINEAR);
-        self.send(Resp::Tile { id: j.id, epoch, page: j.page, scale: j.scale, tx: j.tx, ty: j.ty, tex, bytes });
+        self.send(Resp::Tile { id: j.id, epoch, night, page: j.page, scale: j.scale, tx: j.tx, ty: j.ty, tex, bytes });
     }
 
     fn thumb(&mut self, j: ThumbJob) {
@@ -1675,7 +1853,7 @@ impl Worker {
         let ph = (page.height().value * scale).round().clamp(1.0, 4096.0) as i32;
         let Some(image) = render(page, pw, ph, 0, 0, pw, ph, night) else { return };
         let tex = self.ctx.load_texture("thumb", image, TextureOptions::LINEAR);
-        self.send(Resp::Thumb { id: j.id, epoch, page: j.page, tex });
+        self.send(Resp::Thumb { id: j.id, epoch, night, page: j.page, tex });
     }
 }
 
@@ -1724,4 +1902,338 @@ fn render(page: &PdfPage<'static>, pw: i32, ph: i32, x0: i32, y0: i32, w: i32, h
         to_night(&mut raw);
     }
     Some(ColorImage::from_rgba_premultiplied([w, h], &raw))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::testing::{self, Page};
+    use std::{
+        sync::{Mutex, MutexGuard, atomic::AtomicU64},
+        time::Duration,
+    };
+
+    /// One worker for all tests, which take turns: PDFium can't do two things at once.
+    struct Desk {
+        turn: MutexGuard<'static, (Sender<Req>, Receiver<Resp>, Arc<Gens>)>,
+        id: DocId,
+        _pdfium: MutexGuard<'static, ()>,
+    }
+
+    /// The next one may use PDFium when the worker is done with it.
+    impl Drop for Desk {
+        fn drop(&mut self) {
+            let _ = self.turn.0.send(Req::Close { id: self.id });
+            let _ = self.turn.0.send(Req::Undo { id: self.id });
+            while self.turn.1.recv_timeout(Duration::from_secs(60)).is_ok_and(|r| !matches!(r, Resp::EditDone { .. })) {}
+        }
+    }
+
+    impl Desk {
+        /// With this file open.
+        fn open(path: &Path) -> Self {
+            type Worker = (Sender<Req>, Receiver<Resp>, Arc<Gens>);
+            static WORKER: OnceLock<Mutex<Worker>> = OnceLock::new();
+            static ID: AtomicU64 = AtomicU64::new(1);
+            testing::folder();
+            let pdfium = testing::turn();
+            let worker = WORKER.get_or_init(|| {
+                let gens = Arc::new(Gens::default());
+                let (req, resp) = spawn(egui::Context::default(), gens.clone(), Kind::Windows);
+                Mutex::new((req, resp, gens))
+            });
+            let desk = Self { turn: worker.lock().unwrap_or_else(|e| e.into_inner()), id: ID.fetch_add(1, Ordering::Relaxed), _pdfium: pdfium };
+            desk.turn.1.try_iter().for_each(drop);
+            desk.turn.2.ocr.store(false, Ordering::Relaxed);
+            desk.ask(Req::Open { id: desk.id, path: path.into(), password: None });
+            desk.until(|r| matches!(r, Resp::Opened { .. }));
+            desk
+        }
+
+        fn ask(&self, req: Req) {
+            self.turn.0.send(req).unwrap();
+        }
+
+        /// The answers up to this one.
+        fn until(&self, last: impl Fn(&Resp) -> bool) -> Vec<Resp> {
+            let mut all = Vec::new();
+            loop {
+                let r = self.turn.1.recv_timeout(Duration::from_secs(60)).expect("the worker doesn't answer");
+                if let Resp::OpenFailed { error, .. } | Resp::Fatal(error) = &r {
+                    panic!("{error}");
+                }
+                all.push(r);
+                if last(all.last().unwrap()) {
+                    return all;
+                }
+            }
+        }
+
+        fn edit(&self, edit: Edit) -> Vec<Resp> {
+            self.ask(Req::Edit { id: self.id, edit });
+            self.until(|r| matches!(r, Resp::EditDone { .. }))
+        }
+    }
+
+    fn failure(all: &[Resp]) -> Option<&str> {
+        all.iter().find_map(|r| match r {
+            Resp::EditFailed { error } | Resp::SaveFailed { error, .. } | Resp::Notice { text: error, error: true } => Some(error.as_str()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn every_change_is_answered_once() {
+        let file = testing::file("answers.pdf", &[Page::Text("one"), Page::Text("two")], false, 0);
+        let d = Desk::open(&file);
+        let color = [1, 2, 3];
+        // Each of them has nothing to change, or can't be done.
+        let nothing = [
+            Edit::Move { pages: vec![0], before: 0 },
+            Edit::Markup { kind: Markup::Highlight, from: (0, 90), to: (0, 95), color },
+            Edit::Ink { page: 0, points: vec![[1.0, 1.0]], color, width: 1.0 },
+            Edit::Delete { pages: vec![0, 1] },
+            Edit::Insert { path: "Z:\\made-up\\gone.pdf".into(), at: 0 },
+            Edit::RemoveAnnot { page: 0, at: [1.0, 1.0] },
+            Edit::Note { page: 9, at: [1.0, 1.0], text: "lost".into() },
+        ];
+        let count = nothing.len();
+        nothing.into_iter().for_each(|edit| d.ask(Req::Edit { id: d.id, edit }));
+        d.ask(Req::Undo { id: d.id });
+        d.ask(Req::Redo { id: d.id });
+        // For one that isn't open any more, too.
+        d.ask(Req::Edit { id: d.id + 1000, edit: Edit::Rotate { pages: vec![0], clockwise: true } });
+        d.ask(Req::Copy { id: d.id, from: (0, 0), to: (0, 2) });
+        let all = d.until(|r| matches!(r, Resp::Copied(_)));
+        assert_eq!(all.iter().filter(|r| matches!(r, Resp::EditDone { .. })).count(), count + 3);
+        // A note that can't be put there is said to be lost.
+        assert!(failure(&all).is_some());
+
+        let done = d.edit(Edit::Rotate { pages: vec![0], clockwise: true });
+        assert!(matches!(done[..], [Resp::Edited { can_undo: true, moved: false, .. }, Resp::EditDone { .. }]));
+        let done = d.edit(Edit::Delete { pages: vec![0] });
+        assert!(matches!(done[..], [Resp::Edited { moved: true, .. }, Resp::EditDone { .. }]));
+    }
+
+    #[test]
+    fn a_signed_pdf_is_saved_over_only_when_asked() {
+        let file = testing::file("signed.pdf", &[Page::Text("agreed")], true, 0);
+        let before = std::fs::read(&file).unwrap();
+        let d = Desk::open(&file);
+        let save = |path: &Path, over| {
+            d.ask(Req::Save { id: d.id, path: path.into(), over });
+            d.until(|r| matches!(r, Resp::JobDone)).swap_remove(0)
+        };
+        d.edit(Edit::Note { page: 0, at: [10.0, 10.0], text: "mine".into() });
+        assert!(matches!(save(&file, false), Resp::Signed { .. }));
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        // Another file isn't the signed one, and is asked about no more than an unsigned one.
+        let copy = testing::folder().join("signed-copy.pdf");
+        assert!(matches!(save(&copy, false), Resp::Saved { .. }));
+        assert!(matches!(save(&copy, false), Resp::Saved { .. }));
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+
+        drop(d);
+        let d = Desk::open(&file);
+        d.ask(Req::Save { id: d.id, path: file.clone(), over: true });
+        assert!(d.until(|r| matches!(r, Resp::JobDone)).iter().any(|r| matches!(r, Resp::Saved { .. })));
+    }
+
+    /// Row 34 of known-faults.md: another program saved over it.
+    #[test]
+    fn a_file_changed_meanwhile_isn_t_written_over() {
+        let file = testing::file("meanwhile.pdf", &[Page::Text("old")], false, 0);
+        let d = Desk::open(&file);
+        d.edit(Edit::Rotate { pages: vec![0], clockwise: true });
+        let theirs = testing::pdf(&[Page::Text("theirs")], false, 100);
+        std::fs::write(&file, &theirs).unwrap();
+        d.ask(Req::Save { id: d.id, path: file.clone(), over: false });
+        let all = d.until(|r| matches!(r, Resp::JobDone));
+        assert!(failure(&all).is_some_and(|e| e.contains("Another program changed this file")));
+        assert_eq!(std::fs::read(&file).unwrap(), theirs);
+    }
+
+    /// Row 71: a big PDF is read from the disk as needed, so it has to be there and be the same.
+    #[test]
+    fn a_big_file_that_changed_makes_no_copy_with_holes() {
+        let pages = [Page::Text("one"), Page::Text("two"), Page::Text("three")];
+        let file = testing::file("big.pdf", &pages, false, IN_MEMORY as usize + 1);
+        let d = Desk::open(&file);
+        d.edit(Edit::Note { page: 0, at: [10.0, 10.0], text: "mine".into() });
+        let to = testing::folder().join("big-part.pdf");
+        let extract = || {
+            d.ask(Req::Extract { id: d.id, pages: vec![0], path: to.clone() });
+            failure(&d.until(|r| matches!(r, Resp::JobDone))).map(str::to_string)
+        };
+        assert_eq!(extract(), None);
+        std::fs::write(&to, b"before").unwrap();
+        // Cut short, as when the drive is pulled out while it is read.
+        std::fs::File::options().write(true).open(&file).unwrap().set_len(1 << 20).unwrap();
+        let holes = |e: Option<&str>| e.is_some_and(|e| e.contains("would have holes"));
+        assert!(holes(extract().as_deref()));
+        assert_eq!(std::fs::read(&to).unwrap(), b"before");
+        d.ask(Req::Save { id: d.id, path: to.clone(), over: false });
+        assert!(holes(failure(&d.until(|r| matches!(r, Resp::JobDone)))));
+        assert_eq!(std::fs::read(&to).unwrap(), b"before");
+        // Edits that keep the whole file for their undo.
+        for edit in [Edit::Delete { pages: vec![1] }, Edit::RemoveAnnot { page: 0, at: [15.0, 15.0] }] {
+            assert!(holes(failure(&d.edit(edit))));
+        }
+        assert!(pages::extract(d.id, vec![0]).is_err_and(|e| e.contains("would have holes")));
+        assert!(pages::bytes(d.id).is_err_and(|e| e.contains("would have holes")));
+        d.ask(Req::Close { id: d.id });
+    }
+
+    /// A page with these letters, each in a box of its own on one line.
+    fn page_of(text: &str) -> PageText {
+        let chars: Vec<char> = text.chars().collect();
+        let boxes = (0..chars.len()).map(|k| [k as f32 * 10.0, 0.0, k as f32 * 10.0 + 9.0, 10.0]).collect();
+        PageText { chars, boxes, marks: Vec::new(), notes: Vec::new(), links: Vec::new(), ocr: false, ocr_checked: true, m: [0.0, 0.0, 1.0, 0.0, 0.0, 1.0] }
+    }
+
+    #[test]
+    fn find_ignores_line_ends() {
+        let hits = |text: &str, query: &str, whole: bool| {
+            let query = normalise(query.chars(), false).into_iter().map(|c| c.0).collect();
+            find(&page_of(text), &SearchJob { id: 0, query, stamp: 0, next: 0, case: false, whole, waiting: false }).len()
+        };
+        assert_eq!(hits("日本\r\n語の本", "日本語", false), 1);
+        assert_eq!(hits("これは、\r\n本です", "は、本", false), 1);
+        for sign in ['\u{2}', '\u{ad}', '\u{fffe}', '\u{ffff}'] {
+            assert_eq!(hits(&format!("an Exam{sign}\r\nple of it"), "example", true), 1, "{sign:?}");
+            assert_eq!(hits(&format!("an exam{sign}ple of it"), "example", true), 1, "{sign:?}");
+        }
+        // Between other words a line end is a space, as before, and a space in Japanese text stays one.
+        assert_eq!(hits("one\r\ntwo", "one two", true), 1);
+        assert_eq!(hits("one\r\ntwo", "onetwo", false), 0);
+        assert_eq!(hits("日本 語", "日本語", false), 0);
+        assert_eq!(hits("日本\r\nabc", "日本 abc", false), 1);
+    }
+
+    pub static EXTRACTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// Every page is read once, however often it is searched, until the pages change.
+    #[test]
+    fn find_reads_each_page_once() {
+        let words: Vec<String> = (0..100).map(|k| format!("Page number{k}")).collect();
+        let mut pages: Vec<_> = words.iter().map(|w| Page::Text(w)).collect();
+        pages[50] = Page::Scan(64);
+        let file = testing::file("find.pdf", &pages, false, 0);
+        let d = Desk::open(&file);
+        d.turn.2.ocr.store(true, Ordering::Relaxed);
+        let result = Some((vec!['O', 'l', 'd'], vec![[0.0, 0.0, 5.0, 5.0]; 3]));
+        d.ask(Req::Ocr { id: d.id, page: 50, epoch: 0, kind: Kind::Windows, result });
+        // The pages with a hit, and how many were read for it.
+        let search = |text: &str, case| {
+            let before = EXTRACTED.load(Ordering::Relaxed);
+            d.ask(Req::Search { id: d.id, query: text.into(), stamp: u64::MAX, case, whole: false });
+            let all = d.until(|r| matches!(r, Resp::SearchDone { .. }));
+            let hits: Vec<u32> = all.iter().filter_map(|r| if let Resp::Hits { page, .. } = r { Some(*page) } else { None }).collect();
+            (hits, EXTRACTED.load(Ordering::Relaxed) - before)
+        };
+        assert_eq!(search("nowhere", false), (vec![], 100));
+        assert_eq!(search("not there", false), (vec![], 0));
+        assert_eq!(search("NUMBER42", false).0, [42]);
+        assert_eq!(search("NUMBER42", true), (vec![], 0));
+        assert_eq!(search("old", false).0, [50]);
+        // Marks change no letters. Moved pages do.
+        d.edit(Edit::Note { page: 3, at: [10.0, 10.0], text: "mine".into() });
+        assert_eq!(search("not there", false), (vec![], 0));
+        d.edit(Edit::Delete { pages: vec![0] });
+        d.turn.2.ocr.store(false, Ordering::Relaxed);
+        assert_eq!(search("number42", false).0, [41]);
+        // Another engine may read other letters.
+        d.ask(Req::OcrEngine(Kind::Latin));
+        d.ask(Req::OcrEngine(Kind::Windows));
+        assert_eq!(search("not there", false), (vec![], 99));
+    }
+
+    /// Pages of text all stay open, and only the last few scans.
+    #[test]
+    fn few_scans_stay_open() {
+        let mut kinds = vec![Page::Text("words"); 12];
+        kinds.extend([Page::Scan(1500); 12]);
+        let file = testing::file("mixed.pdf", &kinds, false, 0);
+        let d = Desk::open(&file);
+        let open = || {
+            let id = d.id;
+            let mut all: Vec<u32> = pages::call(move |w| w.pages.iter().filter(|(k, _)| k.0 == id).map(|(k, _)| k.1).collect()).unwrap();
+            all.sort();
+            all
+        };
+        for page in 0..24 {
+            d.ask(Req::Tile { id: d.id, page, scale: 0.2, tx: 0, ty: 0, stamp: u64::MAX });
+            d.until(|r| matches!(r, Resp::Tile { .. }));
+        }
+        assert_eq!(open(), (0..12).chain(24 - SCAN_CACHE as u32..24).collect::<Vec<_>>());
+        // A search leaves them open, and none of its own.
+        d.ask(Req::Search { id: d.id, query: "words".into(), stamp: u64::MAX, case: false, whole: false });
+        d.until(|r| matches!(r, Resp::SearchDone { .. }));
+        assert_eq!(open().len(), 12 + SCAN_CACHE - 1);
+    }
+
+    #[test]
+    fn copied_words_are_whole() {
+        let chars = |t: &str| t.chars().collect::<Vec<_>>();
+        assert_eq!(copied(&chars("an exam\u{2}\r\nple\r\nof it")), "an example\r\nof it");
+        assert_eq!(copied(&chars("exam\u{fffe}ple")), "example");
+        assert!(!copied(&chars("a\u{2}\u{ffff}\r\nb\u{2}")).contains(|c: char| c.is_control() && c != '\r' && c != '\n'));
+    }
+
+    #[test]
+    fn a_highlight_waits_for_scans_to_be_read() {
+        let file = testing::file("scans.pdf", &[Page::Text("read"), Page::Scan(64), Page::Scan(64)], false, 0);
+        let d = Desk::open(&file);
+        d.turn.2.ocr.store(true, Ordering::Relaxed);
+        let mark = || d.edit(Edit::Markup { kind: Markup::Highlight, from: (0, 0), to: (2, u32::MAX), color: [1, 2, 3] });
+        // As the OCR thread says it. The first page is read already.
+        let read = |page| {
+            let result = Some((vec!['o', 'l', 'd'], vec![[0.0, 0.0, 5.0, 5.0]; 3]));
+            d.ask(Req::Ocr { id: d.id, page, epoch: 0, kind: Kind::Windows, result });
+        };
+        read(1);
+        let all = mark();
+        assert!(failure(&all).is_some_and(|e| e.contains("1 of these pages is still being read")));
+        assert!(!all.iter().any(|r| matches!(r, Resp::Edited { .. })));
+        read(2);
+        assert!(matches!(&mark()[..], [Resp::Edited { pages: Some(p), .. }, Resp::EditDone { .. }] if *p == [0, 1, 2]));
+    }
+
+    /// The text of a scan is kept for the file it was read from, not for the one another program put there.
+    #[test]
+    fn a_changed_file_gets_no_kept_text() {
+        let file = testing::file("scan.pdf", &[Page::Scan(64)], false, 0);
+        let kept = |path: &Path| ocr::cache_load(&ocr::file_key(path).unwrap(), Kind::Windows).len();
+        let read = |d: &Desk| {
+            // As the OCR thread says it.
+            let result = Some((vec!['o', 'l', 'd'], vec![[0.0, 0.0, 5.0, 5.0]; 3]));
+            d.ask(Req::Ocr { id: d.id, page: 0, epoch: 0, kind: Kind::Windows, result });
+            d.ask(Req::Copy { id: d.id, from: (0, 0), to: (0, 2) });
+            d.until(|r| matches!(r, Resp::Copied(_)));
+        };
+        let d = Desk::open(&file);
+        std::fs::write(&file, testing::pdf(&[Page::Scan(80)], false, 0)).unwrap();
+        read(&d);
+        assert_eq!(kept(&file), 0);
+        drop(d);
+        let d = Desk::open(&file);
+        read(&d);
+        assert_eq!(kept(&file), 1);
+    }
+
+    #[test]
+    fn every_job_is_answered_once() {
+        let file = testing::file("jobs.pdf", &[Page::Text("one"), Page::Text("two")], false, 0);
+        let d = Desk::open(&file);
+        let to = |name: &str| testing::folder().join(name);
+        d.ask(Req::Save { id: d.id, path: to("jobs-copy.pdf"), over: false });
+        d.ask(Req::Save { id: d.id, path: to("no-such-folder").join("copy.pdf"), over: false });
+        d.ask(Req::Extract { id: d.id, pages: vec![1], path: to("jobs-pages.pdf") });
+        d.ask(Req::Print { id: d.id + 1000, job: crate::print::Job::File { printer: "none".into(), output: to("none"), pages: 1 } });
+        d.ask(Req::Copy { id: d.id, from: (0, 0), to: (0, 2) });
+        let all = d.until(|r| matches!(r, Resp::Copied(_)));
+        assert_eq!(all.iter().filter(|r| matches!(r, Resp::JobDone)).count(), 4);
+        assert!(all.iter().any(|r| matches!(r, Resp::Copied(t) if t == "one")));
+        assert_eq!(std::fs::read(to("jobs-pages.pdf")).unwrap()[..5], *b"%PDF-");
+    }
 }

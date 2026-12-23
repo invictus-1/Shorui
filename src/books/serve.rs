@@ -46,8 +46,14 @@ pub enum Wish {
     Link(String),
     /// Save these notes as a text file with this name.
     SaveNotes(String, String),
-    /// Save this file of ours (or print it) under this name.
-    SaveFile { file: PathBuf, name: String, print: bool },
+    /// Save this file of ours (or print it) under this name. `of` is the book it was made from.
+    SaveFile {
+        file: PathBuf,
+        #[cfg(windows)]
+        of: PathBuf,
+        name: String,
+        print: bool,
+    },
     /// Ask for a PDF and put it in before this page of the open one.
     Insert(u32),
     /// Open this PDF in a tab.
@@ -128,8 +134,10 @@ impl Shared {
     }
 
     /// A file that is to leave Shorui, written by `make`. The last one isn't needed any more, but one
-    /// of another window may still wait for its place. `make` says how its name ends.
-    fn hand_out(&self, name: &str, print: bool, make: impl FnOnce(&std::path::Path) -> Result<&'static str, String>) -> Result<(), String> {
+    /// of another window may still wait for its place. `make` says how its name ends. `of` is the book
+    /// it is made from.
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    fn hand_out(&self, name: &str, of: &std::path::Path, print: bool, make: impl FnOnce(&std::path::Path) -> Result<&'static str, String>) -> Result<(), String> {
         let dir = self.library.out();
         std::fs::create_dir_all(&dir).inspect_err(shorui_problems::not_saved).map_err(|e| e.to_string())?;
         for f in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
@@ -140,7 +148,13 @@ impl Shared {
         let file = self.out_file();
         let _ = std::fs::remove_file(&file);
         let ending = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make(&file))).unwrap_or(Err(book::DAMAGED.into())).inspect_err(no_copy)?;
-        self.wish(Wish::SaveFile { file, name: format!("{name}.{ending}"), print });
+        self.wish(Wish::SaveFile {
+            file,
+            #[cfg(windows)]
+            of: of.into(),
+            name: format!("{name}.{ending}"),
+            print,
+        });
         Ok(())
     }
 
@@ -547,7 +561,7 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
         "book-copy" => {
             let e = lib.find(id).ok_or(book::GONE)?;
             let (b, edits) = s.book(id)?;
-            let done = s.hand_out(&e.title, false, |to| edits.save(&b, &e.path, &e.format, &lib.drawn(), to));
+            let done = s.hand_out(&e.title, &e.path, false, |to| edits.save(&b, &e.path, &e.format, &lib.drawn(), to));
             let _ = std::fs::remove_dir_all(lib.drawn());
             done.map(|_| Value::Null)
         }
@@ -560,11 +574,11 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
         }
         "pdf-text" | "pdf-find" | "pdf-edit" | "pdf-undo" | "pdf-redo" | "pdf-keep" => s.pdf(id)?.ask(what, v),
         "pdf-copy" => {
-            let name = lib.find(id).map(|e| e.title).unwrap_or_default();
+            let (name, of) = lib.find(id).map(|e| (e.title, e.path)).unwrap_or_default();
             let part = if v["pages"].is_array() { " (pages)" } else { "" };
             let bytes = s.pdf(id)?.copy(v).inspect_err(no_copy)?;
             let make = |to: &std::path::Path| std::fs::write(to, &bytes).map(|_| "pdf").map_err(|e| format!("There is no room for the copy: {e}"));
-            s.hand_out(&format!("{name}{part}"), v["print"] == true, make).map(|_| Value::Null)
+            s.hand_out(&format!("{name}{part}"), &of, v["print"] == true, make).map(|_| Value::Null)
         }
         // Back to the file as it was.
         "forget" => s.pdf(id)?.forget().map(|_| Value::Null),
@@ -716,7 +730,7 @@ mod tests {
         let old = s.library.out().join("out");
         std::fs::write(&old, "from last week").unwrap();
         std::fs::File::options().write(true).open(&old).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7 * 86_400)).unwrap();
-        s.hand_out("a", false, |to| std::fs::write(to, "mine").map(|_| "txt").map_err(|e| e.to_string())).unwrap();
+        s.hand_out("a", &dir, false, |to| std::fs::write(to, "mine").map(|_| "txt").map_err(|e| e.to_string())).unwrap();
         assert!(std::fs::read(&other).unwrap() == b"of the other window" && !old.exists());
         assert_eq!(std::fs::read(s.out_file()).unwrap(), b"mine");
         let _ = std::fs::remove_dir_all(dir);
@@ -807,8 +821,8 @@ mod tests {
             delete(&s, &ids[0], 0);
             let edited = s.library.edited(&ids[0], "pdf").unwrap();
             assert!(!edited.exists());
-            // What the end of Shorui does.
-            s.keep().unwrap();
+            // What the end of Shorui does, and that of Windows.
+            assert!(crate::books::keep(&s).recv_timeout(Duration::from_secs(20)).is_err());
             assert!(edited.is_file());
             let (again, ..) = (Shared::new(dir.join("books"), |_| ()),);
             assert_eq!(pages(open(&again, &ids[0]).unwrap()), 2);

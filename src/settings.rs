@@ -81,6 +81,15 @@ pub struct Settings {
     unread: bool,
     // A later click can return an explicit choice to its default while the file is still busy.
     touched: std::collections::HashSet<&'static str>,
+    /// As they were when this window last read or wrote them. What is still the same wasn't changed here. Not saved.
+    base: Option<Box<Settings>>,
+}
+
+/// Does something with every choice that is kept, but not with the files.
+macro_rules! each {
+    ($do:ident) => {
+        $do!(open_zoom, sidebar, auto_update, highlight, last_check, update_found, update_later, restore_session, two_page, editing, ocr, ocr_engine, night, books, window)
+    };
 }
 
 impl Default for Settings {
@@ -104,6 +113,7 @@ impl Default for Settings {
             loaded: now(),
             unread: false,
             touched: Default::default(),
+            base: None,
         }
     }
 }
@@ -140,7 +150,13 @@ impl Settings {
             }
             _ => {}
         }
+        s.keep_base();
         s
+    }
+
+    fn keep_base(&mut self) {
+        self.base = None;
+        self.base = Some(Box::new(self.clone()));
     }
 
     fn remember_changes(&mut self) {
@@ -148,18 +164,19 @@ impl Settings {
         macro_rules! watch {
             ($($f:ident),*) => { $(if self.$f != d.$f { self.touched.insert(stringify!($f)); })* };
         }
-        watch!(open_zoom, sidebar, auto_update, highlight, last_check, update_found, update_later, restore_session);
-        watch!(two_page, editing, ocr, ocr_engine, night, books, window, session);
+        each!(watch);
+        watch!(session);
     }
 
     /// The real settings, read late: they count, except where this window changed something.
     fn fill_in(&mut self, real: Settings) {
         let d = Settings::default();
+        self.base = Some(Box::new(real.clone()));
         macro_rules! keep {
             ($($f:ident),*) => { $(if self.$f == d.$f && !self.touched.contains(stringify!($f)) { self.$f = real.$f.clone(); })* };
         }
-        keep!(open_zoom, sidebar, auto_update, highlight, last_check, update_found, update_later, restore_session);
-        keep!(two_page, editing, ocr, ocr_engine, night, books, window, session);
+        each!(keep);
+        keep!(session);
         // This window's files are the newest: the real list goes after them.
         for r in real.recent {
             if !self.recent.iter().any(|o| o.path == r.path) {
@@ -233,18 +250,44 @@ impl Settings {
         }
     }
 
-    /// Takes in what another Shorui window saved meanwhile: files it opened, and the remembered
-    /// tabs unless they are this window's to remember.
-    fn take_in(&mut self, other: Settings) {
-        for r in other.recent {
+    /// Takes in what another Shorui window saved meanwhile: files it opened, where it left them, and the
+    /// remembered tabs unless they are this window's to remember. Gives back what to write: the other's choices,
+    /// except where this window changed one. Those on the screen here stay as they are.
+    fn take_in(&mut self, other: Settings) -> Settings {
+        let base = self.base.take();
+        let before = |path: &Path| base.as_ref().and_then(|b| b.recent.iter().find(|r| r.path == path));
+        for r in &mut self.recent {
+            let (Some(theirs), Some(before)) = (other.recent.iter().find(|o| o.path == r.path), before(&r.path)) else { continue };
+            let place = |r: &Recent| (r.page, r.zoom, r.pages);
+            // Changed in both windows: this one is the last to say.
+            if place(r) == place(before) {
+                (r.page, r.zoom, r.pages) = place(theirs);
+            }
+            if r.pinned == before.pinned {
+                r.pinned = theirs.pinned;
+            }
+            r.opened = r.opened.max(theirs.opened);
+        }
+        // Taken off the list there, and not opened here since.
+        self.recent.retain(|r| before(&r.path) != Some(r) || other.recent.iter().any(|o| o.path == r.path));
+        for r in &other.recent {
             if r.opened > self.loaded && !self.recent.iter().any(|o| o.path == r.path) {
                 let at = self.recent.iter().position(|o| o.opened < r.opened).unwrap_or(self.recent.len());
-                self.recent.insert(at, r);
+                self.recent.insert(at, r.clone());
             }
         }
         if !self.first {
-            self.session = other.session;
+            self.session = other.session.clone();
         }
+        let mut out = self.clone();
+        if let Some(base) = &base {
+            macro_rules! theirs {
+                ($($f:ident),*) => { $(if self.$f == base.$f { out.$f = other.$f.clone(); })* };
+            }
+            each!(theirs);
+        }
+        self.base = base;
+        out
     }
 
     /// Takes files off the recent list, for good.
@@ -275,32 +318,32 @@ impl Settings {
         }
         let other = Self::load_from(p);
         if other.unread { return; }
-        if p.exists() { self.take_in(other); }
+        let out = if p.exists() { self.take_in(other) } else { self.clone() };
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let zoom = match self.open_zoom {
+        let zoom = match out.open_zoom {
             OpenZoom::FitWidth => "fit_width",
             OpenZoom::FitPage => "fit_page",
             OpenZoom::Actual => "actual",
         };
         let text = format!(
             "open_zoom={zoom}\nsidebar={}\nauto_update={}\nhighlight={}\nlast_check={}\n",
-            self.sidebar, self.auto_update, self.highlight, self.last_check
+            out.sidebar, out.auto_update, out.highlight, out.last_check
         );
         let mut text = text;
-        text += &format!("restore_session={}\ntwo_page={}\nediting={}\nocr={}\n", self.restore_session, self.two_page, self.editing, self.ocr);
-        text += &format!("ocr_engine={}\nnight={}\nbooks={}\n", self.ocr_engine.key(), self.night, self.books);
-        if let Some(ver) = &self.update_found {
+        text += &format!("restore_session={}\ntwo_page={}\nediting={}\nocr={}\n", out.restore_session, out.two_page, out.editing, out.ocr);
+        text += &format!("ocr_engine={}\nnight={}\nbooks={}\n", out.ocr_engine.key(), out.night, out.books);
+        if let Some(ver) = &out.update_found {
             text += &format!("update_found={ver}\n");
         }
-        if let Some((ver, until)) = &self.update_later {
+        if let Some((ver, until)) = &out.update_later {
             text += &format!("update_later={ver}|{until}\n");
         }
-        if let Some(w) = self.window {
+        if let Some(w) = out.window {
             text += &format!("window={}\n", w.to_setting());
         }
-        for r in &self.recent {
+        for r in &out.recent {
             text += &format!(
                 "recent={}|{}|{}|{}|{}|{}\n",
                 r.path.display(),
@@ -311,11 +354,12 @@ impl Settings {
                 if r.pinned { 1 } else { 0 }
             );
         }
-        for (path, page, zoom) in &self.session {
+        for (path, page, zoom) in &out.session {
             text += &format!("session={}|{page}|{zoom}\n", path.display());
         }
-        if let Err(e) = write_safely(p, text.as_bytes(), None) {
-            note(Problem::SettingsSave, &e);
+        match write_safely(p, text.as_bytes(), None) {
+            Ok(()) => self.keep_base(),
+            Err(e) => note(Problem::SettingsSave, &e),
         }
     }
 
@@ -544,6 +588,40 @@ mod tests {
         ours.session.clear();
         ours.take_in(Settings { session: vec![("c".into(), 1, 1.0)], ..Default::default() });
         assert!(ours.session.is_empty());
+    }
+
+    /// Each window writes only what it changed itself.
+    #[test]
+    fn two_windows_keep_each_other_s_changes() {
+        let dir = std::env::temp_dir().join(format!("shorui-windows-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("settings.txt");
+        std::fs::write(&p, "highlight=0\nrecent=C:\\made-up\\atlas.pdf|3|1|300|100|0\nrecent=C:\\made-up\\old.pdf|1|1|2|90|0\n").unwrap();
+        let (mut a, mut b) = (Settings::load_from(&p), Settings::load_from(&p));
+        let atlas = Path::new("C:\\made-up\\atlas.pdf");
+        a.note_place(atlas, 200, 1.5, 300);
+        a.recent[0].pinned = true;
+        a.highlight = 2;
+        a.forget(|r| r.path.ends_with("old.pdf"));
+        a.save_to(&p);
+        b.night = true;
+        b.save_to(&p);
+        // A second time: nothing of A's was taken for B's.
+        b.save_to(&p);
+        let after = Settings::load_from(&p);
+        assert!(after.highlight == 2 && after.night);
+        assert_eq!(after.place(atlas), Some((200, 1.5)));
+        assert!(after.recent.len() == 1 && after.recent[0].pinned);
+        // What is on B's screen doesn't change by itself.
+        assert_eq!(b.highlight, 0);
+        // Back to what it was at first is a change too.
+        a.highlight = 0;
+        a.save_to(&p);
+        b.note_place(atlas, 7, 1.0, 300);
+        b.save_to(&p);
+        let after = Settings::load_from(&p);
+        assert!(after.highlight == 0 && after.night && after.place(atlas) == Some((7, 1.0)));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

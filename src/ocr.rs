@@ -22,7 +22,7 @@ use windows::{
     Storage::Streams::DataWriter,
 };
 
-use crate::render::{DocId, Req};
+use crate::render::{DocId, Req, cjk};
 
 /// Lines of recognised characters, each with its box in image pixels: x0, y0, x1, y1.
 pub type Lines = Vec<Vec<(char, [f32; 4])>>;
@@ -109,25 +109,29 @@ impl Engine for Windows {
             let mut out = Vec::new();
             for word in line.Words().ok()? {
                 let (Ok(text), Ok(r)) = (word.Text(), word.BoundingRect()) else { continue };
-                let text = text.to_string();
-                if !out.is_empty() {
-                    out.push((' ', [0.0; 4]));
-                }
-                // The engine gives one box per word: share it out evenly between the letters.
-                let n = text.chars().count().max(1) as f32;
-                let (x0, x1) = (r.X * back, (r.X + r.Width) * back);
-                let (y0, y1) = (r.Y * back, (r.Y + r.Height) * back);
-                for (i, c) in text.chars().enumerate() {
-                    let a = x0 + (x1 - x0) * i as f32 / n;
-                    let b = x0 + (x1 - x0) * (i + 1) as f32 / n;
-                    out.push((c, [a, y0, b, y1]));
-                }
+                add_word(&mut out, &text.to_string(), [r.X * back, r.Y * back, (r.X + r.Width) * back, (r.Y + r.Height) * back]);
             }
             if !out.is_empty() {
                 lines.push(out);
             }
         }
         Some(lines)
+    }
+}
+
+/// Puts a word at the end of a line, after a space. Windows takes Japanese and Chinese apart, mostly letter by
+/// letter: no space goes between those.
+fn add_word(line: &mut Vec<(char, [f32; 4])>, text: &str, [x0, y0, x1, y1]: [f32; 4]) {
+    let joined = line.last().is_some_and(|l| cjk(l.0)) && text.chars().next().is_some_and(cjk);
+    if !line.is_empty() && !joined {
+        line.push((' ', [0.0; 4]));
+    }
+    // The engine gives one box per word: share it out evenly between the letters.
+    let n = text.chars().count().max(1) as f32;
+    for (i, c) in text.chars().enumerate() {
+        let a = x0 + (x1 - x0) * i as f32 / n;
+        let b = x0 + (x1 - x0) * (i + 1) as f32 / n;
+        line.push((c, [a, y0, b, y1]));
     }
 }
 
@@ -299,7 +303,9 @@ pub fn file_key(path: &Path) -> Option<String> {
 }
 
 fn cache_path(key: &str, kind: Kind) -> PathBuf {
-    data_dir().join("ocr-cache").join(format!("{key}-{}.bin", kind.key()))
+    // Windows' engine wrote "windows" up to 1.5.1. Those texts have a space after every Japanese letter: they are read again.
+    let mark = if kind == Kind::Windows { "windows2" } else { kind.key() };
+    data_dir().join("ocr-cache").join(format!("{key}-{mark}.bin"))
 }
 
 /// Every page recognised earlier for this file by this engine.
@@ -375,5 +381,34 @@ pub fn cache_trim() {
         // every start take all the others.
         let _ = crate::cache_guard::remove_scan(&path);
         total -= len;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn japanese_words_have_no_spaces() {
+        let line = |words: &[&str]| {
+            let mut out = Vec::new();
+            words.iter().enumerate().for_each(|(k, w)| add_word(&mut out, w, [k as f32 * 20.0, 0.0, k as f32 * 20.0 + 10.0, 10.0]));
+            out
+        };
+        let text = |words: &[&str]| line(words).into_iter().map(|c| c.0).collect::<String>();
+        assert_eq!(text(&["日", "本", "語", "を", "、", "読む"]), "日本語を、読む");
+        assert_eq!(text(&["two", "words"]), "two words");
+        assert_eq!(text(&["日本", "PDF", "語"]), "日本 PDF 語");
+        assert_eq!(line(&["ab"])[1].1, [5.0, 0.0, 10.0, 10.0]);
+    }
+
+    /// What the setup may remove has to know every name the cache uses.
+    #[test]
+    fn kept_text_can_be_removed() {
+        let key = "0".repeat(32);
+        for kind in [Kind::Windows, Kind::Latin, Kind::Cjk] {
+            assert!(crate::cache_guard::scan_name(&cache_path(&key, kind)));
+        }
+        assert!(crate::cache_guard::scan_name(&cache_path(&key, Kind::Latin).with_file_name(format!("{key}-windows.bin"))));
     }
 }

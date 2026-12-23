@@ -645,6 +645,7 @@ mod tests {
     /// All in one: PDFium can't do two things at once.
     #[test]
     fn a_small_pdf() {
+        let _turn = crate::testing::turn();
         let dir = std::env::temp_dir().join("shorui-test-from-pdf");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("small.pdf");

@@ -24,7 +24,7 @@ pub fn scan_name(path: &Path) -> bool {
     let Some((id, end)) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.split_once('-')) else {
         return false;
     };
-    matches!(end, "windows.bin" | "latin.bin" | "cjk.bin") && id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+    matches!(end, "windows.bin" | "windows2.bin" | "latin.bin" | "cjk.bin") && id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// A scan cache as `ocr::cache_store` writes it: the mark, then one record for each page (its number, how many
@@ -224,6 +224,14 @@ fn matches_engine(name: &str, data: &[u8]) -> bool {
             .any(|&(_, n, len, hash)| n == name && len == data.len() as u64 && format!("{:x}", Sha256::digest(data)) == hash)
 }
 
+/// What versions before 1.5.0 could leave there: an empty note "remove", and a download that wasn't finished.
+fn old_leftover(name: &str, data: &[u8]) -> bool {
+    match name.strip_suffix(".part") {
+        Some(zip) => MODELS.iter().any(|m| m.0 == zip) && b"PK\x03\x04".starts_with(&data[..data.len().min(4)]),
+        None => name == "remove" && data.is_empty(),
+    }
+}
+
 /// Why a file of the engine stayed.
 #[derive(Debug, PartialEq)]
 enum Kept {
@@ -250,7 +258,7 @@ fn discard(dir: &Path, name: &str) -> Result<(), Kept> {
     }
     let mut data = Vec::new();
     (&f).take(m.len() + 1).read_to_end(&mut data).map_err(|_| Kept::Other)?;
-    if !matches_engine(name, &data) {
+    if !matches_engine(name, &data) && !old_leftover(name, &data) {
         return Err(Kept::Other);
     }
     let info = FILE_DISPOSITION_INFO { DeleteFile: true };
@@ -276,6 +284,10 @@ pub fn engines(dir: &Path, retry: bool) -> bool {
     let marks = MARKS.iter().map(|m| m.0).filter(|n| *n != flag);
     for name in marks.chain(MODELS.iter().map(|m| m.1)) {
         busy |= discard(dir, name) == Err(Kept::Busy);
+    }
+    let _ = discard(dir, "remove");
+    for (mark, _) in MARKS.iter().filter(|m| m.0 != flag) {
+        let _ = discard(dir, &mark.replace(".ok", ".part"));
     }
     if retry && busy {
         // Written whole or not at all, beside the old one if there is one: a note cut short is still taken.
@@ -307,6 +319,24 @@ fn the_engine_inventory_is_exact() {
     assert!(!matches_engine(&format!("{name}.old"), hash.as_bytes()));
     assert!(!matches_engine("MODELS-cjk.txt", &[b'x'; 365]));
     assert!(!matches_engine("remove", b""));
+}
+
+#[test]
+fn what_old_versions_left_goes_too() {
+    let root = std::env::temp_dir().join(format!("shorui-old-engine-{}", std::process::id()));
+    let dir = root.join("Shorui").join("ocr");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("remove"), "").unwrap();
+    fs::write(dir.join("shorui-ocr-latin-1.zip.part"), b"PK\x03\x04half").unwrap();
+    fs::write(dir.join("shorui-ocr-cjk-1.zip.part"), b"").unwrap();
+    assert!(engines(&dir, false));
+    // Only as Shorui wrote them.
+    fs::write(dir.join("remove"), "mine").unwrap();
+    fs::write(dir.join("shorui-ocr-latin-1.zip.part"), b"mine").unwrap();
+    fs::write(dir.join("photos.zip.part"), b"PK\x03\x04").unwrap();
+    assert!(!engines(&dir, false));
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
+    fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]

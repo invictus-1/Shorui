@@ -11,12 +11,22 @@ mod print;
 mod problem_page;
 mod render;
 mod settings;
+mod shutdown;
 mod single;
+#[cfg(test)]
+mod testing;
 mod theme;
 mod updates;
 mod window;
 
 use std::{ffi::OsString, path::PathBuf, time::Instant};
+
+/// The same words as in Seikatsu and in Shorui's setup.
+fn normal_start() {
+    use windows::{Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MessageBoxW}, core::w};
+    let text = w!("Close this window and open Shorui normally, without Run as administrator. This also applies to setup and removal.");
+    unsafe { MessageBoxW(None, text, w!("Shorui"), MB_ICONINFORMATION) };
+}
 
 fn main() -> eframe::Result {
     let t0 = Instant::now();
@@ -24,6 +34,12 @@ fn main() -> eframe::Result {
         // Deeply nested documents need room.
         let work = std::thread::Builder::new().stack_size(256 << 20).spawn(|| convert::work::run(std::env::args_os().skip(2).collect()));
         std::process::exit(work.ok().and_then(|w| w.join().ok()).unwrap_or(3));
+    }
+    // Shorui works with this user's own files. With an administrator's rights, any program of theirs could use it
+    // to reach further than it may itself.
+    if shorui_problems::raised() {
+        normal_start();
+        return Ok(());
     }
     // A thread reading a damaged book may fail, and the book is refused. Any other panic ends
     // Shorui on the spot.
@@ -55,6 +71,9 @@ fn main() -> eframe::Result {
     // brought down on purpose: the window it works for sees how it went. The hook above still has the last word.
     let ended_badly = !testing
         && problem_folder().is_some_and(|dir| shorui_problems::start(&dir, || std::thread::current().name() == Some(books::THREAD)));
+    if !testing {
+        std::thread::spawn(|| updates::sweep(&std::env::temp_dir()));
+    }
     let saved = settings::Settings::load();
     let books: Vec<PathBuf> = files.extract_if(.., |f| books::is_book(f)).collect();
     let restored = files.is_empty() && books.is_empty() && first && saved.restore_session;
