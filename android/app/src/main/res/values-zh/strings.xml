@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="webview_off">Shorui 需要“Android System WebView”，但它目前无法运行，可能正在更新。请一分钟后重试，或在 Android 设置的“应用”中启用它。</string>
+    <string name="webview_old">此设备上的“Android System WebView”版本过旧，无法运行 Shorui（当前版本 %1$d，需要 51）。请在 Play 商店中更新它，然后重新打开 Shorui。</string>
+</resources>

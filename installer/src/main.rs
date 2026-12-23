@@ -176,7 +176,7 @@ fn our_terms(dir: &Path) -> bool {
 
 fn check_files(dir: &Path, installing: bool) -> Result<(), String> {
     if !forget::ordinary_folder(dir) || !forget::ordinary_folder(&dir.join("licenses")) {
-        return Err(tr("Shorui found a link, so nothing was removed.").into());
+        return Err(tr("Shorui found a link, so nothing was changed.").into());
     }
     let mut occupied = false;
     let mut leftovers = Vec::new();
@@ -195,7 +195,7 @@ fn check_files(dir: &Path, installing: bool) -> Result<(), String> {
         match std::fs::symlink_metadata(&path) {
             Ok(m) if m.is_file() && !forget::is_link(&path) => occupied = true,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            _ => return Err(tr("Shorui couldn't check the files here, so nothing was removed.").into()),
+            _ => return Err(tr("Shorui couldn't check the files here, so nothing was changed.").into()),
         }
     }
     // Ours: its terms are a text a Shorui setup wrote. Installs from before 0.6.0 have none: then the three

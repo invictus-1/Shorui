@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="webview_off">Shorui braucht „Android System WebView“, und das läuft gerade nicht. Vielleicht wird es aktualisiert. Versuch es in einer Minute noch einmal oder schalte es in den Android-Einstellungen unter Apps ein.</string>
+    <string name="webview_old">„Android System WebView“ auf diesem Gerät ist zu alt für Shorui (Version %1$d, nötig ist 51). Aktualisiere es im Play Store und öffne Shorui dann noch einmal.</string>
+</resources>

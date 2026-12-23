@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="webview_off">Для Shorui нужен компонент «Android System WebView», а он сейчас не работает. Возможно, он обновляется. Повторите попытку через минуту или включите его в настройках Android в разделе «Приложения».</string>
+    <string name="webview_old">Компонент «Android System WebView» на этом устройстве слишком старый для Shorui (версия %1$d, нужна 51). Обновите его в Play Маркете и снова откройте Shorui.</string>
+</resources>

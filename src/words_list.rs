@@ -189,7 +189,6 @@ fn translations_fit_what_is_used() {
 }
 
 #[test]
-#[ignore = "until the translations are there"]
 fn nothing_is_left_in_english() {
     let used = used();
     let left: Vec<_> = Lang::ALL
