@@ -1,0 +1,22 @@
+{
+  "Convert {n} files": [
+    "Convert {n} file",
+    "Convert {n} files"
+  ],
+  "{n} files converted, {bad} not. Ctrl+E shows why.": [
+    "{n} file converted, {bad} not. Ctrl+E shows why.",
+    "{n} files converted, {bad} not. Ctrl+E shows why."
+  ],
+  "{n} files converted.": [
+    "{n} file converted.",
+    "{n} files converted."
+  ],
+  "{n} files converted. Something was left out: Ctrl+E shows what.": [
+    "{n} file converted. Something was left out: Ctrl+E shows what.",
+    "{n} files converted. Something was left out: Ctrl+E shows what."
+  ],
+  "{n} times": [
+    "{n} time",
+    "{n} times"
+  ]
+}

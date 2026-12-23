@@ -14,7 +14,7 @@ pub fn folder() -> PathBuf {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // No test looks for updates.
-        std::fs::write(dir.join("settings.txt"), "auto_update=false\n").unwrap();
+        std::fs::write(dir.join("settings.txt"), "auto_update=false\nlanguage=en\n").unwrap();
         unsafe { std::env::set_var("SHORUI_CONFIG_DIR", &dir) };
         dir
     })

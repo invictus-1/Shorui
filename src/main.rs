@@ -18,14 +18,17 @@ mod testing;
 mod theme;
 mod updates;
 mod window;
+mod words;
+#[cfg(test)]
+mod words_list;
 
 use std::{ffi::OsString, path::PathBuf, time::Instant};
 
 /// The same words as in Seikatsu and in Shorui's setup.
 fn normal_start() {
-    use windows::{Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MessageBoxW}, core::w};
-    let text = w!("Close this window and open Shorui normally, without Run as administrator. This also applies to setup and removal.");
-    unsafe { MessageBoxW(None, text, w!("Shorui"), MB_ICONINFORMATION) };
+    use windows::{Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MessageBoxW}, core::{HSTRING, w}};
+    let text = words::tr("Close this window and open Shorui normally, without Run as administrator. This also applies to setup and removal.");
+    unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Shorui"), MB_ICONINFORMATION) };
 }
 
 fn main() -> eframe::Result {
@@ -38,6 +41,7 @@ fn main() -> eframe::Result {
     // Shorui works with this user's own files. With an administrator's rights, any program of theirs could use it
     // to reach further than it may itself.
     if shorui_problems::raised() {
+        words::speak(None);
         normal_start();
         return Ok(());
     }
@@ -75,6 +79,7 @@ fn main() -> eframe::Result {
         std::thread::spawn(|| updates::sweep(&std::env::temp_dir()));
     }
     let saved = settings::Settings::load();
+    saved.speak();
     let books: Vec<PathBuf> = files.extract_if(.., |f| books::is_book(f)).collect();
     let restored = files.is_empty() && books.is_empty() && first && saved.restore_session;
     if restored {

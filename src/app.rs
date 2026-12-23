@@ -25,6 +25,7 @@ use crate::{
     shutdown, single,
     theme::{self, Icon, *},
     updates::{self, Update},
+    words,
 };
 
 /// Logical pixels per PDF point at 100% zoom (96 dpi).
@@ -3934,6 +3935,18 @@ impl App {
             egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
             ui.set_width(452.0);
 
+            // First, so that it's found in a language one can't read.
+            section(ui, words::tr("Language"));
+            ui.horizontal_wrapped(|ui| {
+                let all = words::Lang::ALL.map(|l| (Some(l), l.name()));
+                for (value, text) in [(None, words::tr("Same as Windows"))].into_iter().chain(all) {
+                    let button = if self.settings.language == value { primary(text) } else { plain(text) };
+                    if ui.add(button).clicked() {
+                        self.settings.language = value;
+                    }
+                }
+            });
+
             section(ui, "When a PDF opens");
             ui.horizontal(|ui| {
                 for (value, text) in
@@ -4159,6 +4172,13 @@ impl App {
         }
         if self.settings != before {
             self.settings.save();
+            if self.settings.language != before.language {
+                self.settings.speak();
+                theme::fonts(ctx);
+                if let Some(b) = &self.books {
+                    b.speak();
+                }
+            }
         }
     }
 

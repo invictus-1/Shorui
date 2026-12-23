@@ -1,6 +1,6 @@
 //! Saved preferences, in `%APPDATA%\Shorui\settings.txt` as `key=value` lines.
 
-use crate::ocr::Kind;
+use crate::{ocr::Kind, words::{self, Lang, key}};
 use shorui_problems::{Problem, note, quietly};
 use std::{
     io::Write,
@@ -16,7 +16,7 @@ pub const REPO_URL: &str = "https://github.com/invictus-1/Shorui";
 
 /// Highlight colours offered in Settings: name and RGB.
 pub const HIGHLIGHTS: [(&str, [u8; 3]); 4] =
-    [("Yellow", [255, 216, 77]), ("Green", [134, 239, 172]), ("Pink", [249, 168, 212]), ("Purple", [196, 181, 253])];
+    [(key("Yellow"), [255, 216, 77]), (key("Green"), [134, 239, 172]), (key("Pink"), [249, 168, 212]), (key("Purple"), [196, 181, 253])];
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum OpenZoom {
@@ -64,6 +64,8 @@ pub struct Settings {
     pub ocr_engine: Kind,
     /// Pages drawn light on dark.
     pub night: bool,
+    /// The one chosen in Settings. None: the same as Windows.
+    pub language: Option<Lang>,
     /// The Books section was in front when Shorui last closed.
     pub books: bool,
     /// Where the window was when Shorui last closed.
@@ -88,7 +90,7 @@ pub struct Settings {
 /// Does something with every choice that is kept, but not with the files.
 macro_rules! each {
     ($do:ident) => {
-        $do!(open_zoom, sidebar, auto_update, highlight, last_check, update_found, update_later, restore_session, two_page, editing, ocr, ocr_engine, night, books, window)
+        $do!(open_zoom, sidebar, auto_update, highlight, last_check, update_found, update_later, restore_session, two_page, editing, ocr, ocr_engine, night, language, books, window)
     };
 }
 
@@ -105,6 +107,7 @@ impl Default for Settings {
             ocr: true,
             ocr_engine: Kind::Windows,
             night: false,
+            language: None,
             books: false,
             window: None,
             recent: Vec::new(),
@@ -218,6 +221,7 @@ impl Settings {
                 ("ocr", v) => s.ocr = v == "true",
                 ("ocr_engine", v) => s.ocr_engine = Kind::from_key(v).unwrap_or(Kind::Windows),
                 ("night", v) => s.night = v == "true",
+                ("language", v) => s.language = Lang::from_tag(v),
                 ("books", v) => s.books = v == "true",
                 ("window", v) => s.window = crate::window::Placement::from_setting(v),
                 ("recent", v) if !v.is_empty() => {
@@ -334,6 +338,10 @@ impl Settings {
         let mut text = text;
         text += &format!("restore_session={}\ntwo_page={}\nediting={}\nocr={}\n", out.restore_session, out.two_page, out.editing, out.ocr);
         text += &format!("ocr_engine={}\nnight={}\nbooks={}\n", out.ocr_engine.key(), out.night, out.books);
+        // The setup's `forget.rs` knows this line too, like every other.
+        if let Some(l) = out.language {
+            text += &format!("language={}\n", l.tag());
+        }
         if let Some(ver) = &out.update_found {
             text += &format!("update_found={ver}\n");
         }
@@ -388,6 +396,11 @@ impl Settings {
     /// Where a file was left last time: page and zoom.
     pub fn place(&self, path: &std::path::Path) -> Option<(u32, f32)> {
         self.recent.iter().find(|r| r.path == path && r.zoom > 0.0).map(|r| (r.page, r.zoom))
+    }
+
+    /// From here on, Shorui speaks the language that was chosen.
+    pub fn speak(&self) {
+        words::speak(self.language);
     }
 
     pub fn highlight_rgb(&self) -> [u8; 3] {
@@ -502,6 +515,20 @@ fn write_stage(path: &Path, tmp: &Path, bytes: &[u8], mark: &[u8]) -> std::io::R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_language_is_kept() {
+        let p = std::env::temp_dir().join(format!("shorui-language-{}.txt", std::process::id()));
+        let mut s = Settings { language: Some(Lang::Ja), ..Default::default() };
+        s.save_to(&p);
+        assert!(Settings::load_from(&p).language == Some(Lang::Ja));
+        s.speak();
+        assert_eq!(words::lang(), Lang::Ja);
+        s.language = None;
+        s.save_to(&p);
+        assert!(!std::fs::read_to_string(&p).unwrap().contains("language") && Settings::load_from(&p).language.is_none());
+        std::fs::remove_file(&p).unwrap();
+    }
 
     /// Held by another program at the start: what this window never read isn't written over.
     #[test]

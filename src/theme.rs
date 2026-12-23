@@ -1,10 +1,14 @@
 //! Shorui design tokens (see the Shorui Design System) and the egui style built from them.
 
-use std::sync::Arc;
+use crate::words::{self, Lang};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 use egui::{
-    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Painter, Pos2, Rect, Stroke, TextStyle,
-    Vec2, pos2, vec2,
+    Color32, CornerRadius, FallbackRequest, FontData, FontDefinitions, FontFamily, FontId, FontInsert, FontProvider,
+    Painter, Pos2, Rect, Stroke, TextStyle, Vec2, pos2, vec2,
 };
 
 pub const BG_000: Color32 = Color32::from_rgb(0x00, 0x00, 0x00);
@@ -53,35 +57,74 @@ pub fn display() -> FontId {
     FontId::new(32.0, FontFamily::Name(SEMIBOLD.into()))
 }
 
-/// Installs the system fonts and the dark theme. Nothing is downloaded or bundled.
-pub fn apply(ctx: &egui::Context) {
+/// Fonts of Windows for scripts Segoe UI doesn't have: the ordinary cut and the bold one, each with its place in the
+/// file. They are 9 to 19 MB large, so each is read when the first character needs it.
+type Cut = (&'static str, u32);
+const YAHEI: [Cut; 2] = [("msyh.ttc", 1), ("msyhbd.ttc", 1)];
+const YU_GOTHIC: [Cut; 2] = [("YuGothM.ttc", 1), ("YuGothB.ttc", 2)];
+const MS_GOTHIC: [Cut; 2] = [("msgothic.ttc", 0); 2];
+const MALGUN: [Cut; 2] = [("malgun.ttf", 0), ("malgunbd.ttf", 0)];
+
+/// Which of them to ask, in this order. The same Chinese character looks different in Chinese, Japanese and Korean,
+/// so the one of Shorui's language comes first.
+fn wanted(l: Lang, c: char) -> &'static [[Cut; 2]] {
+    let hangul = matches!(c, '\u{1100}'..='\u{11ff}' | '\u{3130}'..='\u{318f}' | '\u{a960}'..='\u{a97f}' | '\u{ac00}'..='\u{d7ff}');
+    let kana = matches!(c, '\u{3040}'..='\u{30ff}');
+    // A sign or a script that none of them is made for: only the first is tried.
+    let theirs = matches!(c, '\u{2e80}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{fe30}'..='\u{fe4f}' | '\u{ff00}'..='\u{ffef}' | '\u{20000}'..='\u{3ffff}');
+    let order: &[[Cut; 2]] = match l {
+        _ if hangul => &[MALGUN],
+        Lang::Zh => &[YAHEI, YU_GOTHIC, MS_GOTHIC, MALGUN],
+        // Kana names are Japanese in every other language.
+        Lang::Ko if !kana => &[MALGUN, YU_GOTHIC, YAHEI, MS_GOTHIC],
+        _ => &[YU_GOTHIC, MS_GOTHIC, YAHEI, MALGUN],
+    };
+    if theirs { order } else { &order[..1] }
+}
+
+/// Asked by egui once for each character that no font so far has. This is the `n`th choice for it: egui looks
+/// itself whether the font has the character, and asks the next.
+struct Script(usize);
+
+impl FontProvider for Script {
+    fn font_for(&self, asked: &FallbackRequest<'_>) -> Option<FontInsert> {
+        let c = asked.cluster.chars().next()?;
+        let bold = *asked.family == FontFamily::Name(SEMIBOLD.into());
+        let cuts = wanted(words::lang(), c).get(self.0)?;
+        // Not every Windows has them all, and the bold one may be missing alone.
+        let (name, font) = [cuts[bold as usize], cuts[0]].into_iter().find_map(|cut| Some((cut.0, windows_font(cut)?)))?;
+        Some(FontInsert::new(name, font, Vec::new()))
+    }
+}
+
+/// Read once, and kept as long as Shorui runs.
+fn windows_font((file, index): Cut) -> Option<FontData> {
+    static READ: Mutex<BTreeMap<&str, Option<&'static [u8]>>> = Mutex::new(BTreeMap::new());
+    let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
+    let bytes = (*read.entry(file).or_insert_with(|| std::fs::read(fonts_folder().join(file)).ok().map(|b| &*b.leak())))?;
+    let mut font = FontData::from_static(bytes);
+    font.index = index;
+    Some(font)
+}
+
+fn fonts_folder() -> std::path::PathBuf {
+    std::env::var_os("WINDIR").map(std::path::PathBuf::from).unwrap_or_else(|| "C:\\Windows".into()).join("Fonts")
+}
+
+/// Installs the system fonts. Again when the language changes, as that decides which font a character comes from.
+/// Nothing is downloaded or bundled.
+pub fn fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    let dir = std::env::var_os("WINDIR").map(std::path::PathBuf::from).unwrap_or_else(|| "C:\\Windows".into());
-    let dir = dir.join("Fonts");
-    let mut load = |name: &str, files: &[&str]| -> bool {
-        for f in files {
-            if let Ok(bytes) = std::fs::read(dir.join(f)) {
-                let mut font = FontData::from_owned(bytes);
-                // Yu Gothic UI is the second font in there. It sits on the same line as Segoe UI.
-                font.index = (*f == "YuGothR.ttc") as u32;
-                fonts.font_data.insert(name.to_owned(), Arc::new(font));
-                return true;
-            }
-        }
-        false
+    let mut load = |name: &str, files: &[&'static str]| -> bool {
+        let font = files.iter().find_map(|f| windows_font((f, 0)));
+        font.map(|f| fonts.font_data.insert(name.to_owned(), Arc::new(f))).is_some()
     };
     let has_sans = load("sans", &["segoeui.ttf"]);
     let has_semi = load(SEMIBOLD, &["seguisb.ttf", "segoeuib.ttf"]);
     let has_mono = load("mono", &["CascadiaMono.ttf", "consola.ttf"]);
-    // CJK and symbol fallback so file names in any script render in tabs.
-    let has_cjk = load("cjk", &["YuGothR.ttc", "msgothic.ttc", "msyh.ttc"]);
 
     let mut prop = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     let mut mono = fonts.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
-    if has_cjk {
-        prop.push("cjk".to_owned());
-        mono.push("cjk".to_owned());
-    }
     let mut semi = prop.clone();
     if has_sans {
         prop.insert(0, "sans".to_owned());
@@ -98,7 +141,12 @@ pub fn apply(ctx: &egui::Context) {
     fonts.families.insert(FontFamily::Monospace, mono);
     fonts.families.insert(FontFamily::Name(SEMIBOLD.into()), semi);
     ctx.set_fonts(fonts);
+    ctx.set_font_providers((0..4).map(|n| Arc::new(Script(n)) as Arc<dyn FontProvider>).collect());
+}
 
+/// Installs the system fonts and the dark theme.
+pub fn apply(ctx: &egui::Context) {
+    fonts(ctx);
     ctx.set_theme(egui::Theme::Dark);
     ctx.all_styles_mut(|style| {
         style.text_styles = [
@@ -434,4 +482,43 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str, enabled: bool, acti
     paint_icon(p, rect.center(), icon, color);
     let resp = resp.on_hover_text(tip);
     if enabled { resp } else { resp.on_hover_cursor(egui::CursorIcon::Default) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The files read for a text, by the names egui has for them.
+    fn read(l: Lang, font: FontId, text: &str) -> Vec<String> {
+        words::set(l);
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.label(egui::RichText::new(text).font(font.clone()));
+        });
+        out.drop_without_applying_deltas();
+        ctx.fonts(|f| f.discovered_fonts().iter().map(|f| f.name.clone()).collect())
+    }
+
+    #[test]
+    fn each_language_has_its_font() {
+        assert!(read(Lang::En, body(), "Plain, Größe, Привет, ¿señor? … “x”").is_empty());
+        assert!(read(Lang::De, title(), "Größe").is_empty());
+        for (l, text, plain, bold) in [
+            (Lang::Zh, "设置", "msyh.ttc", "msyhbd.ttc"),
+            (Lang::Ja, "設定の", "YuGothM.ttc", "YuGothB.ttc"),
+            (Lang::Ko, "설정", "malgun.ttf", "malgunbd.ttf"),
+            (Lang::En, "読書", "YuGothM.ttc", "YuGothB.ttc"),
+            (Lang::Zh, "설정", "malgun.ttf", "malgunbd.ttf"),
+        ] {
+            // A PC in another language may be without one of them.
+            for (font, file) in [(body(), plain), (title(), bold)].into_iter().filter(|f| fonts_folder().join(f.1).exists()) {
+                assert_eq!(read(l, font, text), [file], "{l:?} {text}");
+            }
+        }
+        // What the first one doesn't have comes from the next.
+        if [YU_GOTHIC[0].0, YAHEI[0].0].iter().all(|f| fonts_folder().join(f).exists()) {
+            assert_eq!(read(Lang::En, body(), "书").last().unwrap(), YAHEI[0].0);
+        }
+    }
 }
