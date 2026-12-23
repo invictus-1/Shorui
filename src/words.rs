@@ -319,6 +319,12 @@ pub fn json(l: Lang) -> String {
     format!(r#"{{"lang":"{}","table":{},"en":{}}}"#, l.tag(), table.trim(), Lang::En.file().trim()).replace('<', "\\u003c")
 }
 
+/// A shortcut as the keys are called on that language's keyboard: Strg+S.
+pub fn keys(shortcut: &str) -> String {
+    let named = shortcut.replace("Ctrl", tr("Ctrl||key")).replace("Shift", tr("Shift||key"));
+    if named == "Del" { tr("Del||key").into() } else { named }
+}
+
 const META: &str = "<meta charset=\"utf-8\">";
 
 /// The page's own file with the language and its texts put in.

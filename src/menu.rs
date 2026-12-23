@@ -74,7 +74,7 @@ impl Menu<'_> {
         }
         let fade = |c: Color32| if enabled { c } else { c.gamma_multiply(0.45) };
         let left = rect.min.x + if self.ticks { TICKS } else { PAD };
-        let key = p.text(rect.right_center() - vec2(PAD, 0.0), Align2::RIGHT_CENTER, key, theme::caption(), fade(INK_MUTED));
+        let key = p.text(rect.right_center() - vec2(PAD, 0.0), Align2::RIGHT_CENTER, words::keys(key), theme::caption(), fade(INK_MUTED));
         let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), theme::body(), fade(color));
         let whole = p.layout_job(job.clone()).size().x;
         *self.need = self.need.max(left - rect.min.x + whole + SPACE_2 + key.width() + PAD + more + 1.0);
