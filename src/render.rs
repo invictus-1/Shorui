@@ -38,6 +38,7 @@ const IN_MEMORY: u64 = 64 << 20;
 const IN_MEMORY_ALL: usize = 1 << 30;
 /// Texts in a PDF that are only shown are cut here: some have megabytes of them.
 const SHOWN: usize = 2000;
+const UNREADABLE: &str = "Something in the file is damaged.";
 
 // Annotation subtypes, from the PDF specification as PDFium numbers them.
 const ANNOT_TEXT: c_int = 1;
@@ -246,6 +247,10 @@ pub enum Resp {
         can_redo: bool,
     },
     EditFailed { error: String },
+    /// The window's `Edit`, `Undo` or `Redo` is dealt with, whatever came of it. One for each, after the rest.
+    EditDone { id: DocId },
+    /// The same for `Save`, `Extract` and `Print`.
+    JobDone,
     Saved { id: DocId, path: PathBuf },
     SaveFailed { id: DocId, error: String },
     Text { id: DocId, epoch: u64, page: u32, text: Arc<PageText> },
@@ -382,7 +387,7 @@ fn explain(e: &PdfiumError) -> String {
         PdfiumError::PdfiumLibraryInternalError(FormatError | FileError) => "It isn't a PDF, or it is damaged.".into(),
         PdfiumError::PdfiumLibraryInternalError(PasswordError) => "It is locked with a password.".into(),
         PdfiumError::PdfiumLibraryInternalError(SecurityError) => "It uses a kind of protection Shorui can't open.".into(),
-        _ => "Something in the file is damaged.".into(),
+        _ => UNREADABLE.into(),
     }
 }
 
@@ -813,6 +818,8 @@ fn run(
         let ours = maps.lines().find_map(|l| l.get(l.find('/')?..)?.strip_suffix("/libshorui.so"));
         Path::new(ours.unwrap_or_default()).join("libpdfium.so")
     };
+    #[cfg(all(test, windows))]
+    let lib = { drop(lib); crate::testing::pdfium() };
     let bindings = match Pdfium::bind_to_library(&lib) {
         Ok(b) => b,
         Err(e) => {
@@ -1222,11 +1229,21 @@ impl Worker {
                     Ok(()) => self.send(Resp::Saved { id, path }),
                     Err(error) => self.send(Resp::SaveFailed { id, error }),
                 }
+                self.send(Resp::JobDone);
             }
             Req::Copy { id, from, to } => self.copy(id, from, to),
-            Req::Edit { id, edit } => self.edit(id, edit),
-            Req::Undo { id } => self.history(id, true),
-            Req::Redo { id } => self.history(id, false),
+            Req::Edit { id, edit } => {
+                self.edit(id, edit);
+                self.send(Resp::EditDone { id });
+            }
+            Req::Undo { id } => {
+                self.history(id, true);
+                self.send(Resp::EditDone { id });
+            }
+            Req::Redo { id } => {
+                self.history(id, false);
+                self.send(Resp::EditDone { id });
+            }
             Req::Extract { id, mut pages, path } => {
                 pages.sort_unstable();
                 pages.dedup();
@@ -1246,6 +1263,7 @@ impl Worker {
                     },
                     Err(e) => Resp::Notice { text: format!("Can't extract. {}", explain(&e)), error: true },
                 });
+                self.send(Resp::JobDone);
             }
             #[cfg(windows)]
             Req::Print { id, job } => {
@@ -1272,6 +1290,7 @@ impl Worker {
                     Ok(count) => Resp::Notice { text: format!("Sent {count} pages to the printer."), error: false },
                     Err(e) => Resp::Notice { text: format!("Can't print. {e}"), error: true },
                 });
+                self.send(Resp::JobDone);
             }
             Req::Call(f) => f.run(self),
             Req::Cover { path, width } => {
@@ -1428,12 +1447,12 @@ impl Worker {
                 (note, self.run_step(id, Step::AddAnnots(specs)))
             }
             Edit::Note { page, at, text } => {
-                let Some(t) = self.text(id, page) else { return };
+                let Some(t) = self.text(id, page) else { return self.send(Resp::EditFailed { error: UNREADABLE.into() }) };
                 let (x, y) = t.to_page(at[0], at[1]);
                 ("Note added.", self.run_step(id, Step::AddAnnots(vec![AnnotSpec::Note { page, at: [x, y], text }])))
             }
             Edit::Ink { page, points, color, width } => {
-                let Some(t) = self.text(id, page) else { return };
+                let Some(t) = self.text(id, page) else { return self.send(Resp::EditFailed { error: UNREADABLE.into() }) };
                 let points: Vec<[f32; 2]> = points.iter().map(|p| t.to_page(p[0], p[1])).map(|(x, y)| [x, y]).collect();
                 if points.len() < 2 {
                     return;
@@ -1724,4 +1743,119 @@ fn render(page: &PdfPage<'static>, pw: i32, ph: i32, x0: i32, y0: i32, w: i32, h
         to_night(&mut raw);
     }
     Some(ColorImage::from_rgba_premultiplied([w, h], &raw))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::testing::{self, Page};
+    use std::{
+        sync::{Mutex, MutexGuard, atomic::AtomicU64},
+        time::Duration,
+    };
+
+    /// One worker for all tests, which take turns: PDFium can't do two things at once.
+    struct Desk {
+        turn: MutexGuard<'static, (Sender<Req>, Receiver<Resp>, Arc<Gens>)>,
+        id: DocId,
+    }
+
+    impl Desk {
+        /// With this file open.
+        fn open(path: &Path) -> Self {
+            type Worker = (Sender<Req>, Receiver<Resp>, Arc<Gens>);
+            static WORKER: OnceLock<Mutex<Worker>> = OnceLock::new();
+            static ID: AtomicU64 = AtomicU64::new(1);
+            testing::folder();
+            let worker = WORKER.get_or_init(|| {
+                let gens = Arc::new(Gens::default());
+                let (req, resp) = spawn(egui::Context::default(), gens.clone(), Kind::Windows);
+                Mutex::new((req, resp, gens))
+            });
+            let desk = Self { turn: worker.lock().unwrap_or_else(|e| e.into_inner()), id: ID.fetch_add(1, Ordering::Relaxed) };
+            desk.turn.1.try_iter().for_each(drop);
+            desk.turn.2.ocr.store(false, Ordering::Relaxed);
+            desk.ask(Req::Open { id: desk.id, path: path.into(), password: None });
+            desk.until(|r| matches!(r, Resp::Opened { .. }));
+            desk
+        }
+
+        fn ask(&self, req: Req) {
+            self.turn.0.send(req).unwrap();
+        }
+
+        /// The answers up to this one.
+        fn until(&self, last: impl Fn(&Resp) -> bool) -> Vec<Resp> {
+            let mut all = Vec::new();
+            loop {
+                let r = self.turn.1.recv_timeout(Duration::from_secs(60)).expect("the worker doesn't answer");
+                if let Resp::OpenFailed { error, .. } | Resp::Fatal(error) = &r {
+                    panic!("{error}");
+                }
+                all.push(r);
+                if last(all.last().unwrap()) {
+                    return all;
+                }
+            }
+        }
+
+        fn edit(&self, edit: Edit) -> Vec<Resp> {
+            self.ask(Req::Edit { id: self.id, edit });
+            self.until(|r| matches!(r, Resp::EditDone { .. }))
+        }
+    }
+
+    fn failure(all: &[Resp]) -> Option<&str> {
+        all.iter().find_map(|r| match r {
+            Resp::EditFailed { error } | Resp::SaveFailed { error, .. } | Resp::Notice { text: error, error: true } => Some(error.as_str()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn every_change_is_answered_once() {
+        let file = testing::file("answers.pdf", &[Page::Text("one"), Page::Text("two")], false, 0);
+        let d = Desk::open(&file);
+        let color = [1, 2, 3];
+        // Each of them has nothing to change, or can't be done.
+        let nothing = [
+            Edit::Move { pages: vec![0], before: 0 },
+            Edit::Markup { kind: Markup::Highlight, from: (0, 90), to: (0, 95), color },
+            Edit::Ink { page: 0, points: vec![[1.0, 1.0]], color, width: 1.0 },
+            Edit::Delete { pages: vec![0, 1] },
+            Edit::Insert { path: "Z:\\made-up\\gone.pdf".into(), at: 0 },
+            Edit::RemoveAnnot { page: 0, at: [1.0, 1.0] },
+            Edit::Note { page: 9, at: [1.0, 1.0], text: "lost".into() },
+        ];
+        let count = nothing.len();
+        nothing.into_iter().for_each(|edit| d.ask(Req::Edit { id: d.id, edit }));
+        d.ask(Req::Undo { id: d.id });
+        d.ask(Req::Redo { id: d.id });
+        // For one that isn't open any more, too.
+        d.ask(Req::Edit { id: d.id + 1000, edit: Edit::Rotate { pages: vec![0], clockwise: true } });
+        d.ask(Req::Copy { id: d.id, from: (0, 0), to: (0, 2) });
+        let all = d.until(|r| matches!(r, Resp::Copied(_)));
+        assert_eq!(all.iter().filter(|r| matches!(r, Resp::EditDone { .. })).count(), count + 3);
+        // A note that can't be put there is said to be lost.
+        assert!(failure(&all).is_some());
+
+        let done = d.edit(Edit::Rotate { pages: vec![0], clockwise: true });
+        assert!(matches!(done[..], [Resp::Edited { can_undo: true, .. }, Resp::EditDone { .. }]));
+    }
+
+    #[test]
+    fn every_job_is_answered_once() {
+        let file = testing::file("jobs.pdf", &[Page::Text("one"), Page::Text("two")], false, 0);
+        let d = Desk::open(&file);
+        let to = |name: &str| testing::folder().join(name);
+        d.ask(Req::Save { id: d.id, path: to("jobs-copy.pdf") });
+        d.ask(Req::Save { id: d.id, path: to("no-such-folder").join("copy.pdf") });
+        d.ask(Req::Extract { id: d.id, pages: vec![1], path: to("jobs-pages.pdf") });
+        d.ask(Req::Print { id: d.id + 1000, job: crate::print::Job::File { printer: "none".into(), output: to("none"), pages: 1 } });
+        d.ask(Req::Copy { id: d.id, from: (0, 0), to: (0, 2) });
+        let all = d.until(|r| matches!(r, Resp::Copied(_)));
+        assert_eq!(all.iter().filter(|r| matches!(r, Resp::JobDone)).count(), 4);
+        assert!(all.iter().any(|r| matches!(r, Resp::Copied(t) if t == "one")));
+        assert_eq!(std::fs::read(to("jobs-pages.pdf")).unwrap()[..5], *b"%PDF-");
+    }
 }

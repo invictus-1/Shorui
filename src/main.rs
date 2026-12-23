@@ -11,7 +11,10 @@ mod print;
 mod problem_page;
 mod render;
 mod settings;
+mod shutdown;
 mod single;
+#[cfg(test)]
+mod testing;
 mod theme;
 mod updates;
 mod window;

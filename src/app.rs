@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicIsize, AtomicU8, Ordering},
+        atomic::{AtomicIsize, AtomicU8, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -22,7 +22,7 @@ use crate::{
     problem_page::{self, ProblemPage},
     render::{DocId, Edit, Gens, Link, Markup, OutlineItem, PageText, Req, Resp, TILE, line_rects},
     settings::{self, OpenZoom, Settings},
-    single,
+    shutdown, single,
     theme::{self, Icon, *},
     updates::{self, Update},
 };
@@ -129,6 +129,8 @@ struct DocView {
     thumb_wanted: Vec<u32>,
 
     dirty: bool,
+    /// Changes sent to the worker that it hasn't answered yet. It may be busy with a long print.
+    waiting: u32,
     close_after_save: bool,
     selected: BTreeSet<u32>,
     select_anchor: u32,
@@ -216,6 +218,7 @@ impl DocView {
             thumb_pending: HashSet::new(),
             thumb_wanted: Vec::new(),
             dirty: false,
+            waiting: 0,
             close_after_save: false,
             selected: BTreeSet::new(),
             select_anchor: 0,
@@ -259,6 +262,11 @@ impl DocView {
 
     fn n(&self) -> u32 {
         self.sizes.len() as u32
+    }
+
+    /// Changed since the last save, or about to be.
+    fn unsaved(&self) -> bool {
+        self.dirty || self.waiting > 0
     }
 
     fn set_sizes(&mut self, sizes: Vec<[f32; 2]>, epoch: u64) {
@@ -737,7 +745,7 @@ fn page_menu(d: &DocView, resp: &egui::Response, settings: &Settings, pen: bool,
                 actions.push(Action::Settings);
             }
         });
-        if m.item_if(d.dirty, "Save", "Ctrl+S") {
+        if m.item_if(d.unsaved(), "Save", "Ctrl+S") {
             actions.push(Action::Save);
         }
         if m.item("Print", "Ctrl+P") {
@@ -859,9 +867,12 @@ impl Action {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Confirm {
     CloseTab(DocId),
     Quit,
+    /// Something is still being printed or written. Closes by itself after that.
+    Wait,
 }
 
 /// How Shorui was started.
@@ -955,7 +966,12 @@ pub struct App {
     password_prompt: Option<(DocId, String, bool)>,
     /// Locked files waiting for their turn to ask, and whether a password was tried.
     locked: VecDeque<(DocId, bool)>,
+    /// Prints, saves and extracts under way.
+    jobs: Arc<AtomicUsize>,
+    /// Close, whatever hasn't been saved.
     quit_confirmed: bool,
+    /// Close, whatever is under way.
+    quit_anyway: bool,
     /// "Save all" was chosen while quitting: go once everything is saved.
     quit_after_save: bool,
     /// A setup to run when Shorui has closed.
@@ -1112,7 +1128,9 @@ impl App {
             to_close: VecDeque::new(),
             password_prompt: None,
             locked: VecDeque::new(),
+            jobs: Default::default(),
             quit_confirmed: false,
+            quit_anyway: false,
             quit_after_save: false,
             setup: None,
             inbox: launch.inbox,
@@ -1230,6 +1248,131 @@ impl App {
         self.docs.iter_mut().find(|d| d.id == id)
     }
 
+    /// Sends a change to the worker. Until its answer is here, the tab counts as changed.
+    fn change(&mut self, id: DocId, req: Req) {
+        if let Some(d) = self.doc_by_id(id) {
+            d.waiting += 1;
+        }
+        let _ = self.req.send(req);
+    }
+
+    /// Sends a save, an extract or a print. Closing waits until it is done.
+    fn job(&self, req: Req) {
+        self.jobs.fetch_add(1, Ordering::Relaxed);
+        let _ = self.req.send(req);
+    }
+
+    /// The document a note is being typed for.
+    fn note_typed(&self) -> Option<DocId> {
+        self.note_prompt.as_ref().filter(|n| !n.3.trim().is_empty()).map(|n| n.0)
+    }
+
+    /// Adds the typed note and closes its box.
+    fn add_note(&mut self) {
+        let Some((id, page, at, text)) = self.note_prompt.take() else { return };
+        if !text.trim().is_empty() {
+            let edit = Edit::Note { page, at: [at.x, at.y], text: text.trim().to_string() };
+            self.change(id, Req::Edit { id, edit });
+        }
+    }
+
+    /// How many documents would lose something if Shorui closed now.
+    fn unsaved(&self) -> usize {
+        let typed = self.note_typed();
+        self.docs.iter().filter(|d| d.unsaved() || typed == Some(d.id)).count()
+    }
+
+    fn quit(ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        // A minimized window has no next frame of its own.
+        ctx.request_repaint();
+    }
+
+    /// Closing waits for what would be lost. Runs while the window is minimized too, where `ui` doesn't.
+    fn closing(&mut self, ctx: &egui::Context) {
+        let unsaved = self.unsaved() > 0;
+        let busy = self.jobs.load(Ordering::Relaxed) > 0;
+        if self.quit_after_save && !unsaved {
+            self.quit_after_save = false;
+            self.quit_confirmed = true;
+            Self::quit(ctx);
+        } else if self.quit_after_save && !busy && self.confirm.is_none() {
+            // Changed again while it was being saved.
+            self.quit_after_save = false;
+            self.confirm = Some(Confirm::Quit);
+        }
+        // What was asked about may have settled itself meanwhile.
+        match self.confirm {
+            Some(Confirm::Quit) if !unsaved => {
+                self.confirm = None;
+                Self::quit(ctx);
+            }
+            Some(Confirm::Wait) if !busy => {
+                self.confirm = None;
+                Self::quit(ctx);
+            }
+            Some(Confirm::CloseTab(id)) if !self.docs.iter().any(|d| d.id == id && d.unsaved()) => {
+                self.confirm = None;
+                if let Some(i) = self.docs.iter().position(|d| d.id == id) {
+                    self.close(i);
+                }
+            }
+            _ => {}
+        }
+        let (asked, minimized) = ctx.input(|i| (i.viewport().close_requested(), i.viewport().minimized == Some(true)));
+        let mut ask = None;
+        if asked {
+            if unsaved && !self.quit_confirmed {
+                ask = Some(Confirm::Quit);
+            } else if busy && !self.quit_anyway {
+                ask = Some(Confirm::Wait);
+            }
+            if ask.is_some() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+        }
+        if shutdown::asked() && unsaved && !self.quit_confirmed {
+            ask = Some(Confirm::Quit);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        if ask.is_some() {
+            self.confirm = ask;
+            if minimized {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+        }
+        self.tell_windows();
+    }
+
+    /// Whether Windows may shut down now. It is held up only while the question about unsaved changes is open, or
+    /// they are being saved.
+    fn tell_windows(&self) {
+        let unsaved = self.unsaved() > 0 && !self.quit_confirmed;
+        shutdown::set_unsaved(unsaved);
+        if !unsaved || !(self.quit_after_save || self.confirm == Some(Confirm::Quit)) {
+            shutdown::answered();
+        }
+    }
+
+    /// The settings as they are to be when Shorui closes: where each file was left, and the open tabs for next time.
+    fn leaving(&self) -> Settings {
+        let mut s = self.settings.clone();
+        for d in self.docs.iter().filter(|d| d.error.is_none() && !d.loading && d.n() > 0) {
+            s.note_place(&d.path, d.current, d.zoom, d.n());
+        }
+        s.session = if s.restore_session {
+            // One that is still opening, or waits for its password, keeps the place it had.
+            let place = |d: &DocView| if d.loading { d.restore.unwrap_or((0, 0.0)) } else { (d.current, d.zoom) };
+            let open = self.docs.iter().filter(|d| d.error.is_none());
+            open.map(|d| (d.path.clone(), place(d).0, place(d).1)).collect()
+        } else {
+            Vec::new()
+        };
+        s.books = self.books_open;
+        s
+    }
+
     fn invalidate_requests(&mut self) {
         self.gens.tile.fetch_add(1, Ordering::Relaxed);
         self.gens.thumb.fetch_add(1, Ordering::Relaxed);
@@ -1338,10 +1481,11 @@ impl App {
                 }
                 Wish::SaveFile { file, print: true, .. } => {
                     // The dialog runs on its own thread so the window stays alive.
-                    let req = self.req.clone();
+                    let (req, jobs) = (self.req.clone(), self.jobs.clone());
                     std::thread::spawn(move || {
                         let Ok((id, sheets)) = crate::render::pages::open(&file, None) else { return };
                         if let Some(job) = crate::print::dialog(sheets.sizes.len() as u32) {
+                            jobs.fetch_add(1, Ordering::Relaxed);
                             let _ = req.send(Req::Print { id, job });
                         }
                         crate::render::pages::close(id);
@@ -1696,8 +1840,21 @@ impl App {
                         self.say(note, false, now);
                     }
                 }
-                Resp::Notice { text, error } => self.say(text, error, now),
+                Resp::Notice { text, error } => {
+                    if error && self.confirm == Some(Confirm::Wait) {
+                        self.stay();
+                    }
+                    self.say(text, error, now);
+                }
                 Resp::EditFailed { error } => self.say(format!("Can't change this page. {error}"), true, now),
+                Resp::EditDone { id } => {
+                    if let Some(d) = self.doc_by_id(id) {
+                        d.waiting = d.waiting.saturating_sub(1);
+                    }
+                }
+                Resp::JobDone => {
+                    self.jobs.fetch_sub(1, Ordering::Relaxed);
+                }
                 Resp::Saved { id, path } => {
                     let mut close = None;
                     if let Some(i) = self.docs.iter().position(|d| d.id == id) {
@@ -1705,8 +1862,13 @@ impl App {
                         d.dirty = false;
                         d.title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         d.path = path;
-                        if d.close_after_save {
-                            close = Some(i);
+                        if std::mem::take(&mut d.close_after_save) {
+                            if d.waiting == 0 {
+                                close = Some(i);
+                            } else {
+                                // Changed again after that: ask about it.
+                                self.to_close.push_front(id);
+                            }
                         }
                     }
                     self.say("Saved.", false, now);
@@ -1728,6 +1890,8 @@ impl App {
     /// Quitting was called off, and with it an update that waited for it.
     fn stay(&mut self) {
         self.quit_after_save = false;
+        self.quit_confirmed = false;
+        self.confirm.take_if(|c| *c == Confirm::Wait);
         if self.setup.take().is_some() {
             if let Some(version) = self.settings.update_found.clone() {
                 self.update = Update::Available(version);
@@ -1996,8 +2160,8 @@ impl App {
                 }
                 Action::Save => {
                     if let Some(d) = self.docs.get(self.active) {
-                        if d.dirty {
-                            let _ = self.req.send(Req::Save { id: d.id, path: d.path.clone() });
+                        if d.unsaved() {
+                            self.job(Req::Save { id: d.id, path: d.path.clone() });
                         } else if !d.loading && d.error.is_none() {
                             self.say("Nothing to save.", false, now);
                         }
@@ -2013,12 +2177,12 @@ impl App {
                         dialog = dialog.set_directory(dir);
                     }
                     if let Some(path) = dialog.save_file() {
-                        let _ = self.req.send(Req::Save { id: d.id, path });
+                        self.job(Req::Save { id: d.id, path });
                     }
                 }
                 Action::Close(i) => {
                     if let Some(d) = self.docs.get(i) {
-                        if d.dirty {
+                        if d.unsaved() {
                             self.confirm = Some(Confirm::CloseTab(d.id));
                         } else {
                             self.close(i);
@@ -2033,7 +2197,7 @@ impl App {
                     self.to_close.clear();
                     for id in list {
                         match self.docs.iter().position(|d| d.id == id) {
-                            Some(i) if self.docs[i].dirty => self.to_close.push_back(id),
+                            Some(i) if self.docs[i].unsaved() => self.to_close.push_back(id),
                             Some(i) => self.close(i),
                             None => {}
                         }
@@ -2108,33 +2272,32 @@ impl App {
                         Action::Markup(Markup::Strikeout) => (Markup::Strikeout, [229, 72, 77]),
                         _ => (Markup::Highlight, self.settings.highlight_rgb()),
                     };
-                    if let Some(d) = self.docs.get(self.active) {
-                        if let Some((from, to)) = d.sel_range() {
-                            let _ = self.req.send(Req::Edit { id: d.id, edit: Edit::Markup { kind, from, to, color } });
-                        }
+                    if let Some((id, Some((from, to)))) = self.docs.get(self.active).map(|d| (d.id, d.sel_range())) {
+                        self.change(id, Req::Edit { id, edit: Edit::Markup { kind, from, to, color } });
                     }
                 }
                 Action::Unhighlight(page, at) => {
-                    if let Some(d) = self.docs.get(self.active) {
-                        let _ = self.req.send(Req::Edit { id: d.id, edit: Edit::RemoveAnnot { page, at: [at.x, at.y] } });
+                    if let Some(id) = self.docs.get(self.active).map(|d| d.id) {
+                        self.change(id, Req::Edit { id, edit: Edit::RemoveAnnot { page, at: [at.x, at.y] } });
                     }
                 }
                 Action::Undo => {
-                    if let Some(d) = self.docs.get(self.active) {
-                        let _ = self.req.send(Req::Undo { id: d.id });
+                    if let Some(id) = self.docs.get(self.active).map(|d| d.id) {
+                        self.change(id, Req::Undo { id });
                     }
                 }
                 Action::Redo => {
-                    if let Some(d) = self.docs.get(self.active) {
-                        let _ = self.req.send(Req::Redo { id: d.id });
+                    if let Some(id) = self.docs.get(self.active).map(|d| d.id) {
+                        self.change(id, Req::Redo { id });
                     }
                 }
                 Action::Print => {
                     if let Some(d) = self.docs.get(self.active).filter(|d| !d.loading && d.n() > 0) {
                         // The dialog runs on its own thread so the document keeps rendering.
-                        let (req, id, pages) = (self.req.clone(), d.id, d.n());
+                        let (req, jobs, id, pages) = (self.req.clone(), self.jobs.clone(), d.id, d.n());
                         std::thread::spawn(move || {
                             if let Some(job) = crate::print::dialog(pages) {
+                                jobs.fetch_add(1, Ordering::Relaxed);
                                 let _ = req.send(Req::Print { id, job });
                             }
                         });
@@ -2154,13 +2317,13 @@ impl App {
                     if let Some(d) = self.doc() {
                         d.selected.clear();
                         let (id, edit) = (d.id, Edit::Move { pages, before });
-                        let _ = self.req.send(Req::Edit { id, edit });
+                        self.change(id, Req::Edit { id, edit });
                     }
                 }
                 Action::InsertPdf(at) => {
                     let Some(id) = self.docs.get(self.active).map(|d| d.id) else { continue };
                     if let Some(path) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).pick_file() {
-                        let _ = self.req.send(Req::Edit { id, edit: Edit::Insert { path, at } });
+                        self.change(id, Req::Edit { id, edit: Edit::Insert { path, at } });
                     }
                 }
                 Action::Extract(only) => {
@@ -2173,7 +2336,7 @@ impl App {
                         dialog = dialog.set_directory(dir);
                     }
                     if let Some(path) = dialog.save_file() {
-                        let _ = self.req.send(Req::Extract { id: d.id, pages, path });
+                        self.job(Req::Extract { id: d.id, pages, path });
                     }
                 }
                 Action::TwoPage => {
@@ -2275,10 +2438,9 @@ impl App {
                     }
                 }
                 Action::Rotate(clockwise, only) => {
-                    if let Some(d) = self.docs.get(self.active) {
-                        if !d.loading && d.n() > 0 {
-                            let _ = self.req.send(Req::Edit { id: d.id, edit: Edit::Rotate { pages: d.targets(only), clockwise } });
-                        }
+                    if let Some(d) = self.docs.get(self.active).filter(|d| !d.loading && d.n() > 0) {
+                        let (id, pages) = (d.id, d.targets(only));
+                        self.change(id, Req::Edit { id, edit: Edit::Rotate { pages, clockwise } });
                     }
                 }
                 Action::Delete(only) => {
@@ -2291,9 +2453,9 @@ impl App {
                         self.say("Can't delete every page.", true, now);
                         continue;
                     }
-                    let count = pages.len();
+                    let (id, count) = (d.id, pages.len());
                     d.selected.clear();
-                    let _ = self.req.send(Req::Edit { id: d.id, edit: Edit::Delete { pages } });
+                    self.change(id, Req::Edit { id, edit: Edit::Delete { pages } });
                     self.say(if count == 1 { "Deleted 1 page.".into() } else { format!("Deleted {count} pages.") }, false, now);
                 }
             }
@@ -2339,7 +2501,7 @@ impl App {
                 if close.hovered() {
                     p.rect_filled(close_rect, CornerRadius::same(RADIUS_SM), if active { ACCENT } else { LINE });
                     theme::paint_icon(p, close_rect.center(), Icon::Close, INK);
-                } else if d.dirty {
+                } else if d.unsaved() {
                     p.circle_filled(close_rect.center(), 3.5, ACCENT_BRIGHT);
                 } else if active || hovered {
                     theme::paint_icon(p, close_rect.center(), Icon::Close, INK_MUTED);
@@ -2429,7 +2591,7 @@ impl App {
             if theme::icon_button(ui, Icon::Open, "Open  Ctrl+O", true, false).clicked() {
                 actions.push(Action::OpenDialog);
             }
-            let dirty = doc.as_ref().is_some_and(|d| d.dirty);
+            let dirty = doc.as_ref().is_some_and(|d| d.unsaved());
             if theme::icon_button(ui, Icon::Save, "Save  Ctrl+S", has && dirty, false).clicked() && dirty {
                 actions.push(Action::Save);
             }
@@ -3409,6 +3571,8 @@ impl App {
             if let Some((page, points)) = d.stroke.take() {
                 if points.len() > 1 {
                     let edit = Edit::Ink { page, points, color: [124, 58, 237], width: 2.0 };
+                    // As `change`.
+                    d.waiting += 1;
                     let _ = req.send(Req::Edit { id: d.id, edit });
                 }
             }
@@ -3931,8 +4095,8 @@ impl App {
     }
 
     fn modals(&mut self, ctx: &egui::Context) {
-        if let Some((id, page, at, text)) = &mut self.note_prompt {
-            let (id, page, at) = (*id, *page, *at);
+        let asking = self.confirm.is_some();
+        if let Some((_, _, _, text)) = &mut self.note_prompt {
             let mut choice = 0;
             let modal = egui::Modal::new(Id::unique("note")).frame(theme::modal_frame()).show(ctx, |ui| {
                 ui.set_width(360.0);
@@ -3941,8 +4105,8 @@ impl App {
                     egui::TextEdit::multiline(text).desired_rows(4).desired_width(f32::INFINITY).font(theme::body()),
                 );
                 menu::edit(&field, text, false);
-                // An open menu has the keyboard.
-                if !menu::open(ui) {
+                // An open menu has the keyboard, or the question in front.
+                if !menu::open(ui) && !asking {
                     field.request_focus();
                 }
                 ui.add_space(SPACE_3);
@@ -3956,15 +4120,14 @@ impl App {
                     }
                 });
             });
-            if modal.should_close() && choice == 0 {
+            // A click beside it or Esc doesn't throw away what was typed.
+            if modal.should_close() && choice == 0 && text.trim().is_empty() {
                 choice = 2;
             }
-            if choice != 0 {
-                let (_, _, _, text) = self.note_prompt.take().unwrap();
-                if choice == 1 && !text.trim().is_empty() {
-                    let edit = Edit::Note { page, at: [at.x, at.y], text: text.trim().to_string() };
-                    let _ = self.req.send(Req::Edit { id, edit });
-                }
+            match choice {
+                1 => self.add_note(),
+                2 => self.note_prompt = None,
+                _ => {}
             }
         }
 
@@ -3976,18 +4139,42 @@ impl App {
         // "Close others" asks about one changed tab after the other.
         while self.confirm.is_none() {
             let Some(id) = self.to_close.pop_front() else { break };
-            if self.docs.iter().any(|d| d.id == id && d.dirty) {
+            if self.docs.iter().any(|d| d.id == id && d.unsaved()) {
                 self.confirm = Some(Confirm::CloseTab(id));
             }
         }
-        if let Some(confirm) = &self.confirm {
+        if self.confirm == Some(Confirm::Wait) {
+            let mut choice = 0;
+            let modal = egui::Modal::new(Id::unique("wait")).frame(theme::modal_frame()).show(ctx, |ui| {
+                ui.set_width(340.0);
+                ui.label(RichText::new("Still working").font(theme::title()));
+                let body = "Shorui is still printing or saving a file. It closes by itself when that is done.";
+                ui.label(RichText::new(body).font(theme::body()).color(INK_MUTED));
+                ui.add_space(SPACE_3);
+                ui.horizontal(|ui| {
+                    if ui.add(plain("Close anyway")).clicked() {
+                        choice = 1;
+                    }
+                    if ui.add(plain("Keep open")).clicked() {
+                        choice = 2;
+                    }
+                });
+            });
+            if choice == 1 {
+                self.confirm = None;
+                self.quit_anyway = true;
+                Self::quit(ctx);
+            } else if modal.should_close() || choice == 2 {
+                self.stay();
+            }
+        } else if let Some(confirm) = &self.confirm {
             let (title, body, one) = match confirm {
                 Confirm::CloseTab(id) => {
                     let name = self.docs.iter().find(|d| d.id == *id).map(|d| d.title.clone()).unwrap_or_default();
                     ("Save changes?".to_string(), format!("{name} has changes that aren't saved."), true)
                 }
-                Confirm::Quit => {
-                    let k = self.docs.iter().filter(|d| d.dirty).count();
+                Confirm::Quit | Confirm::Wait => {
+                    let k = self.unsaved();
                     let body = if k == 1 {
                         "1 document has changes that aren't saved.".to_string()
                     } else {
@@ -4026,7 +4213,7 @@ impl App {
                         if let Some(d) = self.doc_by_id(id) {
                             d.close_after_save = true;
                             let (id, path) = (d.id, d.path.clone());
-                            let _ = self.req.send(Req::Save { id, path });
+                            self.job(Req::Save { id, path });
                         }
                     }
                     (Confirm::CloseTab(id), 2) => {
@@ -4035,14 +4222,15 @@ impl App {
                         }
                     }
                     (Confirm::Quit, 1) => {
+                        self.add_note();
                         self.quit_after_save = true;
-                        for d in self.docs.iter().filter(|d| d.dirty) {
-                            let _ = self.req.send(Req::Save { id: d.id, path: d.path.clone() });
+                        for d in self.docs.iter().filter(|d| d.unsaved()) {
+                            self.job(Req::Save { id: d.id, path: d.path.clone() });
                         }
                     }
                     (Confirm::Quit, 2) => {
                         self.quit_confirmed = true;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        Self::quit(ctx);
                     }
                     (Confirm::Quit, _) => self.stay(),
                     _ => {}
@@ -4530,19 +4718,7 @@ impl eframe::App for App {
         }
         single::close();
         self.converter.stop();
-        // Remember where each file was left, and the open tabs for next time.
-        for d in self.docs.iter().filter(|d| d.error.is_none() && !d.loading && d.n() > 0) {
-            self.settings.note_place(&d.path, d.current, d.zoom, d.n());
-        }
-        self.settings.session = if self.settings.restore_session {
-            // One that is still opening, or waits for its password, keeps the place it had.
-            let place = |d: &DocView| if d.loading { d.restore.unwrap_or((0, 0.0)) } else { (d.current, d.zoom) };
-            let open = self.docs.iter().filter(|d| d.error.is_none());
-            open.map(|d| (d.path.clone(), place(d).0, place(d).1)).collect()
-        } else {
-            Vec::new()
-        };
-        self.settings.books = self.books_open;
+        self.settings = self.leaving();
         self.settings.save();
         if let Some(setup) = self.setup.take()
             && let Err(e) = shorui_problems::quietly(|| std::process::Command::new(&setup.path).spawn())
@@ -4552,6 +4728,12 @@ impl eframe::App for App {
         // Last, or what fails above would be missing in the list. It takes a moment at most, and the setup
         // waits for a click before it needs Shorui's files.
         shorui_problems::finish();
+    }
+
+    /// Before each `ui`, and in its place while the window is minimized.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.drain(ctx.input(|i| i.time));
+        self.closing(ctx);
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
@@ -4571,6 +4753,7 @@ impl eframe::App for App {
                     }
                     if let Some(h) = self.hwnd {
                         shorui_problems::at_sign_out(h);
+                        shutdown::listen(h, ctx.clone());
                     }
                 }
                 // Keep track of where it is, so it can be saved when Shorui closes. Presentation
@@ -4592,7 +4775,6 @@ impl eframe::App for App {
                 st.log += &format!("first frame at {:.1} ms after launch\n", t.as_secs_f64() * 1000.0);
             }
         }
-        self.drain(now);
         self.copied(now);
         if let Some(text) = self.clipboard.take() {
             self.copy(&ctx, text);
@@ -4611,16 +4793,6 @@ impl eframe::App for App {
         }
         self.shortcuts(&ctx, &mut actions);
 
-        let unsaved = self.docs.iter().any(|d| d.dirty);
-        if self.quit_after_save && !unsaved {
-            self.quit_after_save = false;
-            self.quit_confirmed = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-        if ctx.input(|i| i.viewport().close_requested()) && !self.quit_confirmed && unsaved {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.confirm = Some(Confirm::Quit);
-        }
 
         let bar = |fill: Color32| egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(SPACE_2 as i8, 0));
         if self.present.is_none() && !self.full {
@@ -4676,12 +4848,17 @@ impl eframe::App for App {
         let title = match self.docs.get(self.active) {
             _ if self.books_open && self.book_title.is_empty() => "Books - Shorui".to_string(),
             _ if self.books_open => format!("{} - Shorui", self.book_title),
-            Some(d) => format!("{}{} - Shorui", d.title, if d.dirty { " (edited)" } else { "" }),
+            Some(d) => format!("{}{} - Shorui", d.title, if d.unsaved() { " (edited)" } else { "" }),
             None => "Shorui".to_string(),
         };
         if title != self.shown_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.shown_title = title;
+        }
+        // What was typed or drawn just now counts too.
+        self.tell_windows();
+        if self.selftest.is_none() {
+            shutdown::keep(self.leaving());
         }
         self.run_selftest(&ctx, started.elapsed());
     }
@@ -4690,6 +4867,340 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing;
+    use egui::{Event, ViewportCommand as Cmd, ViewportEvent};
+    use std::sync::MutexGuard;
+
+    /// Shorui without a window or an engine: the test is both.
+    struct Bench {
+        app: App,
+        ctx: egui::Context,
+        /// What the worker was asked.
+        asked: Receiver<Req>,
+        answer: Sender<Resp>,
+        frame: eframe::Frame,
+        minimized: bool,
+        time: f64,
+        _turn: MutexGuard<'static, ()>,
+    }
+
+    impl Bench {
+        /// With these PDFs of three pages open.
+        fn new(files: &[&str]) -> Self {
+            // What Windows is told is there once.
+            static TURN: Mutex<()> = Mutex::new(());
+            let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+            let dir = testing::folder();
+            let ctx = egui::Context::default();
+            let (req, asked) = crossbeam_channel::unbounded();
+            let (answer, resp) = crossbeam_channel::unbounded();
+            let files: Vec<_> = files.iter().map(|f| dir.join(f)).collect();
+            let count = files.len() as u64;
+            let launch = Launch { files, books: Vec::new(), restored: false, first: true, show_settings: false, inbox: std::sync::mpsc::channel().1, ended_badly: false };
+            let app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), launch, Instant::now(), Default::default(), req, resp);
+            let mut b = Self { app, ctx, asked, answer, frame: eframe::Frame::_new_kittest(), minimized: false, time: 0.0, _turn: turn };
+            shutdown::asked();
+            shutdown::set_unsaved(false);
+            (1..=count).for_each(|id| b.say(Resp::Opened { id, sizes: vec![[400.0, 600.0]; 3], outline: Vec::new() }));
+            b.step(Vec::new());
+            b
+        }
+
+        fn say(&self, r: Resp) {
+            self.answer.send(r).unwrap();
+        }
+
+        /// One picture of the window, or only its thinking while it is minimized.
+        fn pass(&mut self, events: Vec<Event>, close: bool) -> Vec<Cmd> {
+            self.time += 0.1;
+            let mut info = egui::ViewportInfo { minimized: Some(self.minimized), focused: Some(true), ..Default::default() };
+            if close {
+                info.events.push(ViewportEvent::Close);
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 800.0))),
+                viewports: [(egui::ViewportId::ROOT, info)].into_iter().collect(),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
+            let Self { app, frame, .. } = self;
+            if self.minimized {
+                let mut out = self.ctx.run_logic(&input, |ctx| eframe::App::logic(app, ctx, frame));
+                return out.viewport_commands.remove(&egui::ViewportId::ROOT).unwrap_or_default();
+            }
+            let mut out = self.ctx.run_ui(input, |ui| {
+                eframe::App::logic(app, &ui.ctx().clone(), frame);
+                eframe::App::ui(app, ui, frame);
+            });
+            let commands = out.viewport_output.remove(&egui::ViewportId::ROOT).map(|v| v.commands).unwrap_or_default();
+            out.drop_without_applying_deltas();
+            commands
+        }
+
+        fn step(&mut self, events: Vec<Event>) -> Vec<Cmd> {
+            self.pass(events, false)
+        }
+
+        /// The cross of the window. True if it closes.
+        fn cross(&mut self) -> bool {
+            !self.pass(Vec::new(), true).contains(&Cmd::CancelClose)
+        }
+
+        fn act(&mut self, a: Action) {
+            let ctx = self.ctx.clone();
+            self.app.apply(&ctx, vec![a]);
+        }
+
+        fn edited(&self, id: DocId) {
+            self.say(Resp::Edited { id, epoch: 1, sizes: Vec::new(), outline: Vec::new(), pages: Some(vec![0]), note: "", can_undo: true, can_redo: false });
+            self.say(Resp::EditDone { id });
+        }
+
+        /// The requests since the last time, but not the ones for pictures.
+        fn asks(&self) -> Vec<Req> {
+            self.asked.try_iter().filter(|r| !matches!(r, Req::Tile { .. } | Req::Thumb { .. } | Req::Text { .. } | Req::Cover { .. })).collect()
+        }
+
+        /// A click on the button with this name in the question in front.
+        fn click(&mut self, name: &str) -> Vec<Cmd> {
+            use egui::accesskit::Role;
+            self.ctx.enable_accesskit();
+            let mut at = None;
+            for _ in 0..3 {
+                self.time += 0.1;
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 800.0))), time: Some(self.time), ..Default::default() };
+                let Self { app, frame, .. } = self;
+                let mut out = self.ctx.run_ui(input, |ui| {
+                    eframe::App::logic(app, &ui.ctx().clone(), frame);
+                    eframe::App::ui(app, ui, frame);
+                });
+                let nodes = out.platform_output.accesskit_update.take().map(|u| u.nodes).unwrap_or_default();
+                at = nodes.iter().rev().find(|(_, n)| n.role() == Role::Button && n.label() == Some(name)).and_then(|(_, n)| n.bounds()).or(at);
+                out.drop_without_applying_deltas();
+            }
+            let at = at.unwrap_or_else(|| panic!("no button {name:?}"));
+            let pos = pos2((at.x0 + at.x1) as f32 / 2.0, (at.y0 + at.y1) as f32 / 2.0);
+            self.press(pos)
+        }
+
+        fn press(&mut self, pos: egui::Pos2) -> Vec<Cmd> {
+            let button = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            let mut all = self.step(vec![Event::PointerMoved(pos)]);
+            all.extend(self.step(vec![button(true)]));
+            all.extend(self.step(vec![button(false)]));
+            all.extend(self.step(Vec::new()));
+            all
+        }
+    }
+
+    #[test]
+    fn a_change_under_way_counts_as_unsaved() {
+        for a in [Action::Highlight([1, 2, 3]), Action::Unhighlight(0, Vec2::ZERO), Action::Rotate(true, None), Action::Delete(Some(0)), Action::MovePages(vec![0], 3), Action::Undo, Action::Redo] {
+            let mut b = Bench::new(&["a.pdf"]);
+            b.app.settings.editing = true;
+            b.app.docs[0].sel = Some(((0, 0), (0, 3)));
+            assert!(b.app.unsaved() == 0);
+            b.act(a);
+            // The worker is busy with a long print and says nothing.
+            assert!(b.app.docs[0].unsaved() && !b.app.docs[0].dirty);
+            b.act(Action::Save);
+            assert!(matches!(b.asks()[..], [Req::Edit { .. } | Req::Undo { .. } | Req::Redo { .. }, Req::Save { .. }]));
+            b.app.jobs.store(0, Ordering::Relaxed);
+            b.act(Action::Close(0));
+            assert_eq!((b.app.confirm, b.app.docs.len()), (Some(Confirm::CloseTab(1)), 1));
+            b.app.confirm = None;
+            assert!(!b.cross());
+            assert_eq!(b.app.confirm, Some(Confirm::Quit));
+        }
+        // The answer: nothing was changed. Then nothing is asked.
+        let mut b = Bench::new(&["a.pdf"]);
+        b.act(Action::Undo);
+        b.say(Resp::EditDone { id: 1 });
+        assert!(b.cross());
+        // Or something was.
+        b.act(Action::Undo);
+        b.edited(1);
+        assert!(!b.cross());
+        assert!(b.app.docs[0].dirty && b.app.docs[0].waiting == 0);
+    }
+
+    #[test]
+    fn a_pen_stroke_under_way_counts_as_unsaved() {
+        let mut b = Bench::new(&["a.pdf"]);
+        b.act(Action::TogglePen);
+        let at = |x: f32, y: f32| Event::PointerMoved(pos2(x, y));
+        let button = |x: f32, y: f32, pressed| Event::PointerButton { pos: pos2(x, y), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        b.step(vec![at(700.0, 300.0)]);
+        b.step(vec![button(700.0, 300.0, true)]);
+        b.step(vec![at(720.0, 330.0)]);
+        b.step(vec![at(740.0, 360.0)]);
+        b.step(vec![button(740.0, 360.0, false)]);
+        assert!(matches!(b.asks()[..], [Req::Edit { edit: Edit::Ink { .. }, .. }]));
+        assert!(!b.cross());
+    }
+
+    #[test]
+    fn a_change_after_the_save_isn_t_lost() {
+        // Close, "Save", and one more change before the save is done.
+        let mut b = Bench::new(&["a.pdf"]);
+        b.act(Action::Undo);
+        b.act(Action::Close(0));
+        b.click("Save");
+        b.edited(1);
+        b.act(Action::Undo);
+        b.say(Resp::Saved { id: 1, path: b.app.docs[0].path.clone() });
+        b.say(Resp::JobDone);
+        b.step(Vec::new());
+        assert_eq!((b.app.docs.len(), b.app.confirm), (1, Some(Confirm::CloseTab(1))));
+        // The same for all of Shorui.
+        b.app.confirm = None;
+        assert!(!b.cross());
+        b.click("Save");
+        b.act(Action::Undo);
+        b.say(Resp::Saved { id: 1, path: b.app.docs[0].path.clone() });
+        b.say(Resp::JobDone);
+        assert!(!b.step(Vec::new()).contains(&Cmd::Close));
+        assert_eq!(b.app.confirm, Some(Confirm::Quit));
+    }
+
+    #[test]
+    fn closing_waits_for_what_is_under_way() {
+        let mut b = Bench::new(&["a.pdf"]);
+        let to = testing::folder().join("made-up.pdf");
+        b.app.job(Req::Extract { id: 1, pages: vec![0], path: to });
+        assert!(!b.cross());
+        assert_eq!(b.app.confirm, Some(Confirm::Wait));
+        // It is done: Shorui closes by itself.
+        b.say(Resp::Notice { text: "Extracted 1 page.".into(), error: false });
+        b.say(Resp::JobDone);
+        assert!(b.step(Vec::new()).contains(&Cmd::Close));
+        assert!(b.cross());
+
+        // It failed: Shorui stays and says so.
+        drop(b);
+        let mut b = Bench::new(&["a.pdf"]);
+        b.app.job(Req::Extract { id: 1, pages: vec![0], path: "Z:\\made-up.pdf".into() });
+        assert!(!b.cross());
+        b.say(Resp::Notice { text: "Can't extract.".into(), error: true });
+        b.say(Resp::JobDone);
+        assert!(!b.step(Vec::new()).contains(&Cmd::Close));
+        assert!(b.app.confirm.is_none() && b.app.toast.as_ref().is_some_and(|t| t.error));
+
+        // Not waited for, and kept open.
+        b.app.job(Req::Extract { id: 1, pages: vec![0], path: "Z:\\made-up.pdf".into() });
+        assert!(!b.cross());
+        assert!(!b.click("Keep open").contains(&Cmd::Close));
+        assert!(!b.cross());
+        assert!(b.click("Close anyway").contains(&Cmd::Close));
+        assert!(b.cross());
+    }
+
+    /// "Discard" is about the changes, not about a print.
+    #[test]
+    fn discarding_still_waits_for_a_print() {
+        let mut b = Bench::new(&["a.pdf"]);
+        b.app.jobs.fetch_add(1, Ordering::Relaxed);
+        b.act(Action::Undo);
+        assert!(!b.cross());
+        assert!(b.click("Discard").contains(&Cmd::Close));
+        assert!(!b.cross());
+        assert_eq!(b.app.confirm, Some(Confirm::Wait));
+        b.say(Resp::JobDone);
+        assert!(b.step(Vec::new()).contains(&Cmd::Close));
+        assert!(b.cross());
+    }
+
+    /// Closed from the taskbar, a minimized window isn't drawn, only asked.
+    #[test]
+    fn a_minimized_window_asks_too() {
+        let mut b = Bench::new(&["a.pdf"]);
+        b.act(Action::Undo);
+        b.minimized = true;
+        let said = b.pass(Vec::new(), true);
+        assert!(said.contains(&Cmd::CancelClose) && said.contains(&Cmd::Minimized(false)));
+        assert_eq!(b.app.confirm, Some(Confirm::Quit));
+        b.app.confirm = None;
+        b.say(Resp::EditDone { id: 1 });
+        assert!(b.cross());
+    }
+
+    #[test]
+    fn a_typed_note_stays() {
+        let mut b = Bench::new(&["a.pdf"]);
+        b.act(Action::NoteAt(0, vec2(50.0, 50.0)));
+        b.step(Vec::new());
+        b.step(vec![Event::Text("a long note".into())]);
+        assert_eq!(b.app.note_prompt.as_ref().unwrap().3, "a long note");
+        b.press(pos2(20.0, 700.0));
+        let esc = |pressed| Event::Key { key: Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        b.step(vec![esc(true), esc(false)]);
+        b.step(Vec::new());
+        assert_eq!(b.app.note_prompt.as_ref().unwrap().3, "a long note");
+        // Closing asks, and "Save" keeps the note.
+        assert!(!b.cross());
+        b.asks();
+        b.click("Save");
+        let asks = b.asks();
+        assert!(matches!(&asks[..], [Req::Edit { edit: Edit::Note { text, .. }, .. }, Req::Save { .. }] if text == "a long note"));
+        // With nothing typed, a click beside the box closes it.
+        drop(b);
+        let mut b = Bench::new(&["a.pdf"]);
+        b.act(Action::NoteAt(0, vec2(50.0, 50.0)));
+        b.step(Vec::new());
+        b.press(pos2(20.0, 700.0));
+        assert!(b.app.note_prompt.is_none());
+    }
+
+    #[test]
+    fn a_shutdown_asks_about_unsaved_changes() {
+        let mut b = Bench::new(&["a.pdf"]);
+        assert!(!shutdown::holds());
+        b.act(Action::Undo);
+        b.step(Vec::new());
+        assert!(shutdown::holds());
+        shutdown::pretend();
+        assert!(b.step(Vec::new()).contains(&Cmd::Focus));
+        assert_eq!(b.app.confirm, Some(Confirm::Quit));
+        assert!(shutdown::reason());
+        // "Cancel" answers it: Windows needs no reason any more.
+        b.click("Cancel");
+        assert!(b.app.confirm.is_none() && !shutdown::reason());
+        // Saved: Shorui closes, and nothing holds Windows up.
+        shutdown::pretend();
+        b.step(Vec::new());
+        b.click("Save");
+        assert!(shutdown::reason());
+        b.edited(1);
+        b.say(Resp::Saved { id: 1, path: b.app.docs[0].path.clone() });
+        b.say(Resp::JobDone);
+        assert!(b.step(Vec::new()).contains(&Cmd::Close));
+        assert!(!shutdown::holds() && !shutdown::reason());
+        // A typed note counts in the frame it was typed.
+        drop(b);
+        let mut b = Bench::new(&["a.pdf"]);
+        b.act(Action::NoteAt(0, vec2(50.0, 50.0)));
+        b.step(Vec::new());
+        b.step(vec![Event::Text("note".into())]);
+        assert!(shutdown::holds());
+    }
+
+    /// What is written when Windows ends Shorui: the open tab, its page and the window's place.
+    #[test]
+    fn a_shutdown_keeps_tabs_and_pages() {
+        let mut b = Bench::new(&["shutdown.pdf"]);
+        b.app.settings.window = Some(crate::window::Placement { rect: [10, 20, 900, 700], maximized: false });
+        b.act(Action::GoTo(2));
+        b.step(Vec::new());
+        b.step(Vec::new());
+        assert_eq!(b.app.docs[0].current, 2);
+        shutdown::save();
+        let after = Settings::load();
+        let path = testing::folder().join("shutdown.pdf");
+        assert_eq!(after.session.iter().map(|s| (s.0.clone(), s.1)).collect::<Vec<_>>(), [(path.clone(), 2)]);
+        assert_eq!(after.place(&path).map(|p| p.0), Some(2));
+        assert_eq!(after.window.map(|w| w.rect), Some([10, 20, 900, 700]));
+    }
 
     #[test]
     fn only_page_changes_need_editing() {
