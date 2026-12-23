@@ -896,6 +896,14 @@ impl Action {
     }
 }
 
+/// What a thread of its own (`App::aside`) did.
+enum Aside {
+    /// A copy from the shelf was saved, or why not.
+    Copy(Result<(), String>),
+    /// The downloaded engines are gone. False if something had to stay.
+    Engines(bool),
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Confirm {
     CloseTab(DocId),
@@ -1048,6 +1056,10 @@ pub struct App {
     wheel: f32,
     pack_tx: std::sync::mpsc::Sender<neural::Progress>,
     pack_rx: std::sync::mpsc::Receiver<neural::Progress>,
+    /// The downloaded engines are being removed.
+    ocr_removing: bool,
+    aside_tx: std::sync::mpsc::Sender<Aside>,
+    aside_rx: std::sync::mpsc::Receiver<Aside>,
     /// A neural OCR download in progress: the engine, bytes done, bytes in all.
     ocr_download: Option<(Kind, u64, u64)>,
     ocr_error: Option<String>,
@@ -1133,6 +1145,7 @@ impl App {
         gens.ocr.store(settings.ocr, Ordering::Relaxed);
         let (update_tx, update_rx) = std::sync::mpsc::channel();
         let (pack_tx, pack_rx) = std::sync::mpsc::channel();
+        let (aside_tx, aside_rx) = std::sync::mpsc::channel();
         let selftest = std::env::var_os("SHORUI_SELFTEST").map(|d| SelfTest {
             dir: PathBuf::from(d),
             phase: 0,
@@ -1200,6 +1213,9 @@ impl App {
             wheel: 0.0,
             pack_tx,
             pack_rx,
+            ocr_removing: false,
+            aside_tx,
+            aside_rx,
             ocr_download: None,
             ocr_error: None,
             hwnd: None,
@@ -1297,6 +1313,28 @@ impl App {
     fn job(&self, req: Req) {
         self.jobs.fetch_add(1, Ordering::Relaxed);
         let _ = self.req.send(req);
+    }
+
+    /// Does something that may take a while on a thread of its own. Closing waits until it is done.
+    fn aside(&self, ctx: &egui::Context, work: impl FnOnce() -> Aside + Send + 'static) {
+        self.jobs.fetch_add(1, Ordering::Relaxed);
+        let (tx, ctx) = (self.aside_tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(work());
+            ctx.request_repaint();
+        });
+    }
+
+    /// Saves a copy from the shelf. One of a downloaded book (`of`) keeps counting as downloaded.
+    fn shelf_copy(&self, ctx: &egui::Context, file: &Path, of: PathBuf, to: PathBuf) {
+        // Opened here: the next copy takes this file away.
+        let file = std::fs::File::open(file);
+        self.aside(ctx, move || {
+            let mut bytes = Vec::new();
+            let read = file.and_then(|mut f| std::io::Read::read_to_end(&mut f, &mut bytes));
+            let saved = read.and_then(|_| settings::write_safely(&to, &bytes, Some(&of)));
+            Aside::Copy(saved.inspect_err(shorui_problems::not_saved).map_err(|e| e.to_string()))
+        });
     }
 
     /// Asks for a place and saves there. False if none was chosen.
@@ -1494,7 +1532,7 @@ impl App {
     }
 
     /// What the Books page wants from the window.
-    fn book_wishes(&mut self, actions: &mut Vec<Action>) {
+    fn book_wishes(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         for w in self.books.as_mut().map(Books::wishes).unwrap_or_default() {
             let books = self.books.as_ref().expect("it just answered");
             match w {
@@ -1548,18 +1586,11 @@ impl App {
                         crate::render::pages::close(id);
                     });
                 }
-                Wish::SaveFile { file, name, .. } => {
+                Wish::SaveFile { file, of, name, .. } => {
                     let name: String = name.chars().map(|c| if c.is_control() || "\\/:*?\"<>|".contains(c) { ' ' } else { c }).collect();
                     let ending = name.rsplit('.').next().unwrap_or("pdf").to_string();
                     if let Some(p) = rfd::FileDialog::new().add_filter(ending.to_uppercase(), &[&ending]).set_file_name(name.trim()).save_file() {
-                        let saved = std::fs::read(&file).and_then(|b| settings::write_safely(&p, &b, None));
-                        books.say(&match saved {
-                            Ok(()) => "Saved.".to_string(),
-                            Err(e) => {
-                                shorui_problems::not_saved(&e);
-                                format!("The copy couldn't be saved: {e}")
-                            }
-                        });
+                        self.shelf_copy(ctx, &file, of, p);
                     }
                 }
                 Wish::Insert(at) => {
@@ -1759,6 +1790,25 @@ impl App {
     fn drain(&mut self, now: f64) {
         let frame = self.frame;
         let dark = self.gens.night.load(Ordering::Relaxed);
+        while let Ok(done) = self.aside_rx.try_recv() {
+            self.jobs.fetch_sub(1, Ordering::Relaxed);
+            match done {
+                Aside::Copy(saved) => {
+                    if saved.is_err() && self.confirm == Some(Confirm::Wait) {
+                        self.stay();
+                    }
+                    if let Some(b) = &self.books {
+                        b.say(&saved.map_or_else(|e| format!("The copy couldn't be saved: {e}"), |()| "Saved.".into()));
+                    }
+                }
+                Aside::Engines(whole) => {
+                    self.ocr_removing = false;
+                    if !whole {
+                        self.say("Some engine files stayed in the OCR folder. Shorui will retry busy files next time. Unverified files stay.", true, now);
+                    }
+                }
+            }
+        }
         while let Ok(r) = self.resp.try_recv() {
             match r {
                 Resp::Fatal(e) => self.fatal = Some(e),
@@ -3918,7 +3968,7 @@ impl App {
                     d.text_pending.clear();
                 }
             }
-            let busy = self.ocr_download.is_some();
+            let busy = self.ocr_download.is_some() || self.ocr_removing;
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(SPACE_2, SPACE_2);
                 for (kind, name) in [(Kind::Windows, "Windows"), (Kind::Latin, "Neural: Latin"), (Kind::Cjk, "Neural: Chinese & Japanese")] {
@@ -3976,9 +4026,8 @@ impl App {
                     if self.settings.ocr_engine.neural() {
                         self.use_engine(Kind::Windows);
                     }
-                    if !neural::remove() {
-                        self.say("Some engine files stayed in the OCR folder. Shorui will retry busy files next time. Unverified files stay.", true, ctx.input(|i|i.time));
-                    }
+                    self.ocr_removing = true;
+                    self.aside(ctx, || Aside::Engines(neural::remove()));
                 }
             }
 
@@ -4908,7 +4957,7 @@ impl eframe::App for App {
         if !dropped.is_empty() && !self.converter.open {
             actions.push(Action::OpenFiles(dropped));
         }
-        self.book_wishes(&mut actions);
+        self.book_wishes(&ctx, &mut actions);
         // Files opened from Explorer while this window was already up.
         while let Ok(p) = self.inbox.try_recv() {
             actions.push(if p.as_os_str() == single::SETTINGS { Action::Settings } else { Action::Open(p) });
@@ -5470,6 +5519,56 @@ mod tests {
         b.app.settings.update_found = None;
         b.app.settings.update_later = None;
         b.app.settings.save();
+    }
+
+    /// Waits for a thread of the window's own.
+    fn aside_done(b: &mut Bench) -> Vec<Cmd> {
+        for _ in 0..500 {
+            let commands = b.step(Vec::new());
+            if b.app.jobs.load(Ordering::Relaxed) == 0 {
+                return commands;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("it never answered");
+    }
+
+    /// A copy from the shelf still counts as downloaded, and Shorui stays open until it is written.
+    #[test]
+    fn a_copy_from_the_shelf_is_whole_and_marked() {
+        let dir = testing::folder();
+        let (book, made, to) = (dir.join("shelf.pdf"), dir.join("shelf-out"), dir.join("shelf-copy.pdf"));
+        std::fs::write(&book, "the book").unwrap();
+        std::fs::write(&made, "the copy").unwrap();
+        let mark = |p: &Path| PathBuf::from(format!("{}:Zone.Identifier", p.display()));
+        std::fs::write(mark(&book), "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+        let mut b = Bench::new(&[]);
+        b.app.shelf_copy(&b.ctx.clone(), &made, book, to.clone());
+        assert!(!b.cross() || b.app.jobs.load(Ordering::Relaxed) == 0);
+        aside_done(&mut b);
+        assert_eq!(std::fs::read(&to).unwrap(), b"the copy");
+        assert!(std::fs::read_to_string(mark(&to)).unwrap().contains("ZoneId=3"));
+    }
+
+    #[test]
+    fn closing_waits_for_a_thread_of_its_own() {
+        let mut closed = Vec::new();
+        for saved in [Ok(()), Err("the drive is full".to_string())] {
+            let mut b = Bench::new(&[]);
+            let (go, wait) = std::sync::mpsc::channel();
+            b.app.aside(&b.ctx.clone(), move || {
+                let _ = wait.recv_timeout(std::time::Duration::from_secs(20));
+                Aside::Copy(saved)
+            });
+            assert!(!b.cross());
+            assert_eq!(b.app.confirm, Some(Confirm::Wait));
+            assert!(!b.step(Vec::new()).contains(&Cmd::Close));
+            go.send(()).unwrap();
+            closed.push(aside_done(&mut b).contains(&Cmd::Close));
+            assert!(b.app.confirm.is_none());
+        }
+        // One that failed is said, so the window stays.
+        assert_eq!(closed, [true, false]);
     }
 
     /// What is written when Windows ends Shorui: the open tab, its page and the window's place.
