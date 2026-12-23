@@ -853,6 +853,12 @@ fn page_items(m: &mut menu::Menu, at: u32, only: Option<u32>, these: &str, can_d
     if cropped && m.item(crop::WHOLE, "") {
         actions.push(Action::Uncrop(only));
     }
+    if m.item("Blank page before", "") {
+        actions.push(Action::Blank(at, false));
+    }
+    if m.item("Blank page after", "") {
+        actions.push(Action::Blank(at, true));
+    }
     if m.item("Insert a PDF before", "") {
         actions.push(Action::InsertPdf(at));
     }
@@ -936,6 +942,8 @@ enum Action {
     NoteAt(u32, Vec2),
     MovePages(Vec<u32>, u32),
     InsertPdf(u32),
+    /// An empty page before or after this one.
+    Blank(u32, bool),
     ToggleEditing,
     /// Something was tried that Editing has to be on for.
     NeedsEditing,
@@ -961,7 +969,7 @@ enum Action {
 impl Action {
     /// Changes the pages themselves, so Editing has to be on.
     fn edits_pages(&self) -> bool {
-        matches!(self, Action::Rotate(..) | Action::Crop(_) | Action::CropNow | Action::Uncrop(_) | Action::UncropMeant | Action::Delete(_) | Action::MovePages(..) | Action::InsertPdf(_))
+        matches!(self, Action::Rotate(..) | Action::Crop(_) | Action::CropNow | Action::Uncrop(_) | Action::UncropMeant | Action::Delete(_) | Action::MovePages(..) | Action::InsertPdf(_) | Action::Blank(..))
     }
 }
 
@@ -2545,6 +2553,12 @@ impl App {
                         d.selected.clear();
                         let (id, edit) = (d.id, Edit::Move { pages, before });
                         self.edit(id, edit);
+                    }
+                }
+                Action::Blank(page, after) => {
+                    if let Some(d) = self.doc() {
+                        let id = d.id;
+                        self.edit(id, Edit::Blank { page, after });
                     }
                 }
                 Action::InsertPdf(at) => {
@@ -5771,6 +5785,13 @@ mod tests {
         b.say(Resp::Cropped { id: 1, epoch: 1, pages: vec![page] });
         b.click(crop::WHOLE);
         assert!(matches!(&b.asks()[..], [.., Req::Edit { edit: Edit::Uncrop { pages }, .. }] if *pages == [page]));
+
+        for (name, at_end) in [("Blank page before", false), ("Blank page after", true)] {
+            b.right_click(pos2(700.0, 300.0));
+            b.click(&sub);
+            b.click(name);
+            assert!(matches!(&b.asks()[..], [.., Req::Edit { edit: Edit::Blank { page: p, after }, .. }] if *p == page && *after == at_end));
+        }
     }
 
     /// What ends cropping, and what only takes the frame away.
@@ -6028,7 +6049,7 @@ mod tests {
 
     #[test]
     fn only_page_changes_need_editing() {
-        let pages = [Action::Rotate(true, None), Action::Rotate(false, Some(1)), Action::Delete(None), Action::Delete(Some(0)), Action::MovePages(vec![1], 0), Action::InsertPdf(0), Action::Crop(None), Action::CropNow, Action::Uncrop(None), Action::UncropMeant];
+        let pages = [Action::Rotate(true, None), Action::Rotate(false, Some(1)), Action::Delete(None), Action::Delete(Some(0)), Action::MovePages(vec![1], 0), Action::InsertPdf(0), Action::Crop(None), Action::CropNow, Action::Uncrop(None), Action::UncropMeant, Action::Blank(0, true)];
         assert!(pages.iter().all(Action::edits_pages));
         let free = [
             Action::Highlight([0; 3]), Action::Markup(Markup::Underline), Action::NoteAt(0, Vec2::ZERO), Action::Unhighlight(0, Vec2::ZERO), Action::TogglePen,

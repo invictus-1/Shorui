@@ -96,6 +96,8 @@ pub enum Edit {
     Crop { page: u32, frame: [f32; 4], pages: Vec<u32> },
     /// Shows all of these pages again.
     Uncrop { pages: Vec<u32> },
+    /// Puts an empty page before or after this one, as large as it is seen.
+    Blank { page: u32, after: bool },
     /// Removes the topmost annotation under a point.
     RemoveAnnot { page: u32, at: [f32; 2] },
 }
@@ -419,6 +421,9 @@ enum Step {
     AddAnnots(Vec<AnnotSpec>),
     /// What is to be visible of these pages, in their own directions: left, bottom, right, top.
     Show(Vec<(u32, [f32; 4])>),
+    /// Makes an empty page of this size at this place, or takes it out again.
+    Blank(u32, [f32; 2]),
+    Unblank(u32, [f32; 2]),
     /// Removes the newest annotation on each spec's page, last spec first.
     PopAnnots(Vec<AnnotSpec>),
     /// Replaces the whole document with these bytes, and what that does to the page numbers. Used for edits with no
@@ -1935,6 +1940,17 @@ impl Worker {
                 let note = if boxes.len() == 1 { "The whole page is shown again." } else { "The whole pages are shown again." };
                 (note, self.run_step(id, Step::Show(boxes)))
             }
+            Edit::Blank { page, after } => {
+                let beside = self.place(id, seen, page).and_then(|(page, _)| {
+                    let d = self.docs.get(&id).ok_or(NOT_THERE)?;
+                    let lie = d.doc.pages().get(page as PdfPageIndex).and_then(|p| Lie::of(&p)).map_err(|_| NOT_THERE)?;
+                    Ok((page + after as u32, lie.size()))
+                });
+                match beside {
+                    Ok((at, size)) => ("Blank page added.", self.run_step(id, Step::Blank(at, size))),
+                    Err(e) => return self.send(Resp::EditFailed { error: e.into() }),
+                }
+            }
             // The remaining edits have no cheap inverse: keep the document as it was.
             Edit::Delete { pages } => {
                 let mut pages = self.still(id, seen, pages);
@@ -2085,6 +2101,23 @@ impl Worker {
                     }
                 }
                 Ok((Step::Show(before.iter().map(|b| (b.0, b.1.seen)).collect()), Changed::Turned(before)))
+            }
+            Step::Blank(at, [w, h]) => {
+                let d = self.docs.get_mut(&id).ok_or(missing)?;
+                let size = PdfPagePaperSize::Custom(PdfPoints::new(w), PdfPoints::new(h));
+                let mut page = d.doc.pages_mut().create_page_at_index(size, at as PdfPageIndex)?;
+                // What all pages of the file show may be another part of a page.
+                let fits = Lie::of(&page).is_ok_and(|l| l.seen.iter().zip([0.0, 0.0, w, h]).all(|(a, b)| (a - b).abs() < 0.1));
+                if !fits && let Err(e) = show_only(&mut page, [0.0, 0.0, w, h]) {
+                    let _ = page.delete();
+                    return Err(e);
+                }
+                Ok((Step::Unblank(at, [w, h]), Changed::All(Shift::In(vec![at]))))
+            }
+            Step::Unblank(at, size) => {
+                let d = self.docs.get(&id).ok_or(missing)?;
+                d.doc.pages().get(at as PdfPageIndex)?.delete()?;
+                Ok((Step::Blank(at, size), Changed::All(Shift::Out(vec![at]))))
             }
             Step::Moves(moves) => {
                 let d = self.docs.get(&id).ok_or(missing)?;
@@ -2458,6 +2491,14 @@ mod tests {
         assert_eq!(noted(), two);
         undo();
 
+        // Blank pages, and one beside the page it was meant for.
+        d.edit(Edit::Blank { page: 0, after: false });
+        begun(note());
+        assert_eq!(noted(), two);
+        begun(Edit::Blank { page: 1, after: true });
+        assert_eq!(sheets(&d).iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["", "one", "two", "", "three", "four"]);
+        (0..3).for_each(|_| undo());
+
         // A pen line, and removing a mark.
         d.edit(Edit::Move { pages: vec![1], before: 4 });
         begun(Edit::Ink { page: 1, points: vec![[50.0, 60.0], [90.0, 80.0]], color: [1, 2, 3], width: 2.0 });
@@ -2731,12 +2772,18 @@ mod tests {
             Edit::Uncrop { pages: vec![0, 1, 2] },
             Edit::Insert { path: other, at: 1 },
             Edit::Crop { page: 1, frame: [0.0, 0.0, 100.0, 300.0], pages: vec![1] },
+            Edit::Blank { page: 1, after: false },
+            Edit::Move { pages: vec![1], before: 0 },
+            Edit::Blank { page: 3, after: true },
+            Edit::Delete { pages: vec![0, 2] },
+            Edit::Rotate { pages: vec![2], clockwise: false },
+            Edit::Note { page: 2, at: [20.0, 20.0], text: "mine".into() },
         ];
         let count = edits.len();
         for edit in edits {
             assert!(failure(&d.edit(edit)).is_none());
             states.push(look());
-            assert_ne!(states[states.len() - 1], states[states.len() - 2]);
+            assert!(states.len() == count + 1 || states[states.len() - 1] != states[states.len() - 2]);
         }
         for _ in 0..2 {
             for k in (0..count).rev() {
@@ -2764,6 +2811,94 @@ mod tests {
         d.until(|r| matches!(r, Resp::JobDone));
         let (seen, all) = boxes(&to, 0);
         assert!(close_to(&[seen[2] - seen[0], seen[3] - seen[1]], &[100.0, 100.0]) && all[2] - all[0] > 300.0);
+    }
+
+    /// As large as the page beside it is seen, and light to undo.
+    #[test]
+    fn a_blank_page_is_like_the_one_beside_it() {
+        let page = |k: usize| match k {
+            0 => String::new(),
+            1 => "/Rotate 90".into(),
+            2 => "/CropBox[50 50 250 350]/Rotate 270".into(),
+            _ => "/MediaBox[-10 -10 90 190]".into(),
+        };
+        let file = testing::folder().join("blank.pdf");
+        // Every page of the file is turned and cropped, unless it says something else.
+        let with = testing::With { page: &page, all_pages: "/MediaBox[0 0 400 600]/CropBox[0 100 400 600]/Rotate 180", ..Default::default() };
+        std::fs::write(&file, testing::pdf_with(&[Page::Text("one"), Page::Text("two"), Page::Text("three"), Page::Text("four")], false, 0, &with)).unwrap();
+        let d = Desk::open(&file);
+        let look = || (0..sheets(&d).len() as u32).map(|p| (words(&d, p), size(&d, p))).collect::<Vec<_>>();
+        let before = look();
+        assert_eq!(before.iter().map(|b| b.1).collect::<Vec<_>>(), [[400.0, 500.0], [500.0, 400.0], [300.0, 200.0], [90.0, 90.0]]);
+        for (p, (_, s)) in before.iter().enumerate() {
+            for after in [false, true] {
+                let said = d.edit(Edit::Blank { page: p as u32, after });
+                assert!(matches!(&said[..], [Resp::Edited { moved: true, sizes, note, .. }, Resp::EditDone { .. }] if sizes.len() == 5 && *note == "Blank page added."));
+                let mut now = look();
+                assert_eq!(now.remove(p + after as usize), (String::new(), *s), "{p} {after}");
+                assert_eq!(now, before);
+                step(&d, true);
+                assert_eq!(look(), before);
+                step(&d, false);
+                assert_eq!(look()[p + after as usize].1, *s);
+                step(&d, true);
+            }
+        }
+        let id = d.id;
+        assert_eq!(pages::call(move |w| w.docs[&id].redo.iter().map(Step::bytes).sum::<usize>()), Ok(0));
+        // One after the other, written on, saved and opened again.
+        d.edit(Edit::Blank { page: 3, after: true });
+        d.edit(Edit::Blank { page: 4, after: true });
+        d.edit(Edit::Note { page: 5, at: [30.0, 30.0], text: "mine".into() });
+        let now = look();
+        assert_eq!((now.len(), now[5].1), (6, [90.0, 90.0]));
+        assert!(cropped(&d).iter().all(|p| *p < 4));
+        let saved = save(&d, "blank-saved.pdf");
+        drop(d);
+        let d = Desk::open(&saved);
+        assert_eq!((0..6).map(|p| (words(&d, p), size(&d, p))).collect::<Vec<_>>(), now);
+        assert_eq!(pages::text(d.id, 5).unwrap().notes.len(), 1);
+    }
+
+    /// Bookmarks and links lead to the same pages as before, and so after undo, redo and saving.
+    #[test]
+    fn links_and_bookmarks_follow_their_pages() {
+        let page = |k: usize| {
+            let to = if k == 0 { "/Annots[<</Type/Annot/Subtype/Link/Rect[10 10 90 40]/Dest[13 0 R/Fit]>>]" } else { "" };
+            format!("/MediaBox[0 0 400 600]{to}")
+        };
+        // Four pages are the objects up to 18.
+        let parts = ["<</Type/Outlines/First 20 0 R/Last 21 0 R/Count 2>>", "<</Title(Second)/Parent 19 0 R/Next 21 0 R/Dest[10 0 R/Fit]>>", "<</Title(Fourth)/Parent 19 0 R/Prev 20 0 R/Dest[16 0 R/Fit]>>"];
+        let with = testing::With { page: &page, root: "/Outlines 19 0 R", parts: &parts, ..Default::default() };
+        let file = testing::folder().join("led.pdf");
+        std::fs::write(&file, testing::pdf_with(&[Page::Text("one"), Page::Text("two"), Page::Text("three"), Page::Text("four")], false, 0, &with)).unwrap();
+        // What the link and the bookmarks lead to, by what is written there.
+        let led = |d: &Desk| {
+            let id = d.id;
+            let outline = pages::call(move |w| outline_of(&w.docs[&id].doc)).unwrap();
+            let mut to: Vec<_> = outline.iter().map(|o| words(d, o.page.unwrap())).collect();
+            let all = sheets(d);
+            let from = all.iter().position(|s| s.0 == "one").unwrap() as u32;
+            let Link::Page(p) = pages::text(id, from).unwrap().links[0].1 else { panic!("another link") };
+            to.push(words(d, p));
+            to
+        };
+        let d = Desk::open(&file);
+        let right = ["two", "four", "three"];
+        assert_eq!(led(&d), right);
+        d.edit(Edit::Blank { page: 0, after: false });
+        assert_eq!((led(&d), sheets(&d).len()), (right.map(String::from).to_vec(), 5));
+        d.edit(Edit::Blank { page: 2, after: true });
+        d.edit(Edit::Crop { page: 4, frame: [5.0, 5.0, 395.0, 595.0], pages: vec![0, 1, 2, 3, 4, 5] });
+        assert_eq!(led(&d), right);
+        step(&d, true);
+        step(&d, true);
+        assert_eq!(led(&d), right);
+        step(&d, false);
+        assert_eq!(led(&d), right);
+        let saved = save(&d, "led-saved.pdf");
+        drop(d);
+        assert_eq!(led(&Desk::open(&saved)), right);
     }
 
     /// Someone turned or cropped the page while the frame was sent: it still means the same part.
