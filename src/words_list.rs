@@ -87,7 +87,7 @@ fn used() -> BTreeMap<String, Use> {
     files("ui", &[".js"], &mut sources);
     files("android/web", &[".js"], &mut sources);
     files("android/app/src/main", &[".kt", ".java"], &mut sources);
-    for path in sources.iter().filter(|p| !p.ends_with("/words.rs") && !p.ends_with("/words_list.rs")) {
+    for path in sources.iter().filter(|p| !p.ends_with("/words_list.rs")) {
         let whole = std::fs::read_to_string(root().join(path)).unwrap();
         let rust = path.ends_with(".rs");
         // The tests of a file stand at its end, with made-up texts.

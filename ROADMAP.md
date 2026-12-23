@@ -51,13 +51,10 @@ Shipped in 0.5.0: page and zoom remembered for every recent file, a start screen
 Shipped in 1.0.0: the bookshelf and reader. In 1.1.0: the Android app, and copying books to an e-ink Kindle.
 
 - A dictionary for the word you select, Japanese first.
-- Scrambled (not protected) fonts inside EPUBs. The reader uses its own font for those now.
 - CBR and CB7 comics.
 
 ## Platform
 
 - Code signing, so SmartScreen stops warning on the installer.
-- Verify downloaded updates against a signature before running them.
-- Automated tests in CI on every push, built from the scripted self-test.
 - Test against a corpus of large and awkward real-world PDFs.
 - Portable build: one folder, settings beside the exe.

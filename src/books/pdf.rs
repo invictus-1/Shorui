@@ -58,10 +58,18 @@ fn toc(outline: &[OutlineItem]) -> Vec<Toc> {
     outline.iter().filter_map(|o| Some(Toc { title: o.title.clone(), href: o.page?.to_string(), depth: o.depth })).take(5000).collect()
 }
 
+/// How long after the last change the copy is written. All of it is written each time, so a big PDF rests longer:
+/// 4 seconds up to 20 MB, 30 from 200 MB. Leaving it writes at once.
+fn rest(size: u64) -> Duration {
+    Duration::from_millis(4000 + size.saturating_sub(20_000_000).min(180_000_000) * 26 / 180_000)
+}
+
 /// The PDF being read.
 pub struct Pdf {
     pub id: String,
     doc: DocId,
+    /// Of the file when it was opened.
+    size: u64,
     edited: PathBuf,
     /// Counts changes, and which of them is in the copy.
     changes: AtomicU64,
@@ -86,7 +94,8 @@ impl Pdf {
         let stamp = library::stamp(&edited);
         let file = if edited.is_file() { &edited } else { path };
         let (doc, sheets) = pages::open(file, password.map(String::from))?;
-        let me = Arc::new(Self { id: id.into(), doc, edited, changes: AtomicU64::new(0), kept: AtomicU64::new(0), saving: Mutex::new(stamp), tell: Box::new(tell), told: AtomicBool::new(false) });
+        let size = std::fs::metadata(file).map_or(0, |m| m.len());
+        let me = Arc::new(Self { id: id.into(), doc, size, edited, changes: AtomicU64::new(0), kept: AtomicU64::new(0), saving: Mutex::new(stamp), tell: Box::new(tell), told: AtomicBool::new(false) });
         Ok((me.clone(), me.state(0, Some(&sheets), &[], false, false, "")))
     }
 
@@ -140,9 +149,9 @@ impl Pdf {
     fn after(self: &Arc<Self>, (c, said): (Option<pages::Changes>, Option<String>)) -> Value {
         let Some(c) = c else { return said.map_or(Value::Null, |s| json!({"said": s})) };
         let n = self.changes.fetch_add(1, SeqCst) + 1;
-        let me = Arc::downgrade(self);
+        let (me, rest) = (Arc::downgrade(self), rest(self.size));
         let _ = std::thread::Builder::new().name("keep".into()).spawn(move || {
-            std::thread::sleep(Duration::from_secs(4));
+            std::thread::sleep(rest);
             // Only after the last of many.
             if let Some(me) = me.upgrade().filter(|m| m.changes.load(SeqCst) == n) {
                 if let Err(e) = me.keep() && !me.told.swap(true, SeqCst) {
@@ -288,6 +297,12 @@ fn change(v: &Value) -> Option<Edit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_big_pdf_is_written_less_often() {
+        let s = |mb: u64| rest(mb * 1_000_000).as_secs();
+        assert_eq!((s(0), s(20), s(110), s(200), s(5000)), (4, 4, 17, 30, 30));
+    }
 
     #[test]
     fn changes() {
