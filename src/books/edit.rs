@@ -339,13 +339,18 @@ impl Edits {
             // The same file again, with the changed chapters in their places.
             let mut zip = to_book::Pack::new(out);
             zip.add("mimetype", b"application/epub+zip", false)?;
+            // The book finds its chapters whatever the case of their names, so this does, too.
+            let mut changed: HashMap<String, &String> = work.files.iter().map(|(n, t)| (n.to_lowercase(), t)).collect();
             for n in z.names().filter(|n| *n != "mimetype" && !n.ends_with('/')) {
-                let bytes = match work.files.get(n) {
+                let bytes = match changed.remove(&n.to_lowercase()) {
                     Some(t) => t.clone().into_bytes(),
                     None => z.read(n).ok_or(book::DAMAGED)?,
                 };
                 let picture = book::mime(n).starts_with("image/") && !n.ends_with(".svg");
                 zip.add(n, &bytes, !picture)?;
+            }
+            if !changed.is_empty() {
+                return Err("A chapter you changed has no place in this file, so no copy was made.".into());
             }
             zip.finish()?;
             return Ok("epub");
@@ -527,6 +532,34 @@ mod tests {
         assert_eq!(e.ask(&c, &json!({"do": "order", "order": [0, 1, 2]})).unwrap()["order"], Value::Null);
         assert_eq!(e.ask(&c, &json!({"do": "boxes", "href": "b", "boxes": [{"text": "Hm"}]})).unwrap()["boxes"]["b"][0]["text"], "Hm");
         assert!(changed(&file));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The list in a book may name its files in another case than they have. A copy has the changes anyway.
+    #[test]
+    fn a_copy_has_every_change() {
+        let dir = std::env::temp_dir().join(format!("shorui-edit-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (epub, copy) = (dir.join("a.epub"), dir.join("copy"));
+        let mut zip = to_book::Pack::new(Disk::create(&epub).unwrap());
+        for (name, text) in [
+            ("mimetype", "application/epub+zip"),
+            ("META-INF/container.xml", r#"<container><rootfiles><rootfile full-path="a.opf"/></rootfiles></container>"#),
+            ("a.opf", r#"<package><manifest><item id="c" href="Text/Ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c"/></spine></package>"#),
+            ("text/ch1.xhtml", "<html><body><p>Before</p></body></html>"),
+        ] {
+            zip.add(name, text.as_bytes(), true).unwrap();
+        }
+        zip.finish().unwrap();
+        let mut b = book::open(&epub).unwrap();
+        let e = Edits::lay(dir.join("x.json"), &mut b).unwrap();
+        let href = b.spine[0].href.clone();
+        e.ask(&b, &json!({"do": "text", "href": href, "tag": "p", "n": 0, "old": "Before", "how": "", "new": "After"})).unwrap();
+        e.save(&b, &epub, "epub", &dir, &copy).unwrap();
+        assert!(String::from_utf8(Zip::open(&copy).unwrap().read("text/ch1.xhtml").unwrap()).unwrap().contains("After"));
+        // One without a place in the file is told.
+        e.lock().work.files.insert("gone.xhtml".into(), "x".into());
+        assert!(e.save(&b, &epub, "epub", &dir, &copy).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 
