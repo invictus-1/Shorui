@@ -258,7 +258,7 @@ async function toKindle(list) {
     ui.status.textContent = busy;
     try { plain = (await api('kindle', { id: b.id })).plain || plain; done++; } catch (e) {
       bad.push(e.message);
-      if (/Kindle/.test(e.message) && !/too large/.test(e.message)) break; // it's gone, or full
+      if (e.code === 'kindle') break; // it's gone, or full
     }
   }
   busy = null;

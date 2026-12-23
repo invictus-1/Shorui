@@ -233,7 +233,7 @@ pub fn opens(link: &str) -> bool {
     ["https://", "http://", "mailto:"].iter().any(|k| lower.starts_with(k))
 }
 
-/// What tr("Copy") puts on the clipboard for a link: the address, for mail without what comes around it.
+/// What "Copy" puts on the clipboard for a link: the address, for mail without what comes around it.
 pub fn address(link: &str) -> &str {
     match link.get(..7) {
         Some(k) if k.eq_ignore_ascii_case("mailto:") => link[7..].split('?').next().unwrap_or(""),
@@ -249,6 +249,28 @@ pub fn others(tabs: usize, keep: usize, right: bool) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A menu is as wide as its words need, from the first time it shows.
+    #[test]
+    fn a_menu_has_room_for_longer_words() {
+        for (l, wide) in [(Lang::En, 170.0), (Lang::Long, 200.0)] {
+            words::set(l);
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut used = Rect::NOTHING;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.scope(|ui| {
+                    fill(ui, 170.0, true, |m| {
+                        m.item(tr("Paste"), "Ctrl+Shift+V");
+                        m.item(tr("Show page thumbnails"), "Ctrl+B");
+                    });
+                    used = ui.min_rect();
+                });
+            });
+            out.textures_delta.clear();
+            assert!((l == Lang::En && used.width() == wide) || (l == Lang::Long && used.width() > wide && used.width() <= 289.0), "{l:?} {used:?}");
+        }
+    }
 
     #[test]
     fn selection_becomes_a_search() {

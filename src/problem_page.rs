@@ -47,7 +47,7 @@ impl Seen {
 }
 
 impl ProblemPage {
-    /// The page, inside the Settings window. `height` is what its scrolling part may take. True for tr("Done||button").
+    /// The page, inside the Settings window. `height` is what its scrolling part may take. True for "Done".
     pub fn ui(&mut self, ui: &mut Ui, height: f32) -> bool {
         const LOOK: Duration = Duration::from_secs(2);
         if self.seen.as_ref().is_none_or(|s| s.at.elapsed() >= LOOK) {
@@ -271,6 +271,13 @@ mod tests {
     /// Every text fits a small window: the page scrolls, and no word is wider than it.
     #[test]
     fn the_page_is_laid_out_in_a_small_window() {
+        for l in crate::words::Lang::ALL.into_iter().chain([crate::words::Lang::Long]) {
+            crate::words::set(l);
+            laid_out();
+        }
+    }
+
+    fn laid_out() {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         let mut page = ProblemPage { open: true, ..Default::default() };

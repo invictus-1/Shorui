@@ -1,4 +1,4 @@
-//! The tr("Convert files") window, and the processes behind it.
+//! The "Convert files" window, and the processes behind it.
 
 use std::{
     io::{BufRead, BufReader, Write},
@@ -336,7 +336,9 @@ impl Window {
         let line = Stroke::new(1.0, if resp.hovered() { ACCENT_BRIGHT } else { LINE_STRONG });
         ui.painter().rect(rect, CornerRadius::same(RADIUS_MD), BG_100, line, StrokeKind::Inside);
         ui.painter().text(rect.center() - vec2(0.0, 11.0), Align2::CENTER_CENTER, tr("Drop files here, or click to choose"), theme::body(), INK);
-        ui.painter().text(rect.center() + vec2(0.0, 13.0), Align2::CENTER_CENTER, tr("PDFs, ebooks, Word, Excel, PowerPoint, web pages, text, pictures"), theme::caption(), INK_MUTED);
+        let mut job = egui::text::LayoutJob::simple(tr("PDFs, ebooks, Word, Excel, PowerPoint, web pages, text, pictures").into(), theme::caption(), INK_MUTED, rect.width() - 2.0 * SPACE_3);
+        job.halign = egui::Align::Center;
+        ui.painter().galley(rect.center() + vec2(0.0, 5.0), ui.painter().layout_job(job), INK_MUTED);
         if resp.clicked() {
             self.ask();
         }
@@ -569,5 +571,34 @@ mod tests {
         w.open = false;
         w.show(vec!["C:/made up/d.pdf".into()]);
         assert_eq!(w.files.len(), 1);
+    }
+
+    /// Longer languages, in a small window: what doesn't fit goes to the next line, nothing makes the window wider.
+    #[test]
+    fn longer_languages_fit() {
+        for l in crate::words::Lang::ALL.into_iter().chain([crate::words::Lang::Long]) {
+            crate::words::set(l);
+            for size in [vec2(560.0, 600.0), vec2(1200.0, 800.0)] {
+                for full in [false, true] {
+                    let ctx = egui::Context::default();
+                    theme::apply(&ctx);
+                    let mut w = Window { open: true, ..Default::default() };
+                    if full {
+                        w.show(["a.pdf", "b.pdf", "c.docx", "d.png", "e.png", "f.txt"].map(|n| Path::new("C:/made up").join(n)).to_vec());
+                        w.files[0].state = State::Locked(String::new(), true);
+                        w.files[1].state = State::Failed(tr("This PDF is damaged.").repeat(5));
+                        w.files[2].state = State::Made("C:/made up/c.pdf".into(), "Something".into());
+                    }
+                    for _ in 0..3 {
+                        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
+                        let mut out = ctx.run_ui(input, |ui| w.ui(ui.ctx()));
+                        out.textures_delta.clear();
+                    }
+                    let used = ctx.memory(|m| m.area_rect(Id::unique("convert"))).unwrap();
+                    let most = (size.x - 80.0).clamp(400.0, 600.0) + 2.0 * theme::modal_frame().total_margin().left + 1.0;
+                    assert!(used.width() <= most && used.height() <= size.y, "{l:?} {size} {full}: {used:?}, at most {most} wide");
+                }
+            }
+        }
     }
 }

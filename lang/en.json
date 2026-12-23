@@ -3,6 +3,22 @@
     "Convert {n} file",
     "Convert {n} files"
   ],
+  "In the daily backup and missing here — {n} books": [
+    "In the daily backup and missing here — {n} book",
+    "In the daily backup and missing here — {n} books"
+  ],
+  "In the last save and missing here — {n} books": [
+    "In the last save and missing here — {n} book",
+    "In the last save and missing here — {n} books"
+  ],
+  "Visible now — {n} books": [
+    "Visible now — {n} book",
+    "Visible now — {n} books"
+  ],
+  "{n} books are on your Kindle. Eject it in Windows before you unplug it.": [
+    "The book is on your Kindle. Eject it in Windows before you unplug it.",
+    "{n} books are on your Kindle. Eject it in Windows before you unplug it."
+  ],
   "{n} files converted, {bad} not. Ctrl+E shows why.": [
     "{n} file converted, {bad} not. Ctrl+E shows why.",
     "{n} files converted, {bad} not. Ctrl+E shows why."
@@ -14,6 +30,26 @@
   "{n} files converted. Something was left out: Ctrl+E shows what.": [
     "{n} file converted. Something was left out: Ctrl+E shows what.",
     "{n} files converted. Something was left out: Ctrl+E shows what."
+  ],
+  "{n} files couldn't be added. The first: {why}": [
+    "{n} file couldn't be added: {why}",
+    "{n} files couldn't be added. The first: {why}"
+  ],
+  "{n} new books.": [
+    "One new book.",
+    "{n} new books."
+  ],
+  "{n} pages": [
+    "{n} page",
+    "{n} pages"
+  ],
+  "{n} pages left": [
+    "{n} page left",
+    "{n} pages left"
+  ],
+  "{n} places": [
+    "{n} place",
+    "{n} places"
   ],
   "{n} times": [
     "{n} time",

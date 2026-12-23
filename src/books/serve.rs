@@ -730,6 +730,26 @@ mod tests {
         assert!(String::from_utf16_lossy(&wide.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()).contains("xreconnect"));
     }
 
+    /// The page knows these by a code, in whatever language they are said.
+    #[test]
+    fn the_page_gets_its_words_and_codes() {
+        let code = |why: &str| {
+            let v: Value = serde_json::from_slice(&fail(why).bytes).unwrap();
+            assert_eq!(v["error"], why);
+            v["code"].as_str().unwrap().to_string()
+        };
+        for l in [words::Lang::En, words::Lang::De, words::Lang::Ja] {
+            words::set(l);
+            assert_eq!([code("password"), code(tr(NO_KINDLE)), code(tr("This book is too large for a Kindle."))], ["password", "kindle", ""]);
+        }
+        let (s, dir, ..) = shelf("words", &[]);
+        let page = serve(&s, &Ask { path: "/app/index.html", query: None, api: None });
+        let html = String::from_utf8(page.bytes.into_owned()).unwrap();
+        // Before the scripts, which read them at once.
+        assert!(html.contains("<html lang=\"ja\"") && html.find("id=\"words\"").unwrap() < html.find("src=\"main.js\"").unwrap());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A shelf in a new folder, with these files on it. Gives their ids, too.
     fn shelf(name: &str, files: &[(&str, Vec<u8>)]) -> (Arc<Shared>, PathBuf, Vec<String>, std::sync::mpsc::Receiver<Wish>) {
         let dir = std::env::temp_dir().join(format!("shorui-serve-{name}-{}", std::process::id()));

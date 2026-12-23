@@ -133,13 +133,14 @@ export const LOCK = (() => {
 })();
 
 /** An error that is an answer: nothing broke in the page. */
-export const refusal = (why) => Object.assign(new Error(why), { refused: true });
+/** The engine's no, in its words. `code` is for us: `password`, `kindle`, or none. */
+export const refusal = (why, code = '') => Object.assign(new Error(why), { refused: true, code });
 
 export async function api(name, data = {}) {
   // Android's WebView doesn't hand over what is posted. A header can only come from a script, too.
   const r = await fetch('/api/' + name, droid ? { headers: { 'x-shorui': encodeURIComponent(JSON.stringify(data)) } } : { method: 'POST', body: JSON.stringify(data) });
   const v = await r.json().catch(() => null);
-  if (!r.ok) throw refusal(v?.error ?? t('Something went wrong.'));
+  if (!r.ok) throw refusal(v?.error ?? t('Something went wrong.'), v?.code);
   return v;
 }
 

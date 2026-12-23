@@ -47,7 +47,7 @@ async function unlock(id) {
   let password;
   for (;;) {
     try { return await api('open', { id, password, alone: !book }); } catch (e) {
-      if (e.message !== 'password') throw e;
+      if (e.code !== 'password') throw e;
       password = await askPassword(password != null);
       if (password == null) throw refusal(t('This PDF stays closed without its password.'));
     }
@@ -653,7 +653,7 @@ function applied(v, quiet, how = (pages) => pages) {
   view.changed(v);
   moved(true);
   if (v.spine && !ui.panel.hidden) showPanel(ui.panel.dataset.tab, true);
-  if (v.note && !quiet) say(v.note, v.undo && v.note !== 'Undone.' && { name: t('Undo'), do: () => step('undo') });
+  if (v.note && !quiet) say(v.note, v.undo && v.code !== 'undone' && { name: t('Undo'), do: () => step('undo') });
   if (v.spine && b.pages.length === v.spine.length) reorder(was, b.pages);
 }
 
