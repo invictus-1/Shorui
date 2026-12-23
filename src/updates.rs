@@ -31,6 +31,14 @@ pub struct Verified {
     _held: std::sync::Arc<Vec<std::fs::File>>,
 }
 
+#[cfg(test)]
+impl Verified {
+    /// For the window's tests, which never start it.
+    pub fn made_up() -> Self {
+        Self { path: "made-up.exe".into(), _held: Default::default() }
+    }
+}
+
 /// Holds `dir` and the folders above it. With `own`, `dir` (the download's own folder, made by this run) must be a
 /// real one, not a link. The folders above it may be links: a %TEMP% or a profile moved to another drive must
 /// not stop every update.

@@ -178,6 +178,8 @@ struct DocView {
     hits: Vec<Hit>,
     active_hit: Option<usize>,
     search_done: bool,
+    /// Searching again after a change to the pages: the view stays where it is.
+    search_still: bool,
     search_stamp: u64,
     /// Search options: match case, whole words only.
     case: bool,
@@ -253,6 +255,7 @@ impl DocView {
             hits: Vec::new(),
             active_hit: None,
             search_done: true,
+            search_still: false,
             search_stamp: 0,
             case: false,
             whole: false,
@@ -445,6 +448,15 @@ impl DocView {
         self.current = page;
     }
 
+    /// Makes a page the current one if its row is. Without a pair of pages there is nothing to choose.
+    fn choose(&mut self, page: u32) {
+        let row = |p: u32| self.row_of.get(p as usize);
+        if page != self.current && row(page) == row(self.current) {
+            self.current = page;
+            self.side_scroll_to = Some(page);
+        }
+    }
+
     fn has_tile(&self, page: u32, scale: f32, tx: u32, ty: u32) -> bool {
         self.tiles.get(&page).is_some_and(|l| l.iter().any(|t| t.scale == scale && t.tx == tx && t.ty == ty))
     }
@@ -510,6 +522,15 @@ impl DocView {
             self.scroll.x = x - self.view.x / 2.0;
         }
         self.clamp_scroll();
+        if self.two_page {
+            self.current = page;
+            self.side_scroll_to = Some(page);
+        }
+    }
+
+    /// The match a search begins at.
+    fn land(&mut self, idx: usize) {
+        if self.search_still { self.active_hit = Some(idx) } else { self.show_hit(idx) }
     }
 
     /// Pages an edit applies to: the one given, or the sidebar selection, or the current page.
@@ -528,10 +549,18 @@ fn start_search(d: &mut DocView, req: &Sender<Req>, gens: &Gens) {
     d.hits.clear();
     d.active_hit = None;
     d.search_reading = None;
+    d.search_still = false;
     d.search_done = d.query.trim().is_empty();
     if !d.search_done {
         let _ = req.send(Req::Search { id: d.id, query: d.query.clone(), stamp, case: d.case, whole: d.whole });
     }
+}
+
+/// The page at this height, or the nearest one. Of two side by side, the one the point is in or closer to.
+fn nearest(pages: &[(u32, Rect)], pos: egui::Pos2) -> Option<(u32, Rect)> {
+    let off = |r: &Rect| (r.min.y - pos.y).max(pos.y - r.max.y).max(0.0);
+    let side = |r: &Rect| (r.min.x - pos.x).max(pos.x - r.max.x).max(0.0);
+    pages.iter().copied().min_by(|a, b| off(&a.1).total_cmp(&off(&b.1)).then(side(&a.1).total_cmp(&side(&b.1))))
 }
 
 /// The character at a point given in page points. With `snap`, falls back to the nearest
@@ -1002,6 +1031,8 @@ pub struct App {
     quiet_check: bool,
     /// The update pop-up is showing.
     update_popup: bool,
+    /// "Later" was chosen while the update was already downloading.
+    put_off: bool,
     about_icon: Option<TextureHandle>,
     pen: bool,
     note_prompt: Option<(DocId, u32, Vec2, String)>,
@@ -1157,6 +1188,7 @@ impl App {
             update_rx,
             quiet_check: false,
             update_popup: false,
+            put_off: false,
             about_icon: None,
             pen: false,
             note_prompt: None,
@@ -1726,6 +1758,7 @@ impl App {
 
     fn drain(&mut self, now: f64) {
         let frame = self.frame;
+        let dark = self.gens.night.load(Ordering::Relaxed);
         while let Ok(r) = self.resp.try_recv() {
             match r {
                 Resp::Fatal(e) => self.fatal = Some(e),
@@ -1752,16 +1785,16 @@ impl App {
                         d.error = Some(error);
                     }
                 }
-                Resp::Tile { id, epoch, page, scale, tx, ty, tex, bytes } => {
+                Resp::Tile { id, epoch, night, page, scale, tx, ty, tex, bytes } => {
                     if let Some(d) = self.doc_by_id(id) {
-                        if d.epoch == epoch {
+                        if d.epoch == epoch && night == dark {
                             d.insert_tile(page, Tile { scale, tx, ty, tex, bytes, used: frame }, frame);
                         }
                     }
                 }
-                Resp::Thumb { id, epoch, page, tex } => {
+                Resp::Thumb { id, epoch, night, page, tex } => {
                     if let Some(d) = self.doc_by_id(id) {
-                        if d.epoch == epoch {
+                        if d.epoch == epoch && night == dark {
                             d.thumb_pending.remove(&page);
                             d.thumbs.insert(page, tex);
                         }
@@ -1788,7 +1821,7 @@ impl App {
                             }));
                             // Land on the first match at or after the page being read.
                             if d.active_hit.is_none() && page >= d.current {
-                                d.show_hit(first);
+                                d.land(first);
                             }
                         }
                     }
@@ -1800,7 +1833,9 @@ impl App {
                         }
                     }
                 }
-                Resp::Cover { path, tex, pages } => {
+                // Asked for again already.
+                Resp::Cover { night, .. } if night != dark => {}
+                Resp::Cover { path, tex, pages, .. } => {
                     self.cover_pending.remove(&path);
                     if pages > 0 {
                         if let Some(r) = self.settings.recent.iter_mut().find(|r| r.path == path && r.pages == 0) {
@@ -1815,7 +1850,7 @@ impl App {
                             d.search_done = true;
                             d.search_reading = None;
                             if d.active_hit.is_none() && !d.hits.is_empty() {
-                                d.show_hit(0);
+                                d.land(0);
                             }
                         }
                     }
@@ -1826,7 +1861,7 @@ impl App {
                         self.clipboard = Some(text);
                     }
                 }
-                Resp::Edited { id, epoch, sizes, outline, pages, note, can_undo, can_redo } => {
+                Resp::Edited { id, epoch, sizes, outline, pages, moved, note, can_undo, can_redo } => {
                     let Self { docs, req, gens, .. } = self;
                     if let Some(d) = docs.iter_mut().find(|d| d.id == id) {
                         match pages {
@@ -1849,10 +1884,17 @@ impl App {
                             None => {
                                 d.set_sizes(sizes, epoch);
                                 d.outline = outline;
-                                d.selected.retain(|&p| (p as usize) < d.sizes.len());
+                                if moved {
+                                    // The numbers stand for other pages now.
+                                    d.selected.clear();
+                                    d.picked = false;
+                                    d.drag_pages = None;
+                                    d.drop_before = None;
+                                }
                                 d.clamp_scroll();
                                 if d.search_open && !d.query.trim().is_empty() {
                                     start_search(d, req, gens);
+                                    d.search_still = true;
                                 }
                             }
                         }
@@ -1882,6 +1924,10 @@ impl App {
                 }
                 Resp::Saved { id, path } => {
                     let mut close = None;
+                    if self.selftest.is_none() && self.docs.iter().any(|d| d.id == id && d.path != path) {
+                        self.settings.remember(&path);
+                        self.settings.save();
+                    }
                     if let Some(i) = self.docs.iter().position(|d| d.id == id) {
                         let d = &mut self.docs[i];
                         d.dirty = false;
@@ -1967,6 +2013,10 @@ impl App {
             ctx.input_mut(|i| {
                 if i.consume_key(Modifiers::NONE, Key::Escape) || i.consume_key(Modifiers::NONE, Key::F5) {
                     actions.push(Action::Present(false));
+                }
+                // Before Space alone, which would take it too.
+                if i.consume_key(Modifiers::SHIFT, Key::Space) {
+                    actions.push(Action::Step(-1));
                 }
                 for key in [Key::ArrowRight, Key::ArrowDown, Key::PageDown, Key::Space, Key::Enter, Key::N] {
                     if i.consume_key(Modifiers::NONE, key) {
@@ -2070,11 +2120,12 @@ impl App {
         }
         let page_step = (d.view.y - 60.0).max(40.0);
         ctx.input_mut(|i| {
-            if i.consume_key(Modifiers::NONE, Key::PageDown) || i.consume_key(Modifiers::NONE, Key::Space) {
-                d.scroll.y += page_step;
-            }
+            // Shift+Space first: Space alone would take it too.
             if i.consume_key(Modifiers::NONE, Key::PageUp) || i.consume_key(Modifiers::SHIFT, Key::Space) {
                 d.scroll.y -= page_step;
+            }
+            if i.consume_key(Modifiers::NONE, Key::PageDown) || i.consume_key(Modifiers::NONE, Key::Space) {
+                d.scroll.y += page_step;
             }
             if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
                 d.scroll.y += 60.0;
@@ -3345,8 +3396,9 @@ impl App {
             Rect::from_min_size(pos2(rect.max.x - w - 2.0, y), vec2(w, thumb_h))
         });
 
-        let current = if present { d.current } else { d.page_at(d.scroll.y + d.view.y * 0.35) };
-        if current != d.current {
+        let current = d.page_at(d.scroll.y + d.view.y * 0.35);
+        // Of two pages side by side, the one last jumped to or clicked stays the current one.
+        if !present && d.row_of[current as usize] != d.row_of[d.current as usize] {
             d.current = current;
             d.side_scroll_to = Some(current);
         }
@@ -3474,8 +3526,7 @@ impl App {
             d.texts.retain(|p, _| p.abs_diff(cur) <= 40 || keep.is_some_and(|(a, b)| *p == a.0 || *p == b.0));
         }
         let locate = |d: &DocView, pos: egui::Pos2, snap: bool| -> Option<(u32, u32)> {
-            let off = |r: &Rect| (r.min.y - pos.y).max(pos.y - r.max.y).max(0.0);
-            let (page, prect) = vis.iter().copied().min_by(|a, b| off(&a.1).total_cmp(&off(&b.1)))?;
+            let (page, prect) = nearest(&vis, pos)?;
             let text = d.texts.get(&page)?;
             char_at(text, (pos - prect.min) / k_cur, snap).map(|c| (page, c))
         };
@@ -3499,6 +3550,12 @@ impl App {
             } else if pointer.is_some_and(|p| locate(d, p, false).is_some()) {
                 ui.ctx().set_cursor_icon(CursorIcon::Text);
             }
+        }
+        if let Some((page, _)) = here
+            && !present
+            && (resp.clicked() || resp.secondary_clicked() || resp.drag_started_by(egui::PointerButton::Primary))
+        {
+            d.choose(page);
         }
         if resp.clicked() || resp.drag_started() {
             // Clicking the document takes the keyboard back from any text field.
@@ -3740,6 +3797,11 @@ impl App {
                     }
                     continue;
                 }
+                // Put off meanwhile: it is offered again when that day is over, and stays on offer in Settings.
+                Update::Ready(version, _) if std::mem::take(&mut self.put_off) => {
+                    self.update = Update::Available(version.clone());
+                    continue;
+                }
                 // Closes as if asked to, so unsaved changes come first. The setup runs after that.
                 Update::Ready(_, file) => {
                     self.setup = Some(file.clone());
@@ -3956,6 +4018,7 @@ impl App {
                 Update::Available(version) => {
                     if ui.add(primary(&format!("Install {version}"))).clicked() {
                         self.update = Update::Downloading(version);
+                        self.put_off = false;
                         updates::download(self.update_tx.clone(), ctx.clone());
                     }
                     ui.label(RichText::new("A new version is available.").font(theme::body()).color(INK_MUTED));
@@ -4095,11 +4158,13 @@ impl App {
         match choice {
             1 => {
                 self.update = Update::Downloading(version);
+                self.put_off = false;
                 updates::download(self.update_tx.clone(), ctx.clone());
             }
             2 => {
                 // Not again for this version until tomorrow; the dot on the gear stays.
                 self.update_popup = false;
+                self.put_off = downloading;
                 self.settings.update_later = Some((version, settings::now() + 86_400));
                 if self.selftest.is_none() {
                     self.settings.save();
@@ -5010,7 +5075,7 @@ mod tests {
         }
 
         fn edited(&self, id: DocId) {
-            self.say(Resp::Edited { id, epoch: 1, sizes: Vec::new(), outline: Vec::new(), pages: Some(vec![0]), note: "", can_undo: true, can_redo: false });
+            self.say(Resp::Edited { id, epoch: 1, sizes: Vec::new(), outline: Vec::new(), pages: Some(vec![0]), moved: false, note: "", can_undo: true, can_redo: false });
             self.say(Resp::EditDone { id });
         }
 
@@ -5272,6 +5337,140 @@ mod tests {
         b.step(Vec::new());
         b.step(vec![Event::Text("note".into())]);
         assert!(shutdown::holds());
+    }
+
+    /// Other pages than before: how many, and whether they moved or were only turned.
+    fn pages_now(count: usize, moved: bool) -> Resp {
+        Resp::Edited { id: 1, epoch: 1, sizes: vec![[400.0, 600.0]; count], outline: Vec::new(), pages: None, moved, note: "", can_undo: true, can_redo: false }
+    }
+
+    #[test]
+    fn chosen_pages_are_forgotten_when_pages_move() {
+        let mut b = Bench::new(&["a.pdf"]);
+        b.app.docs[0].selected = [1, 2].into();
+        b.say(pages_now(3, false));
+        b.step(Vec::new());
+        assert_eq!(b.app.docs[0].targets(None), [1, 2]);
+        b.app.docs[0].picked = true;
+        b.say(pages_now(8, true));
+        b.step(Vec::new());
+        assert!(b.app.docs[0].selected.is_empty() && !b.app.docs[0].picked);
+    }
+
+    #[test]
+    fn an_edit_with_find_open_doesn_t_move_the_view() {
+        let hit = |page| Resp::Hits { id: 1, stamp: 0, page, hits: vec![crate::render::Found { rects: vec![[10.0, 10.0, 20.0, 20.0]], before: String::new(), matched: "x".into(), after: String::new() }] };
+        let with = |r: Resp, now| match r {
+            Resp::Hits { id, page, hits, .. } => Resp::Hits { id, stamp: now, page, hits },
+            r => r,
+        };
+        let mut b = Bench::new(&["a.pdf"]);
+        b.act(Action::FindText("x".into()));
+        b.say(with(hit(2), b.app.docs[0].search_stamp));
+        b.step(Vec::new());
+        assert!(b.app.docs[0].scroll.y > 0.0);
+        b.act(Action::GoTo(0));
+        b.step(Vec::new());
+        let before = b.app.docs[0].scroll;
+        b.say(pages_now(5, true));
+        b.step(Vec::new());
+        b.say(with(hit(4), b.app.docs[0].search_stamp));
+        b.say(Resp::SearchDone { id: 1, stamp: b.app.docs[0].search_stamp });
+        b.step(Vec::new());
+        assert_eq!((b.app.docs[0].scroll, b.app.docs[0].active_hit), (before, Some(0)));
+        // The arrows go there.
+        b.act(Action::SearchStep(1));
+        assert!(b.app.docs[0].scroll.y > before.y);
+    }
+
+    #[test]
+    fn of_two_pages_the_right_one_counts_too() {
+        let page = |x: f32, y: f32| Rect::from_min_size(pos2(x, y), vec2(100.0, 200.0));
+        let pages = [(4, page(0.0, 0.0)), (5, page(110.0, 0.0)), (6, page(0.0, 210.0))];
+        let at = |x: f32, y: f32| nearest(&pages, pos2(x, y)).unwrap().0;
+        assert_eq!((at(50.0, 50.0), at(150.0, 50.0), at(400.0, 50.0), at(50.0, 300.0)), (4, 5, 5, 6));
+
+        let mut b = Bench::new(&["a.pdf"]);
+        b.say(pages_now(12, true));
+        b.act(Action::TwoPage);
+        b.step(Vec::new());
+        b.act(Action::GoTo(5));
+        b.step(Vec::new());
+        b.step(Vec::new());
+        assert_eq!(b.app.docs[0].current, 5);
+        // A click on the left one, then scrolling on.
+        let at = b.app.docs[0].page_x(4, b.app.docs[0].zoom) - b.app.docs[0].scroll.x;
+        let side = if b.app.sidebar { SIDE_W } else { 0.0 };
+        b.press(pos2(side + at + 20.0, 300.0));
+        assert_eq!(b.app.docs[0].current, 4);
+        b.app.docs[0].scroll.y = 0.0;
+        b.step(Vec::new());
+        assert_eq!(b.app.docs[0].current, 0);
+        b.act(Action::TwoPage);
+    }
+
+    #[test]
+    fn shift_and_space_go_up() {
+        let mut b = Bench::new(&["a.pdf"]);
+        b.act(Action::GoTo(2));
+        b.step(Vec::new());
+        let key = |modifiers| Event::Key { key: Key::Space, physical_key: None, pressed: true, repeat: false, modifiers };
+        let y = |b: &Bench| b.app.docs[0].scroll.y;
+        let start = y(&b);
+        b.step(vec![key(Modifiers::SHIFT)]);
+        let up = y(&b);
+        assert!(up < start);
+        b.step(vec![key(Modifiers::NONE)]);
+        assert!(y(&b) > up);
+    }
+
+    #[test]
+    fn pictures_in_the_old_colours_are_refused() {
+        let mut b = Bench::new(&["a.pdf"]);
+        let tex = b.ctx.load_texture("t", egui::ColorImage::filled([1, 1], Color32::WHITE), Default::default());
+        let thumb = |night| Resp::Thumb { id: 1, epoch: 0, night, page: 0, tex: tex.clone() };
+        let tile = |night| Resp::Tile { id: 1, epoch: 0, night, page: 0, scale: 1.0, tx: 0, ty: 0, tex: tex.clone(), bytes: 4 };
+        b.app.set_night(true);
+        b.say(thumb(false));
+        b.say(tile(false));
+        b.say(Resp::Cover { path: "old.pdf".into(), night: false, tex: Some(tex.clone()), pages: 1 });
+        b.app.drain(0.0);
+        assert!(b.app.docs[0].thumbs.is_empty() && b.app.docs[0].tiles.is_empty() && b.app.covers.is_empty());
+        b.say(thumb(true));
+        b.say(tile(true));
+        b.app.drain(0.0);
+        assert!(b.app.docs[0].thumbs.len() == 1 && b.app.docs[0].tiles.len() == 1);
+        b.app.set_night(false);
+    }
+
+    #[test]
+    fn a_copy_saved_elsewhere_is_a_recent_file() {
+        let mut b = Bench::new(&["a.pdf"]);
+        let path = testing::folder().join("elsewhere.pdf");
+        b.say(Resp::Saved { id: 1, path: path.clone() });
+        b.step(Vec::new());
+        assert_eq!(b.app.settings.recent[0].path, path);
+        assert!(Settings::load().recent.iter().any(|r| r.path == path));
+    }
+
+    #[test]
+    fn later_stops_an_update_that_is_downloading() {
+        let mut b = Bench::new(&["a.pdf"]);
+        let version = "99.0.0".to_string();
+        let ready = || Update::Ready(version.clone(), updates::Verified::made_up());
+        b.app.update = Update::Downloading(version.clone());
+        b.app.update_popup = true;
+        b.click("Later");
+        b.app.update_tx.send(ready()).unwrap();
+        assert!(!b.step(Vec::new()).contains(&Cmd::Close));
+        assert!(b.app.setup.is_none() && matches!(&b.app.update, Update::Available(v) if *v == version));
+        // Not put off: it closes for the setup.
+        b.app.update_tx.send(ready()).unwrap();
+        assert!(b.step(Vec::new()).contains(&Cmd::Close));
+        b.app.setup = None;
+        b.app.settings.update_found = None;
+        b.app.settings.update_later = None;
+        b.app.settings.save();
     }
 
     /// What is written when Windows ends Shorui: the open tab, its page and the window's place.

@@ -232,8 +232,9 @@ pub enum Resp {
     Fatal(String),
     Opened { id: DocId, sizes: Vec<[f32; 2]>, outline: Vec<OutlineItem> },
     OpenFailed { id: DocId, error: String, needs_password: bool, missing: bool },
-    Tile { id: DocId, epoch: u64, page: u32, scale: f32, tx: u32, ty: u32, tex: TextureHandle, bytes: usize },
-    Thumb { id: DocId, epoch: u64, page: u32, tex: TextureHandle },
+    /// `night`: drawn for night reading. By the time it arrives, that may have been switched.
+    Tile { id: DocId, epoch: u64, night: bool, page: u32, scale: f32, tx: u32, ty: u32, tex: TextureHandle, bytes: usize },
+    Thumb { id: DocId, epoch: u64, night: bool, page: u32, tex: TextureHandle },
     /// The document changed. `pages` set: only those pages need redrawing (annotations).
     /// Otherwise the page list itself changed and everything is laid out again.
     Edited {
@@ -243,6 +244,8 @@ pub enum Resp {
         sizes: Vec<[f32; 2]>,
         outline: Vec<OutlineItem>,
         pages: Option<Vec<u32>>,
+        /// Page numbers may mean other pages now.
+        moved: bool,
         note: &'static str,
         can_undo: bool,
         can_redo: bool,
@@ -261,7 +264,7 @@ pub enum Resp {
     /// The search is waiting for OCR to read this page.
     SearchReading { id: DocId, stamp: u64, page: u32 },
     SearchDone { id: DocId, stamp: u64 },
-    Cover { path: PathBuf, tex: Option<TextureHandle>, pages: u32 },
+    Cover { path: PathBuf, night: bool, tex: Option<TextureHandle>, pages: u32 },
     Copied(String),
     /// A one-line result to show the user: extract and print outcomes.
     Notice { text: String, error: bool },
@@ -394,9 +397,10 @@ fn explain(e: &PdfiumError) -> String {
     }
 }
 
-/// What a step touched: every page, or just the annotations of some.
+/// What a step touched: every page, how some of them lie, or just the annotations of some.
 enum Changed {
     All,
+    Turned,
     Pages(Vec<u32>),
 }
 
@@ -1183,15 +1187,16 @@ impl Worker {
     /// Renders the first page of a file that isn't open, for the start screen.
     fn cover(&mut self, path: PathBuf, width: u32, file: Option<File>) {
         let mut pages = 0;
+        let night = self.gens.night.load(Ordering::Relaxed);
         let tex = file.and_then(|f| self.pdfium.load_pdf_from_reader(f, None).ok()).and_then(|doc| {
             pages = doc.pages().len() as u32;
             let page = doc.pages().get(0).ok()?;
             let scale = width as f32 / page.width().value.max(1.0);
             let ph = (page.height().value * scale).round().clamp(1.0, width as f32 * 2.0) as i32;
-            let image = render(&page, width as i32, ph, 0, 0, width as i32, ph, self.gens.night.load(Ordering::Relaxed))?;
+            let image = render(&page, width as i32, ph, 0, 0, width as i32, ph, night)?;
             Some(self.ctx.load_texture("cover", image, TextureOptions::LINEAR))
         });
-        self.send(Resp::Cover { path, tex, pages });
+        self.send(Resp::Cover { path, night, tex, pages });
     }
 
     fn drop_pages(&mut self, id: DocId) {
@@ -1666,7 +1671,7 @@ impl Worker {
                     };
                     p.set_rotation(next);
                 }
-                Ok((Step::Rotate { pages, clockwise: !clockwise }, Changed::All))
+                Ok((Step::Rotate { pages, clockwise: !clockwise }, Changed::Turned))
             }
             Step::Moves(moves) => {
                 let d = self.docs.get(&id).ok_or(missing)?;
@@ -1729,21 +1734,22 @@ impl Worker {
         self.drop_pages(id);
         let Some(d) = self.docs.get_mut(&id) else { return };
         d.epoch += 1;
-        if matches!(changed, Changed::All) {
+        let all = !matches!(changed, Changed::Pages(_));
+        if all {
             // Pages may have moved, so recognised text no longer lines up with page numbers.
             d.ocr.clear();
             d.layout += 1;
             d.pristine = false;
             self.copying.take_if(|c| c.id == id);
         }
-        let all = matches!(changed, Changed::All);
         let resp = Resp::Edited {
             id,
             epoch: d.epoch,
             sizes: if all { sizes_of(&d.doc) } else { Vec::new() },
             outline: if all { outline_of(&d.doc) } else { Vec::new() },
+            moved: matches!(changed, Changed::All),
             pages: match changed {
-                Changed::All => None,
+                Changed::All | Changed::Turned => None,
                 Changed::Pages(p) => Some(p),
             },
             note,
@@ -1767,7 +1773,7 @@ impl Worker {
         let Some(image) = render(page, pw, ph, x0, y0, w, h, night) else { return };
         let bytes = (w * h * 4) as usize;
         let tex = self.ctx.load_texture("tile", image, TextureOptions::LINEAR);
-        self.send(Resp::Tile { id: j.id, epoch, page: j.page, scale: j.scale, tx: j.tx, ty: j.ty, tex, bytes });
+        self.send(Resp::Tile { id: j.id, epoch, night, page: j.page, scale: j.scale, tx: j.tx, ty: j.ty, tex, bytes });
     }
 
     fn thumb(&mut self, j: ThumbJob) {
@@ -1779,7 +1785,7 @@ impl Worker {
         let ph = (page.height().value * scale).round().clamp(1.0, 4096.0) as i32;
         let Some(image) = render(page, pw, ph, 0, 0, pw, ph, night) else { return };
         let tex = self.ctx.load_texture("thumb", image, TextureOptions::LINEAR);
-        self.send(Resp::Thumb { id: j.id, epoch, page: j.page, tex });
+        self.send(Resp::Thumb { id: j.id, epoch, night, page: j.page, tex });
     }
 }
 
@@ -1925,7 +1931,9 @@ mod tests {
         assert!(failure(&all).is_some());
 
         let done = d.edit(Edit::Rotate { pages: vec![0], clockwise: true });
-        assert!(matches!(done[..], [Resp::Edited { can_undo: true, .. }, Resp::EditDone { .. }]));
+        assert!(matches!(done[..], [Resp::Edited { can_undo: true, moved: false, .. }, Resp::EditDone { .. }]));
+        let done = d.edit(Edit::Delete { pages: vec![0] });
+        assert!(matches!(done[..], [Resp::Edited { moved: true, .. }, Resp::EditDone { .. }]));
     }
 
     #[test]
