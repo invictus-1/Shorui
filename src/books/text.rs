@@ -61,8 +61,24 @@ pub fn open_txt(path: &Path) -> Result<Book, String> {
     Ok(from_txt(&decode(&read(path, MOST_PLAIN)?)))
 }
 
+/// Whether a text has the marks of Aozora Bunko: ［＃notes］, or furigana as 漢字《かんじ》. Chinese texts
+/// have their titles between the same signs.
+pub(crate) fn aozora(text: &str) -> bool {
+    let ruby = |r: &str| {
+        let n = r.chars().take(40).take_while(|c| ('\u{3041}'..='\u{30fe}').contains(c)).count();
+        n > 0 && r.chars().nth(n) == Some('》')
+    };
+    text.contains("［＃") || text.match_indices('《').any(|(i, c)| text[..i].chars().next_back().is_some_and(char::is_alphabetic) && ruby(&text[i + c.len()..]))
+}
+
+/// Which of the first lines of such a text is the author: the last one, or the one before the translator.
+pub(crate) fn author(head: &[&str]) -> usize {
+    let last = head.len() - 1;
+    if last > 1 && head[last].trim_end().ends_with('訳') { last - 1 } else { last }
+}
+
 fn from_txt(text: &str) -> Book {
-    let aozora = text.contains('《') && text.contains('》') || text.contains("［＃");
+    let aozora = aozora(text);
     let mut lines: Vec<&str> = text.lines().map(|l| l.trim_end()).collect();
     let mut meta = Meta::default();
     if text.chars().take(4000).filter(|c| ('\u{3041}'..='\u{30fe}').contains(c)).count() > 20 {
@@ -73,8 +89,11 @@ fn from_txt(text: &str) -> Book {
         let head: Vec<&str> = lines.iter().take_while(|l| !l.is_empty()).copied().collect();
         if (2..=6).contains(&head.len()) && head.iter().all(|l| l.chars().count() < 60) {
             meta.title = plain(head[0]);
-            meta.author = plain(head[head.len() - 1]);
-            lines.drain(..head.len());
+            let author = author(&head);
+            meta.author = plain(head[author]);
+            // Another title or a translator stays in the text.
+            lines.remove(author);
+            lines.remove(0);
         }
         let ruler = |l: &&str| l.len() > 20 && l.bytes().all(|b| b == b'-');
         if let Some(a) = lines.iter().take(60).position(|l| ruler(l)) {
@@ -89,6 +108,7 @@ fn from_txt(text: &str) -> Book {
     let long = lines.iter().any(|l| l.chars().count() > 100);
     let wrapped = meta.language != "ja" && !long && used > 20 && full * 2 > used;
 
+    let marks = |l: &str| if aozora { marks(l) } else { escape(l) };
     let mut made = Made::default();
     let (mut body, mut para, mut started) = (String::new(), String::new(), false);
     let mut blank = true;
@@ -261,6 +281,8 @@ pub fn open_fb2(path: &Path) -> Result<Book, String> {
     }
     // One page per top section. Where every id ends up comes first, for links to notes.
     let mut parts: Vec<(Vec<&Node>, Option<&El>, u8)> = Vec::new();
+    // What a page is called itself, if it is a section.
+    let mut own: HashMap<usize, &str> = HashMap::new();
     for body in fb.els().filter(|e| e.name == "body") {
         let notes = body.attr("name").is_some();
         let sections: Vec<&El> = body.els().filter(|e| e.name == "section").collect();
@@ -275,16 +297,21 @@ pub fn open_fb2(path: &Path) -> Result<Book, String> {
         for s in sections {
             parts.push((s.kids.iter().collect(), s.child("title"), 0));
             let i = parts.len() - 1;
+            own.extend(s.attr("id").map(|id| (i, id)));
             // Long sections made of sections are cut again.
             let subs: Vec<&El> = s.els().filter(|e| e.name == "section").collect();
             if subs.len() > 1 {
                 parts[i].0.retain(|k| !matches!(k, Node::El(e) if e.name == "section"));
+                own.extend(subs.iter().enumerate().filter_map(|(n, e)| Some((i + 1 + n, e.attr("id")?))));
                 parts.extend(subs.into_iter().map(|e| (e.kids.iter().collect(), e.child("title"), 1)));
             }
         }
     }
     let mut ids: HashMap<String, usize> = HashMap::new();
     for (i, (kids, ..)) in parts.iter().enumerate() {
+        if let Some(id) = own.get(&i) {
+            ids.entry(id.to_string()).or_insert(i);
+        }
         for k in kids {
             if let Node::El(e) = k {
                 note_ids(e, i, &mut ids);
@@ -292,7 +319,7 @@ pub fn open_fb2(path: &Path) -> Result<Book, String> {
         }
     }
     for (i, (kids, title, depth)) in parts.iter().enumerate() {
-        let mut body = String::new();
+        let mut body = own.get(&i).map_or(String::new(), |id| format!("<a id=\"{}\"></a>", escape(id)));
         for k in kids {
             fb_node(k, 2 + depth, &ids, &mut body);
         }
@@ -405,6 +432,42 @@ mod tests {
         assert_eq!((b.toc.len(), b.spine.len()), (2, 2));
         assert_eq!(page(&b, 0).matches("<p>").count(), 2);
         assert_eq!(from_txt("").spine.len(), 1);
+    }
+
+    #[test]
+    fn titles_between_the_same_signs_arent_furigana() {
+        let chinese = "我读了《红楼梦》。\n他读了《西游记》。\n她喜欢《三国演义》。\n";
+        let b = from_txt(chinese);
+        assert!(!b.vertical && b.meta.title.is_empty() && page(&b, 0).contains("我读了《红楼梦》"));
+        assert!(!aozora(chinese) && aozora("吾輩《わがはい》は猫") && aozora("一［＃「一」は中見出し］"));
+        let d = crate::convert::from_text::simple::text(chinese);
+        assert!(!d.vertical && format!("{:?}", d.blocks).contains("我读了《红楼梦》"));
+    }
+
+    #[test]
+    fn a_translator_isnt_the_author() {
+        let text = "海の本\nThe Book of the Sea\nマーラ・リンド\n山田花子訳\n\n海《うみ》は静かだった。\n";
+        let b = from_txt(text);
+        assert_eq!((b.meta.title.as_str(), b.meta.author.as_str()), ("海の本", "マーラ・リンド"));
+        let all: String = (0..b.spine.len()).map(|i| page(&b, i)).collect();
+        assert!(all.contains("The Book of the Sea") && all.contains("山田花子訳"));
+        let d = crate::convert::from_text::simple::text(text);
+        assert_eq!(d.meta.author, "マーラ・リンド");
+        let all = format!("{:?}", d.blocks);
+        assert!(all.contains("The Book of the Sea") && all.contains("山田花子訳"));
+    }
+
+    #[test]
+    fn links_to_chapters() {
+        let dir = std::env::temp_dir().join(format!("shorui-fb2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.fb2");
+        std::fs::write(&file, "<FictionBook><body><section><p><a href=\"#c2\">Two</a><a href=\"#c3\">Three</a></p></section><section id=\"c2\"><section><p>x</p></section><section id=\"c3\"><p>y</p></section></section></body></FictionBook>").unwrap();
+        let b = open_fb2(&file).unwrap();
+        for (id, p) in [("c2", 1), ("c3", 3)] {
+            assert!(page(&b, 0).contains(&format!("href=\"{p}.xhtml#{id}\"")) && page(&b, p).contains(&format!("id=\"{id}\"")), "{id}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

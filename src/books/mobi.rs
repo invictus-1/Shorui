@@ -11,7 +11,7 @@ use std::{
 };
 
 use super::{
-    book::{Book, Chapter, DAMAGED, Kind, Meta, PROTECTED, Toc},
+    book::{self, Book, Chapter, DAMAGED, Kind, Meta, PROTECTED, Toc},
     text::Made,
     xml,
 };
@@ -95,6 +95,8 @@ fn read(bytes: Vec<u8>) -> Result<Book, String> {
         return Err(PROTECTED.into());
     }
     let raw = head.text(&db).ok_or(DAMAGED)?;
+    // Old Russian ones say that they are Western.
+    head.old = book::old(&raw);
     let mut made = Made::default();
     for i in resources..db.at.len().min(resources.saturating_add(20_000)) {
         match db.rec(i).and_then(resource) {
@@ -136,6 +138,8 @@ struct Head<'a> {
     rec: &'a [u8],
     version: u32,
     utf8: bool,
+    /// What it is in if it isn't UTF-8.
+    old: &'static encoding_rs::Encoding,
     exth: HashMap<u32, Vec<Vec<u8>>>,
 }
 
@@ -157,7 +161,7 @@ impl<'a> Head<'a> {
                 p += len as usize;
             }
         }
-        Some(Self { start, rec, version: u32_at(rec, 36)?, utf8: u32_at(rec, 28)? == 65001, exth })
+        Some(Self { start, rec, version: u32_at(rec, 36)?, utf8: u32_at(rec, 28)? == 65001, old: encoding_rs::WINDOWS_1252, exth })
     }
 
     fn u32(&self, at: usize) -> u32 {
@@ -172,7 +176,7 @@ impl<'a> Head<'a> {
         if self.utf8 {
             String::from_utf8_lossy(b).into_owned()
         } else {
-            encoding_rs::WINDOWS_1252.decode_without_bom_handling(b).0.into_owned()
+            self.old.decode_without_bom_handling(b).0.into_owned()
         }
     }
 

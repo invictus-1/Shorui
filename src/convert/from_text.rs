@@ -9,7 +9,7 @@ mod html;
 mod markdown;
 pub(super) mod parts;
 mod rtf;
-mod simple;
+pub(crate) mod simple;
 mod soup;
 
 pub(super) use html::numeral;

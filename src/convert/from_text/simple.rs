@@ -13,7 +13,7 @@ fn width(l: &str) -> usize {
 pub fn text(s: &str) -> Doc {
     let s = s.replace("\r\n", "\n").replace('\r', "\n");
     let mut doc = Doc::default();
-    let aozora = s.contains("［＃") || s.lines().filter(|l| l.contains('《') && l.contains('》')).count() > 2;
+    let aozora = crate::books::text::aozora(&s);
     // A form feed is a new page.
     let mut lines: Vec<&str> = s.split('\n').map(|l| l.trim_end_matches([' ', '\t', '\u{3000}', '\x1a'])).collect();
     if aozora {
@@ -286,8 +286,11 @@ fn head(lines: &mut Vec<&str>, meta: &mut Meta) {
             p.iter().map(|p| if let Some(Block::Para(t, _) | Block::Heading(_, t)) = &p.block { plain(t) } else { String::new() }).collect::<String>()
         };
         meta.title = bare(top[0]);
-        meta.author = bare(top[top.len() - 1]);
-        lines.drain(..top.len());
+        let author = crate::books::text::author(&top);
+        meta.author = bare(top[author]);
+        // Another title or a translator stays in the text.
+        lines.remove(author);
+        lines.remove(0);
     }
     let ruler = |l: &&str| l.len() > 20 && l.bytes().all(|b| b == b'-');
     if let Some(a) = lines.iter().take(60).position(ruler) {

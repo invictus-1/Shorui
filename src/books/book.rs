@@ -211,7 +211,46 @@ pub fn decode(bytes: &[u8]) -> String {
             return s.into_owned();
         }
     }
-    encoding_rs::WINDOWS_1252.decode_without_bom_handling(bytes).0.into_owned()
+    // A UTF-8 file with a few damaged places stays one.
+    let (good, bad) = bytes.utf8_chunks().fold((0, 0), |n, c| (n.0 + c.valid().chars().filter(|c| !c.is_ascii()).count(), n.1 + !c.invalid().is_empty() as usize));
+    if good > bad * 4 {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    old(bytes).decode_without_bom_handling(bytes).0.into_owned()
+}
+
+/// Which of the old encodings with one byte for a letter a text is in, by the letters it would have.
+/// Western if nothing speaks for another.
+pub fn old(bytes: &[u8]) -> &'static encoding_rs::Encoding {
+    let bytes = &bytes[..bytes.len().min(1 << 20)];
+    let high = |b: Option<&u8>| b.is_some_and(|b| *b >= 0xc0);
+    let near = |i: usize| high(i.checked_sub(1).and_then(|i| bytes.get(i))) || high(bytes.get(i + 1));
+    let letters: Vec<usize> = (0..bytes.len()).filter(|i| high(bytes.get(*i))).collect();
+    // Cyrillic words have nothing but such letters, and these ten are two thirds of them.
+    if letters.len() > 3 && letters.iter().filter(|i| near(**i)).count() * 4 > letters.len() * 3 {
+        let usual = |e: &'static encoding_rs::Encoding| {
+            let s: Vec<u8> = letters.iter().map(|i| bytes[*i]).collect();
+            (e.decode_without_bom_handling(&s).0.chars().filter(|c| "оеаинтсрвлОЕАИНТСРВЛ".contains(*c)).count(), e)
+        };
+        let best = [usual(encoding_rs::WINDOWS_1251), usual(encoding_rs::KOI8_R)].into_iter().max_by_key(|u| u.0);
+        if let Some((_, e)) = best.filter(|b| b.0 * 9 > letters.len() * 4) {
+            return e;
+        }
+    }
+    let count = |of: &[u8]| bytes.iter().filter(|b| of.contains(b)).count();
+    let small = |b: Option<&u8>| b.is_some_and(|b| b.is_ascii_lowercase() || *b >= 0xdf);
+    // Signs in Western texts, but letters in Polish, Czech and Slovak ones: ł, ą, ş before a letter, ż, ź, ť after one.
+    let inner = (0..bytes.len()).filter(|&i| match bytes[i] {
+        0xb3 | 0xb9 | 0xba => small(bytes.get(i + 1)) && !i.checked_sub(1).is_some_and(|i| bytes[i].is_ascii_digit()),
+        0xbf | 0x9f | 0x9d => i > 0 && small(bytes.get(i - 1)),
+        _ => false,
+    });
+    let central = inner.count() * 10 > letters.len()
+        // ř with ě, č or ů; č with š or ž; ő with ű. In Western texts that would be ø with ì, è or ù, and so on.
+        || count(&[0xf8]) > 0 && count(&[0xec, 0xe8, 0xf9]) * 3 > count(&[0xf8])
+        || count(&[0xe8]) > 0 && count(&[0x9a, 0x9e]) * 5 > count(&[0xe8])
+        || count(&[0xf5]) > 0 && count(&[0xfb]) * 10 > count(&[0xf5]) && count(&[0xe3]) == 0;
+    if central { encoding_rs::WINDOWS_1250 } else { encoding_rs::WINDOWS_1252 }
 }
 
 #[cfg(test)]
@@ -234,6 +273,20 @@ mod tests {
         assert_eq!(decode(&encoding_rs::EUC_JP.encode(ja).0), ja);
         assert_eq!(decode(b"caf\xe9 au lait"), "café au lait");
         assert_eq!(decode(b"\xff\xfea\0b\0"), "ab");
+        for (enc, texts) in [
+            (encoding_rs::WINDOWS_1251, &["Привет, как дела", "ГЛАВА ПЕРВАЯ\nВечером они вышли к реке.", "Добрий вечір, я з України", "<p>Он сказал: «нет».</p>"][..]),
+            (encoding_rs::KOI8_R, &["Привет, как дела", "ГЛАВА ПЕРВАЯ\nВечером они вышли к реке."]),
+            (encoding_rs::WINDOWS_1250, &["Zażółć gęślą jaźń", "Był wieczór, a łódka płynęła wolno.", "Příliš žluťoučký kůň úpěl ďábelské ódy", "Večer šli k řece.", "Árvíztűrő tükörfúrógép", "Čez reko je šla že včeraj."]),
+            (encoding_rs::WINDOWS_1252, &["Où êtes-vous allé cet été, là-bas ? Très près, à côté de la forêt.", "¿Qué pasó? El niño comió 3 kg de piña en 20 m² y 5 m³ de agua; la 1ª y el nº 2.", "Größe, Übermut, ähnlich, süß", "Rødgrød med fløde på en ø, også et æble", "Não, são três irmãos: põe a mão aí", "Perché è così? Più tardi lunedì, però.", "Þetta er gott veður í dag, ég fer út", "naïve", "É"]),
+        ] {
+            for t in texts {
+                assert_eq!(decode(&enc.encode(t).0), **t, "{}", enc.name());
+            }
+        }
+        // One damaged byte doesn't make a UTF-8 text a Western one.
+        let mut b = "Привет, как дела".as_bytes().to_vec();
+        b.insert(12, 0xe9);
+        assert_eq!(decode(&b), "Привет\u{fffd}, как дела");
         assert_eq!(decode("<?xml version=\"1.0\" encoding=\"windows-1251\"?>".as_bytes()).len(), 45);
     }
 }
