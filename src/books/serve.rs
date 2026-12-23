@@ -404,12 +404,11 @@ pub fn serve(s: &Shared, req: &Ask) -> Answer {
             let loose = s.loose.load(Relaxed);
             if loose && mime.contains("html") {
                 // A page that sends itself elsewhere would be gone. The frame's rules stop that, too.
-                const WORD: &[u8] = b"http-equiv";
-                for i in 0..bytes.len().saturating_sub(WORD.len()) {
-                    if bytes[i] | 32 == b'h' && bytes[i..i + WORD.len()].eq_ignore_ascii_case(WORD) {
-                        bytes[i] = b'x';
-                    }
-                }
+                harmless(&mut bytes, b"http-equiv");
+            }
+            #[cfg(target_os = "android")]
+            if mime.contains("html") || mime.contains("svg") {
+                no_lookups(&mut bytes);
             }
             answer(200, mime, BOOK_RULES.strip_suffix(SANDBOX).filter(|_| loose).unwrap_or(BOOK_RULES), bytes)
         }
@@ -421,6 +420,45 @@ pub fn serve(s: &Shared, req: &Ask) -> Answer {
             }
         }
         _ => gone(),
+    }
+}
+
+/// Changes the first letter of a word wherever it is, so that it means nothing.
+fn harmless(bytes: &mut [u8], word: &[u8]) {
+    for i in 0..(bytes.len() + 1).saturating_sub(word.len()) {
+        if bytes[i] | 32 == word[0] && bytes[i..i + word.len()].eq_ignore_ascii_case(word) {
+            bytes[i] = b'x';
+        }
+    }
+}
+
+/// A page can ask for the name of a server to be looked up in advance. The rules it is sent with don't
+/// cover that. On Windows no name is ever looked up (see mod.rs).
+#[cfg(any(test, target_os = "android"))]
+fn no_lookups(bytes: &mut [u8]) {
+    for word in [&b"dns-prefetch"[..], b"preconnect"] {
+        harmless(bytes, word);
+        // The same in UTF-16.
+        let wide: Vec<u8> = word.iter().flat_map(|b| [*b, 0]).collect();
+        harmless(bytes, &wide[..wide.len() - 1]);
+    }
+    // Nor with some of its letters written as "&#99;".
+    let mut i = 0;
+    while i + 4 < bytes.len() {
+        i += 1;
+        if !bytes[i - 1].is_ascii_whitespace() || !bytes[i..i + 3].eq_ignore_ascii_case(b"rel") {
+            continue;
+        }
+        let is = |b: &u8| !b.is_ascii_whitespace();
+        let Some(k) = bytes[i + 3..].iter().position(is).map(|k| i + 3 + k).filter(|k| bytes[*k] == b'=') else { continue };
+        let Some(k) = bytes[k + 1..].iter().position(is).map(|n| k + 1 + n) else { break };
+        let quote = bytes[k];
+        let quoted = matches!(quote, b'"' | b'\'');
+        for b in bytes[k + quoted as usize..].iter_mut().take_while(|b| if quoted { **b != quote } else { !b.is_ascii_whitespace() && **b != b'>' }) {
+            if *b == b'&' {
+                *b = b'x';
+            }
+        }
     }
 }
 
@@ -630,6 +668,24 @@ mod tests {
             assert!(wish(t).is_none());
         }
         assert!(wish(r#"{"do":"ready"}"#).is_some());
+    }
+
+    #[test]
+    fn pages_look_up_no_names() {
+        let page = |t: &str| {
+            let mut b = t.as_bytes().to_vec();
+            no_lookups(&mut b);
+            String::from_utf8(b).unwrap()
+        };
+        assert_eq!(page("<link rel='DNS-Prefetch' href='//a.b'><link rel=preconnect>"), "<link rel='xNS-Prefetch' href='//a.b'><link rel=xreconnect>");
+        assert_eq!(page("<link href=\"a?b&amp;c\" rel = \"pre&#99;onnect\"/>"), "<link href=\"a?b&amp;c\" rel = \"prex#99;onnect\"/>");
+        assert_eq!(page("<meta http-equiv=\"x-dns-prefetch-control\" content=on>"), "<meta http-equiv=\"x-xns-prefetch-control\" content=on>");
+        for same in ["<link rel=\"stylesheet\" href=\"a&amp;b\"/>", "<p>rel = &amp;</p>", "", "rel", " rel=", "\nrel=\""] {
+            assert_eq!(page(same).replace("rel = x", "rel = &"), same);
+        }
+        let mut wide: Vec<u8> = "<link rel=preconnect>".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        no_lookups(&mut wide);
+        assert!(String::from_utf16_lossy(&wide.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()).contains("xreconnect"));
     }
 
     /// A shelf in a new folder, with these files on it. Gives their ids, too.
