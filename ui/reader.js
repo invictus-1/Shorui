@@ -235,6 +235,7 @@ addEventListener('pagehide', () => savePlace.now());
 /** Called after every move. quiet: the window or settings changed, not your place. */
 function moved(quiet) {
   if (!view || !book) return;
+  settle();
   const p = view.progress, here = book.kind === 'flow' || !ui.panel.hidden ? current() : null;
   ui.slider.value = Math.round(p * 1000);
   ui.slider.style.setProperty('--done', p * 100 + '%');
@@ -379,6 +380,25 @@ function showMarks() {
   view.mark(marks.highlights, found);
   moved(true);
   if (!ui.panel.hidden) showPanel(ui.panel.dataset.tab, true);
+}
+
+/** Highlights whose words are only somewhere else in the chapter go there: Shorui reads some old texts better
+ * now, and a book can come again with changes. Not in one changed here: there they went along already. */
+function settle() {
+  const c = view.chapter, done = (book.settled = book.settled ?? new Set());
+  if (book.kind !== 'flow' || !view.text || book.edits?.changed || done.has(c)) return;
+  done.add(c);
+  const mine = marks.highlights.filter((h) => h.chapter === c && h.text && h.text.length < 5000);
+  if (!mine.length) return;
+  const p = plain(view.text), { low, at } = p.simple(), bare = (s) => simple(s).low.trim();
+  let any = false;
+  for (const h of mine) {
+    const want = bare(h.text), i = low.indexOf(want);
+    if (!want || bare(p.line(p.index(h.start), p.index(h.end))) === want || i < 0 || low.indexOf(want, i + 1) >= 0) continue;
+    Object.assign(h, { start: p.place(at[i]), end: p.place(at[i + want.length - 1]) + 1 });
+    any = true;
+  }
+  if (any) saveMarks();
 }
 
 /** The same text for the same thing, whatever order its fields are in. */
