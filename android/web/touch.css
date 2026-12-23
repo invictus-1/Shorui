@@ -68,13 +68,14 @@
 .touch .begin { padding:32px 16px; text-align:center; background:#181521; border:1px solid var(--line); border-radius:16px; }
 .touch .begin .icon { width:36px; height:36px; color:#ffd97f; }
 .touch .begin p { margin:12px 0; }
+.touch .begin small { white-space:normal; }
 .touch .reading.all { padding:10px 20px 20px; }
 .touch .settings-title { font:24px Georgia,serif; }
 .touch .reading.all h2 { color:#ebcd92; font-size:14px; font-weight:600; margin:8px 0 4px; }
 .touch .reading.all .go { padding:12px; border:1px solid var(--line); background:#1d1928; border-radius:12px; margin-bottom:6px; }
 .touch .reading.all .go .icon { color:#c8b5ff; }
 .touch .reading.all .go:active,.touch .last:active { background:var(--deep); }
-.touch .reading.all .set { grid-template-columns:100px 1fr 24px; }
+.touch .reading.all .set { grid-template-columns:var(--label,100px) minmax(0,1fr) 24px; }
 .touch .reading.all .go small { white-space:normal; }
 .touch .reading.all .about { padding-bottom:12px; }
 .touch .reading.all .go { margin-bottom:0; }
@@ -91,7 +92,8 @@
   .touch .bring button { font-size:14px; }
   .touch .reading.all { padding:8px 14px 16px; }
   .touch .reading.all .set { display:block; }
-  .touch .reading.all .set .choice { margin-top:4px; }
+  .touch .reading.all .set .choice, .touch .reading.all .set select { margin-top:4px; }
+  .touch .reading.all .set select { width:100%; }
 }
 @media(max-height:500px) {
   .touch .shelf-head { padding:4px 16px; }
@@ -138,6 +140,7 @@
 .touch .hot .ib, .touch .hot .ib:hover { width: 40px; }
 .touch .hot .ib.on { background: var(--deep); }
 .touch .hot > i { margin: 0 4px; }
+@media (max-width: 380px) { .touch .hot .ib, .touch .hot .ib:hover { width: 37px; } }
 .touch .paper-dots { justify-content: center; }
 .touch .paper-dots button { width: 36px; height: 36px; padding: 0; }
 .touch #reader footer { height: calc(52px + var(--bottom)); padding: 0 calc(16px + var(--right)) var(--bottom) calc(16px + var(--left)); }
@@ -163,7 +166,7 @@
 .touch .popup.sheet { left: 0 !important; right: 0; top: auto !important; bottom: 0; max-width: 560px; max-height: 62vh; margin: 0 auto; border-radius: 16px 16px 0 0; border-bottom: var(--bottom) solid var(--bg-200); overscroll-behavior: contain; } /* a border, so nothing scrolls under the navigation bar */
 .touch .popup.high { top: calc(8px + var(--top)) !important; }
 .touch .reading { width: auto; }
-.touch .menu button { height: 48px; }
+.touch .menu button { height: auto; min-height: 48px; }
 .touch .menu button:hover { background: none; }
 .touch .swatch, .touch .swatch:hover { width: 44px; padding: 0; background: none; }
 .touch .swatch::before { width: 24px; height: 24px; }
@@ -176,10 +179,16 @@
 .touch .inks button, .touch .inks input, .touch .inks button:hover { width: 24px; height: 24px; padding: 0; background: var(--c); }
 .touch .inks button[data-v=off] { background: linear-gradient(135deg, transparent 45%, var(--danger) 45%, var(--danger) 55%, transparent 55%), var(--bg-300); }
 .touch .inks input { -webkit-appearance: none; background: linear-gradient(135deg, #fb7185, #fbbf24, #86efac, #7cb7ff, #f9a8d4); }
+.touch .papers button { padding: 0 2px; }
 .touch .set { min-height: 44px; }
+.touch .set .choice button { padding: 0 4px; }
+.touch .now-size { padding: 0 4px; }
 .touch #says { bottom: calc(64px + var(--bottom)); padding: 0 12px; }
 .touch .say { max-width: 640px; }
 
+@media (max-width: 380px) {
+  .touch:lang(de) .inks, .touch:lang(es) .inks, .touch:lang(ru) .inks { grid-column: 1 / 4; padding-bottom: 6px; }
+}
 @media (max-width: 860px) {
   /* The quick settings have a row of their own. */
   .touch #reader header { height: auto; }
@@ -194,7 +203,7 @@
 @media (max-width: 600px) {
   .touch .tools input { flex: 1 1 140px; }
   .touch .tools .choice { flex: 1 1 100%; order: 3; }
-  .touch .tools .choice button { flex: 1; justify-content: center; padding: 0 4px; font-size: 14px; }
+  .touch .tools .choice button { flex: 1 1 0; justify-content: center; padding: 0 4px; font-size: 14px; }
   .touch .tools select { flex: 0 1 112px; order: 0; min-width: 0; padding-left: 10px; font-size: 15px; }
   .touch .tools .ib { order: 0; }
   .touch .tools > button:not(.ib) { flex: 1 1 120px; justify-content: center; order: 2; }

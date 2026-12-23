@@ -165,7 +165,7 @@ function build() {
     title: el('div', { className: 'title' }, book.entry.title),
     mark: iconButton('mark', withKey(t('Bookmark this page'), 'Ctrl+D'), toggleBookmark),
     hot: el('div', { className: 'hot', role: 'toolbar', 'aria-label': t('Quick settings') }),
-    aa: iconButton('Aa', withKey(t('Reading settings'), 'Ctrl+T'), showSettings),
+    aa: iconButton('Aa', withKey(t('Reading settings'), 'Ctrl+T'), () => showSettings()),
     where: el('span', { className: 'where' }),
     part: el('span', { className: 'part' }),
     slider: el('input', { type: 'range', min: 0, max: 1000, value: 0, 'aria-label': t('Place in the book'), onchange: (e) => jump(() => view.goProgress(e.target.value / 1000)) }),
