@@ -278,9 +278,25 @@ impl Library {
         self.read().unwrap_or_default()
     }
 
-    /// `None` when there is a list but it can't be read right now.
+    /// The copy from some other day, for a list that is gone or broke. `None` when there is one but it can't be read right now.
+    fn copy(&self) -> Option<Shelf> {
+        let mut why = Detail::None;
+        for _ in 0..20 {
+            match std::fs::read(self.dir.join("shelf.bak")) {
+                Ok(b) => return Some(serde_json::from_slice(&b).unwrap_or_default()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Shelf::default()),
+                Err(e) => {
+                    why = (&e).into();
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+        note(Problem::ShelfRead, why);
+        None
+    }
+
+    /// `None` when there is a list, or only its copy, but it can't be read right now.
     fn read(&self) -> Option<Shelf> {
-        let copy = || std::fs::read(self.dir.join("shelf.bak")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let mut why = Detail::None;
         for _ in 0..20 {
             match std::fs::read(self.list()) {
@@ -291,7 +307,7 @@ impl Library {
                         self.sure.store(false, std::sync::atomic::Ordering::Relaxed);
                         note(Problem::ShelfDamaged, Detail::None);
                         keep_damaged(&self.dir.join("shelf-damaged.json"), &b).ok()?;
-                        Some(copy())
+                        self.copy()
                     });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -300,7 +316,7 @@ impl Library {
                     if self.dir.join("shelf.bak").exists() || self.had.load(std::sync::atomic::Ordering::Relaxed) {
                         self.sure.store(false, std::sync::atomic::Ordering::Relaxed);
                     }
-                    return Some(copy());
+                    return self.copy();
                 }
                 // A backup program may be busy with it.
                 Err(e) => {
@@ -1141,6 +1157,28 @@ mod tests {
             assert_eq!(std::fs::read(&bak).unwrap(),bytes);
             assert_eq!(std::fs::read_to_string(lib.list()).ok().as_deref(),text);
         }
+    }
+
+    /// The list is gone and its copy is held by another program for a moment: that is no empty shelf to save over.
+    #[test]
+    #[cfg(windows)]
+    fn a_copy_that_can_t_be_read_is_not_an_empty_shelf() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("shorui-copy-held-{}", std::process::id()));
+        let lib = Library::new(dir.clone());
+        std::fs::create_dir_all(&dir).unwrap();
+        let bak = dir.join("shelf.bak");
+        for list in [None, Some("{")] {
+            std::fs::write(&bak, r#"{"books":[{"id":"yesterday"}]}"#).unwrap();
+            if let Some(t) = list { std::fs::write(lib.list(), t).unwrap(); }
+            let held = std::fs::File::options().read(true).share_mode(0).open(&bak).unwrap();
+            assert!(lib.change(|s| s.books.push(Entry { id: "today".into(), ..Default::default() })).is_err());
+            assert_eq!(std::fs::read_to_string(lib.list()).ok().as_deref(), list);
+            drop(held);
+            lib.change(|s| s.books.push(Entry { id: "today".into(), ..Default::default() })).unwrap();
+            assert_eq!(lib.shelf().books.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["yesterday", "today"]);
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
