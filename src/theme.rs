@@ -253,6 +253,12 @@ pub enum Icon {
     StarFilled,
     Book,
     Convert,
+    Aloud,
+    Play,
+    Pause,
+    /// The sentence before, and the next.
+    Before,
+    After,
 }
 
 /// Draws a 16px outline icon centred on `c` with a 1.5px stroke.
@@ -454,6 +460,25 @@ pub fn paint_icon(p: &Painter, c: Pos2, icon: Icon, color: Color32) {
             poly(&[(-1.5, 3.0), (-4.0, 0.5), (2.5, -6.0), (5.0, -3.5), (-1.5, 3.0)]);
             poly(&[(-4.0, 0.5), (-5.0, 4.0), (-1.5, 3.0)]);
             seg((-6.5, 6.5), (6.5, 6.5));
+        }
+        Icon::Aloud => {
+            // A loudspeaker with two waves.
+            poly(&[(-7.0, -2.5), (-4.0, -2.5), (0.0, -6.0), (0.0, 6.0), (-4.0, 2.5), (-7.0, 2.5), (-7.0, -2.5)]);
+            poly(&[(2.8, -2.6), (3.8, 0.0), (2.8, 2.6)]);
+            poly(&[(5.0, -5.0), (7.0, 0.0), (5.0, 5.0)]);
+        }
+        Icon::Play => poly(&[(-4.0, -6.0), (6.0, 0.0), (-4.0, 6.0), (-4.0, -6.0)]),
+        Icon::Pause => {
+            seg((-3.0, -5.5), (-3.0, 5.5));
+            seg((3.0, -5.5), (3.0, 5.5));
+        }
+        Icon::Before => {
+            poly(&[(5.0, -5.5), (-3.0, 0.0), (5.0, 5.5), (5.0, -5.5)]);
+            seg((-5.5, -5.5), (-5.5, 5.5));
+        }
+        Icon::After => {
+            poly(&[(-5.0, -5.5), (3.0, 0.0), (-5.0, 5.5), (-5.0, -5.5)]);
+            seg((5.5, -5.5), (5.5, 5.5));
         }
         Icon::Trash => {
             seg((-6.5, -4.0), (6.5, -4.0));

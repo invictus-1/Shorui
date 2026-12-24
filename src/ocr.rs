@@ -274,12 +274,9 @@ fn to_points(lines: Lines, scale: f32) -> Recognised {
 
 // ------------------------------------------------------------------ disk cache
 
-/// Where downloaded engines and cached text live: `%LOCALAPPDATA%\Shorui`, or SHORUI_CONFIG_DIR.
+/// Where downloaded engines and cached text live: `%LOCALAPPDATA%\Shorui`, or the folder of a portable copy.
 pub fn data_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("SHORUI_CONFIG_DIR") {
-        return PathBuf::from(dir);
-    }
-    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Shorui")
+    crate::place::data().unwrap_or_else(|| std::env::temp_dir().join("Shorui"))
 }
 
 const CACHE_MAGIC: &[u8; 8] = b"SHOCR01\n";

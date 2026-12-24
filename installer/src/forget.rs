@@ -26,7 +26,7 @@ fn recognized(key: &str, bytes: &[u8]) -> bool {
             } { return false; }
         }
         return lines.all(|s| s.split_once('=').is_some_and(|(k,v)|
-            matches!(k, "language" | "window" | "update_found" | "update_later" | "session" | "recent") && !v.is_empty()));
+            matches!(k, "aloud_speed" | "voice" | "language" | "window" | "update_found" | "update_later" | "session" | "recent") && !v.is_empty()));
     }
     use serde_json::Value;
     let Ok(v) = serde_json::from_slice::<Value>(bytes) else { return false };

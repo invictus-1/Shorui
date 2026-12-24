@@ -83,6 +83,8 @@ pub fn takes(path: &Path) -> bool {
 pub struct Books {
     shared: Arc<Shared>,
     wishes: Receiver<Wish>,
+    /// What it asks about reading aloud. That goes on while nobody looks at the window.
+    aloud: Receiver<Value>,
     view: Option<WebView>,
     // After the view, which uses it.
     _web: Option<WebContext>,
@@ -98,13 +100,17 @@ pub struct Books {
 impl Books {
     pub fn new(ctx: &egui::Context) -> Self {
         let (wish, wishes) = channel();
+        let (ask, aloud) = channel();
         let dir = settings::folder().unwrap_or_else(std::env::temp_dir).join("books");
         let ctx = ctx.clone();
         let shared = Shared::new(dir, move |w| {
-            let _ = wish.send(w);
+            let _ = match w {
+                Wish::Aloud(v) => ask.send(v).is_ok(),
+                w => wish.send(w).is_ok(),
+            };
             ctx.request_repaint();
         });
-        Self { shared, wishes, view: None, _web: None, failed: false, ready: false, broken: 0, waiting: Vec::new(), shown: None }
+        Self { shared, wishes, aloud, view: None, _web: None, failed: false, ready: false, broken: 0, waiting: Vec::new(), shown: None }
     }
 
     /// Puts the page at `rect` (in pixels) of the window, or away.
@@ -149,10 +155,7 @@ impl Books {
     }
 
     fn start(&mut self, window: &eframe::Frame, rect: [i32; 4]) -> wry::Result<()> {
-        let data = match std::env::var_os("SHORUI_CONFIG_DIR") {
-            Some(d) => Some(PathBuf::from(d)),
-            None => std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Shorui")),
-        };
+        let data = crate::place::data();
         let web = self._web.insert(WebContext::new(data.map(|d| d.join("webview"))));
         let (a, b, c) = (self.shared.clone(), self.shared.clone(), self.shared.clone());
         let view = WebViewBuilder::new_with_web_context(web)
@@ -230,6 +233,22 @@ impl Books {
             }
         }
         out
+    }
+
+    pub fn aloud(&mut self) -> Vec<Value> {
+        self.aloud.try_iter().collect()
+    }
+
+    /// Whether there is a page.
+    pub fn running(&self) -> bool {
+        self.view.is_some() && self.ready
+    }
+
+    /// Tells the page something at once, also while the window is minimized.
+    pub fn tell(&self, e: &Value) {
+        if self.ready {
+            self.send(e);
+        }
     }
 
     pub fn event(&self, e: Value) {

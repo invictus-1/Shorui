@@ -60,6 +60,9 @@ pub enum Wish {
     /// Open this PDF in a tab.
     #[cfg(windows)]
     Tab(PathBuf),
+    /// Reading aloud (app/aloud_bar.rs).
+    #[cfg(windows)]
+    Aloud(Value),
     /// Tell the page something.
     Event(Value),
     Ready,
@@ -296,6 +299,8 @@ fn wanted(v: &Value) -> Option<Wish> {
         "full" => Wish::FullScreen(v["on"].as_bool()?),
         "insert" => Wish::Insert(v["at"].as_u64()? as u32),
         "notes" => Wish::SaveNotes(s("name"), s("text")),
+        #[cfg(windows)]
+        "aloud" => Wish::Aloud(v.clone()),
         // Something broke in the page (`trouble` in ui/lib.js). Only where, for the problem log.
         "trouble" => {
             let n = |k: &str, most: u64| v[k].as_u64().filter(|n| *n <= most).unwrap_or(0) as u32;
@@ -387,6 +392,8 @@ pub fn serve(s: &Shared, req: &Ask) -> Answer {
                 "reader.js" => ("text/javascript; charset=utf-8", include_bytes!("../../ui/reader.js")),
                 #[cfg(windows)]
                 "pdf.js" => ("text/javascript; charset=utf-8", include_bytes!("../../ui/pdf.js")),
+                #[cfg(windows)]
+                "aloud.js" => ("text/javascript; charset=utf-8", include_bytes!("../../ui/aloud.js")),
                 #[cfg(windows)]
                 "write.js" => ("text/javascript; charset=utf-8", include_bytes!("../../ui/write.js")),
                 #[cfg(windows)]

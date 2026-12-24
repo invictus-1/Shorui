@@ -52,9 +52,9 @@ static INBOX: OnceLock<(Sender<PathBuf>, egui::Context)> = OnceLock::new();
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static CLOSED: AtomicBool = AtomicBool::new(false);
 
-/// Test runs with their own settings folder don't meet the real Shorui.
+/// Portable copies and test runs with their own settings folder don't meet the real Shorui.
 fn name() -> HSTRING {
-    let own = std::env::var_os("SHORUI_CONFIG_DIR").unwrap_or_default();
+    let own = crate::place::own().unwrap_or_default().into_os_string();
     let own: String = own.to_string_lossy().chars().filter(|c| c.is_alphanumeric()).collect();
     HSTRING::from(format!("Shorui-inbox-{}", &own.chars().rev().take(100).collect::<String>()))
 }
