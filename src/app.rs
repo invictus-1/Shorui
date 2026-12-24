@@ -1088,6 +1088,10 @@ pub struct App {
     /// Signed files still to be asked about before they are saved over.
     signed: VecDeque<DocId>,
     password_prompt: Option<(DocId, String, bool)>,
+    /// The questions that were on the screen last, and until when the next one takes no click: the second
+    /// click of a double click answers nothing.
+    shown: (Option<Confirm>, Option<DocId>, bool),
+    quiet_until: f64,
     /// Locked files waiting for their turn to ask, and whether a password was tried.
     locked: VecDeque<(DocId, bool)>,
     /// Prints, saves and extracts under way.
@@ -1260,6 +1264,8 @@ impl App {
             fatal: None,
             confirm: None,
             to_close: VecDeque::new(),
+            shown: (None, None, false),
+            quiet_until: 0.0,
             signed: VecDeque::new(),
             password_prompt: None,
             locked: VecDeque::new(),
@@ -4414,6 +4420,7 @@ impl App {
         };
         let primary = |text: &str| egui::Button::new(RichText::new(text).font(theme::label()).color(ON_ACCENT)).fill(ACCENT);
         let plain = |text: &str| egui::Button::new(RichText::new(text).font(theme::label()));
+        let ready = self.may_answer(ctx);
         let mut choice = 0;
         let modal = egui::Modal::new(Id::unique("update")).frame(theme::modal_frame()).show(ctx, |ui| {
             ui.set_width(360.0);
@@ -4435,6 +4442,9 @@ impl App {
             ui.label(RichText::new(note).font(theme::caption()).color(INK_MUTED));
             ui.add_space(SPACE_3);
             ui.horizontal_wrapped(|ui| {
+                if !ready {
+                    ui.disable();
+                }
                 if ui.add_enabled(!downloading, primary(if downloading { tr("Downloading||a new version") } else { tr("Update now") })).clicked() {
                     choice = 1;
                 }
@@ -4443,7 +4453,7 @@ impl App {
                 }
             });
         });
-        if modal.should_close() && choice == 0 {
+        if ready && modal.should_close() && choice == 0 {
             choice = 2;
         }
         match choice {
@@ -4465,7 +4475,41 @@ impl App {
         }
     }
 
+    /// Whether a question may be answered yet. Not while a double click on the one before may still go on.
+    fn may_answer(&self, ctx: &egui::Context) -> bool {
+        let left = self.quiet_until - ctx.input(|i| i.time);
+        if left > 0.0 {
+            ctx.request_repaint_after(Duration::from_secs_f64(left));
+        }
+        left <= 0.0
+    }
+
     fn modals(&mut self, ctx: &egui::Context) {
+        // "Close others" asks about one changed tab after the other.
+        while self.confirm.is_none() {
+            let Some(id) = self.to_close.pop_front() else { break };
+            if self.docs.iter().any(|d| d.id == id && d.unsaved()) {
+                self.confirm = Some(Confirm::CloseTab(id));
+            }
+        }
+        if self.confirm.is_none()
+            && let Some(id) = self.signed.pop_front()
+        {
+            self.confirm = Some(Confirm::Signed(id));
+        }
+        while self.password_prompt.is_none() {
+            let Some((id, wrong)) = self.locked.pop_front() else { break };
+            if self.docs.iter().any(|d| d.id == id) {
+                self.password_prompt = Some((id, String::new(), wrong));
+            }
+        }
+        let was = std::mem::replace(&mut self.shown, (self.confirm, self.password_prompt.as_ref().map(|p| p.0), self.note_prompt.is_some()));
+        if was.0.is_some() && was.0 != self.shown.0 || was.1.is_some() && was.1 != self.shown.1 || was.2 && !self.shown.2 {
+            let double = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
+            self.quiet_until = ctx.input(|i| i.time) + f64::from(double) / 1000.0;
+        }
+        let ready = self.may_answer(ctx);
+
         let asking = self.confirm.is_some();
         if let Some((_, _, _, text, _)) = &mut self.note_prompt {
             let mut choice = 0;
@@ -4482,6 +4526,9 @@ impl App {
                 }
                 ui.add_space(SPACE_3);
                 ui.horizontal_wrapped(|ui| {
+                    if !ready {
+                        ui.disable();
+                    }
                     let add = egui::Button::new(RichText::new(tr("Add||button: the note")).font(theme::label()).color(ON_ACCENT)).fill(ACCENT);
                     if ui.add(add).clicked() {
                         choice = 1;
@@ -4492,7 +4539,7 @@ impl App {
                 });
             });
             // A click beside it or Esc doesn't throw away what was typed.
-            if modal.should_close() && choice == 0 && text.trim().is_empty() {
+            if ready && modal.should_close() && choice == 0 && text.trim().is_empty() {
                 choice = 2;
             }
             match choice {
@@ -4507,18 +4554,6 @@ impl App {
         };
         let plain = |text: &str| egui::Button::new(RichText::new(text).font(theme::label()));
 
-        // "Close others" asks about one changed tab after the other.
-        while self.confirm.is_none() {
-            let Some(id) = self.to_close.pop_front() else { break };
-            if self.docs.iter().any(|d| d.id == id && d.unsaved()) {
-                self.confirm = Some(Confirm::CloseTab(id));
-            }
-        }
-        if self.confirm.is_none()
-            && let Some(id) = self.signed.pop_front()
-        {
-            self.confirm = Some(Confirm::Signed(id));
-        }
         if let Some(Confirm::Signed(id)) = self.confirm {
             let mut choice = 0;
             let name = self.docs.iter().find(|d| d.id == id).map(|d| d.title.clone()).unwrap_or_default();
@@ -4529,6 +4564,9 @@ impl App {
                 ui.label(RichText::new(body).font(theme::body()).color(INK_MUTED));
                 ui.add_space(SPACE_3);
                 ui.horizontal_wrapped(|ui| {
+                    if !ready {
+                        ui.disable();
+                    }
                     if ui.add(primary(tr("Save as"))).clicked() {
                         choice = 1;
                     }
@@ -4540,7 +4578,7 @@ impl App {
                     }
                 });
             });
-            if modal.should_close() {
+            if ready && modal.should_close() {
                 choice = 3;
             }
             if choice != 0 {
@@ -4565,6 +4603,9 @@ impl App {
                 ui.label(RichText::new(body).font(theme::body()).color(INK_MUTED));
                 ui.add_space(SPACE_3);
                 ui.horizontal_wrapped(|ui| {
+                    if !ready {
+                        ui.disable();
+                    }
                     if ui.add(plain(tr("Close anyway"))).clicked() {
                         choice = 1;
                     }
@@ -4577,7 +4618,7 @@ impl App {
                 self.confirm = None;
                 self.quit_anyway = true;
                 Self::quit(ctx);
-            } else if modal.should_close() || choice == 2 {
+            } else if (ready && modal.should_close()) || choice == 2 {
                 self.stay();
             }
         } else if let Some(confirm) = &self.confirm {
@@ -4599,6 +4640,9 @@ impl App {
                 ui.label(RichText::new(body).font(theme::body()).color(INK_MUTED));
                 ui.add_space(SPACE_3);
                 ui.horizontal_wrapped(|ui| {
+                    if !ready {
+                        ui.disable();
+                    }
                     if ui.add(primary(if one { tr("Save||button") } else { tr("Save all||button") })).clicked() {
                         choice = 1;
                     }
@@ -4610,7 +4654,7 @@ impl App {
                     }
                 });
             });
-            if modal.should_close() {
+            if ready && modal.should_close() {
                 choice = 3;
             }
             if choice == 3 {
@@ -4647,12 +4691,6 @@ impl App {
             }
         }
 
-        while self.password_prompt.is_none() {
-            let Some((id, wrong)) = self.locked.pop_front() else { break };
-            if self.docs.iter().any(|d| d.id == id) {
-                self.password_prompt = Some((id, String::new(), wrong));
-            }
-        }
         if let Some((id, text, wrong)) = &mut self.password_prompt {
             let id = *id;
             let name = self.docs.iter().find(|d| d.id == id).map(|d| d.title.clone()).unwrap_or_default();
@@ -4673,6 +4711,9 @@ impl App {
                 }
                 ui.add_space(SPACE_3);
                 ui.horizontal_wrapped(|ui| {
+                    if !ready {
+                        ui.disable();
+                    }
                     if ui.add(primary(tr("Open||button"))).clicked() {
                         choice = 1;
                     }
@@ -4681,7 +4722,7 @@ impl App {
                     }
                 });
             });
-            if modal.should_close() && choice == 0 {
+            if ready && modal.should_close() && choice == 0 {
                 choice = 2;
             }
             if choice != 0 {
@@ -5418,7 +5459,23 @@ mod tests {
         fn click(&mut self, name: &str) -> Vec<Cmd> {
             let all = self.buttons();
             let Some((_, pos)) = all.iter().rfind(|b| b.0 == name) else { panic!("no button {name:?} in {all:?}") };
+            // Not the second click of a double click.
+            self.time += 1.0;
             self.press(*pos)
+        }
+
+        /// A double click on the button with this name.
+        fn double_click(&mut self, name: &str) {
+            let all = self.buttons();
+            let pos = all.iter().rfind(|b| b.0 == name).unwrap().1;
+            self.time += 1.0;
+            let button = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            self.step(vec![Event::PointerMoved(pos)]);
+            for _ in 0..2 {
+                self.step(vec![button(true)]);
+                self.step(vec![button(false)]);
+            }
+            self.step(Vec::new());
         }
 
         fn key(&mut self, key: Key) {
@@ -5631,6 +5688,61 @@ mod tests {
         assert!(!b.cross());
         assert!(b.click("Close anyway").contains(&Cmd::Close));
         assert!(b.cross());
+    }
+
+    /// One question follows the other in the same place: the second click of a double click isn't its answer.
+    #[test]
+    fn a_double_click_answers_one_question() {
+        let mut b = Bench::new(&["a.pdf", "b.pdf", "c.pdf"]);
+        for i in [1, 2] {
+            b.act(Action::Activate(i));
+            b.act(Action::Undo);
+        }
+        b.act(Action::CloseOthers(0, false));
+        b.step(Vec::new());
+        assert_eq!(b.app.confirm, Some(Confirm::CloseTab(2)));
+        b.double_click("Discard");
+        assert_eq!(b.app.docs.iter().map(|d| d.id).collect::<Vec<_>>(), [1, 3]);
+        assert!(b.app.docs[1].unsaved());
+        assert_eq!(b.app.confirm, Some(Confirm::CloseTab(3)));
+        // A click of its own answers it.
+        b.click("Discard");
+        assert_eq!((b.app.docs.len(), b.app.confirm), (1, None));
+
+        // Two signed PDFs: only the first is saved over.
+        drop(b);
+        let mut b = Bench::new(&["a.pdf", "b.pdf"]);
+        b.say(Resp::Signed { id: 1 });
+        b.say(Resp::Signed { id: 2 });
+        b.step(Vec::new());
+        b.asks();
+        b.double_click("Save over it");
+        assert!(matches!(b.asks()[..], [Req::Save { id: 1, over: true, .. }]));
+        assert_eq!(b.app.confirm, Some(Confirm::Signed(2)));
+
+        // Two locked ones: the second still asks for its password.
+        drop(b);
+        let mut b = Bench::new(&["a.pdf", "b.pdf"]);
+        b.app.locked.extend([(1, false), (2, false)]);
+        b.step(Vec::new());
+        b.double_click("Cancel");
+        assert_eq!(b.app.password_prompt.as_ref().map(|p| p.0), Some(2));
+        assert_eq!(b.app.docs.len(), 1);
+
+        // Closing the window: "Discard" doesn't also stop a print.
+        drop(b);
+        let mut b = Bench::new(&["a.pdf"]);
+        b.app.jobs.fetch_add(1, Ordering::Relaxed);
+        assert!(!b.cross());
+        let at = b.buttons().iter().rfind(|b| b.0 == "Close anyway").unwrap().1;
+        b.click("Keep open");
+        b.act(Action::Undo);
+        assert!(!b.cross());
+        b.click("Discard");
+        assert!(!b.cross());
+        assert!(!b.press(at).contains(&Cmd::Close));
+        assert_eq!(b.app.confirm, Some(Confirm::Wait));
+        assert!(b.click("Close anyway").contains(&Cmd::Close));
     }
 
     /// "Discard" is about the changes, not about a print.
