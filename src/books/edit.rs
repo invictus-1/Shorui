@@ -331,7 +331,7 @@ impl Edits {
                 zip.add(&format!("{:05}.{ending}", n + 1), &bytes, false)?;
             }
             // Its title, and which way it is read.
-            if let Some(info) = Zip::open(path).and_then(|z| z.read(&z.names().find(|n| n.to_lowercase().ends_with("comicinfo.xml"))?.to_string())) {
+            if let Some(info) = super::comic::about(path) {
                 zip.add("ComicInfo.xml", &info, true)?;
             }
             zip.finish()?;

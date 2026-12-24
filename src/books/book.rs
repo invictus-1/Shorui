@@ -75,6 +75,9 @@ pub const GONE: &str = key("The file isn't there any more. If it was moved, add 
 pub const DAMAGED: &str = key("This file is damaged or isn't really a book.");
 
 /// Files that can be books, by the end of their name.
+#[cfg(windows)]
+pub const KINDS: [&str; 11] = ["epub", "azw3", "mobi", "azw", "prc", "cbz", "cbr", "cb7", "fb2", "fbz", "txt"];
+#[cfg(not(windows))]
 pub const KINDS: [&str; 9] = ["epub", "azw3", "mobi", "azw", "prc", "cbz", "fb2", "fbz", "txt"];
 
 /// What else the shelf takes: PDFs and documents, which the PDF side and the converter know too.
@@ -107,7 +110,7 @@ pub fn open(path: &Path) -> Result<Book, String> {
     }
     let mut book = match format(path) {
         Some("epub") => super::epub::open(path),
-        Some("cbz") => super::comic::open(path),
+        Some("cbz" | "cbr" | "cb7") => super::comic::open(path),
         Some("fb2" | "fbz") => super::text::open_fb2(path),
         Some("txt") => super::text::open_txt(path),
         Some("pdf") => super::pdf::book(path),

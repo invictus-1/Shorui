@@ -1,4 +1,4 @@
-//! Comics as a zip of pictures (CBZ).
+//! Comics as a pack of pictures: CBZ, and on Windows CBR and CB7 (packed.rs).
 
 use crate::words::tr;
 use std::{cmp::Ordering, path::Path};
@@ -8,26 +8,75 @@ use super::{
     zip::Zip,
 };
 
-struct Comic(Zip);
+enum Comic {
+    Zip(Zip),
+    #[cfg(windows)]
+    Packed(super::packed::Packed),
+}
 
-impl Source for Comic {
-    fn get(&self, href: &str) -> Option<File> {
-        Some(File { bytes: self.0.read(href)?, mime: book::mime(href) })
+impl Comic {
+    /// What kind it is, its first bytes say. The names are often wrong.
+    fn open(path: &Path) -> Result<Self, String> {
+        #[cfg(windows)]
+        {
+            let mut start = [0; 8];
+            if super::files::open(path).is_ok_and(|mut f| std::io::Read::read_exact(&mut f, &mut start).is_ok()) && super::packed::is(&start) {
+                return super::packed::Packed::open(path).map(Self::Packed);
+            }
+        }
+        Ok(Self::Zip(Zip::open(path).ok_or(tr(DAMAGED))?))
+    }
+
+    fn names(&self) -> Vec<&str> {
+        match self {
+            Self::Zip(z) => z.names().collect(),
+            #[cfg(windows)]
+            Self::Packed(p) => p.names().collect(),
+        }
+    }
+
+    fn read(&self, name: &str) -> Option<Vec<u8>> {
+        match self {
+            Self::Zip(z) => z.read(name),
+            #[cfg(windows)]
+            Self::Packed(p) => p.read(name),
+        }
+    }
+
+    /// The name of the file that tells about the comic.
+    fn info(&self) -> Option<String> {
+        self.names().into_iter().find(|n| n.to_lowercase().ends_with("comicinfo.xml")).map(String::from)
     }
 }
 
+impl Source for Comic {
+    fn get(&self, href: &str) -> Option<File> {
+        Some(File { bytes: self.read(href)?, mime: book::mime(href) })
+    }
+}
+
+/// What the file says about itself, as it is in there.
+pub fn about(path: &Path) -> Option<Vec<u8>> {
+    let c = Comic::open(path).ok()?;
+    c.read(&c.info()?)
+}
+
 pub fn open(path: &Path) -> Result<Book, String> {
-    let zip = Zip::open(path).ok_or(tr(DAMAGED))?;
-    let mut pages: Vec<String> = zip
+    let comic = Comic::open(path)?;
+    let mut pages: Vec<String> = comic
         .names()
+        .into_iter()
         .filter(|n| book::mime(n).starts_with("image/") && !n.ends_with(".svg"))
         // macOS adds hidden copies of every file.
         .filter(|n| !n.split('/').any(|p| p.starts_with('.') || p == "__MACOSX"))
         .map(String::from)
         .collect();
     pages.sort_by(|a, b| natural(a, b));
-    let info = zip.names().find(|n| n.to_lowercase().ends_with("comicinfo.xml")).map(String::from);
-    let info = info.and_then(|n| zip.read_xml(&n));
+    let info = comic.info().and_then(|n| match &comic {
+        Comic::Zip(z) => z.read_xml(&n),
+        #[cfg(windows)]
+        Comic::Packed(p) => p.read(&n).filter(|b| b.len() < 16 << 20).map(|b| super::xml::parse(&book::decode(&b))),
+    });
     let field = |name: &str| info.as_ref().and_then(|i| i.find(name)).map(|e| e.text()).unwrap_or_default();
     let (series, number) = (field("Series"), field("Number"));
     let title = match (field("Title"), series.is_empty()) {
@@ -57,7 +106,7 @@ pub fn open(path: &Path) -> Result<Book, String> {
         toc,
         rtl: field("Manga") == "YesAndRightToLeft",
         vertical: false,
-        source: Box::new(Comic(zip)),
+        source: Box::new(comic),
     })
 }
 

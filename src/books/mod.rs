@@ -18,6 +18,7 @@ pub mod files;
 pub mod kindle;
 pub(crate) mod library;
 mod mobi;
+mod packed;
 mod pdf;
 mod serve;
 pub mod text;

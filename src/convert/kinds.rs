@@ -16,7 +16,7 @@ pub enum Kind {
 }
 
 /// Everything the converter reads, by the end of the name.
-pub const READS: [(&str, Kind); 45] = [
+pub const READS: [(&str, Kind); 47] = [
     ("pdf", Kind::Pdf),
     ("epub", Kind::Book),
     ("mobi", Kind::Book),
@@ -26,6 +26,8 @@ pub const READS: [(&str, Kind); 45] = [
     ("fb2", Kind::Book),
     ("fbz", Kind::Book),
     ("cbz", Kind::Comic),
+    ("cbr", Kind::Comic),
+    ("cb7", Kind::Comic),
     ("docx", Kind::Office),
     ("docm", Kind::Office),
     ("odt", Kind::Office),
