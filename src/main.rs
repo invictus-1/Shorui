@@ -2,6 +2,7 @@
 
 mod app;
 mod cache_guard;
+mod columns;
 mod books;
 mod convert;
 mod crop;
@@ -11,6 +12,7 @@ mod ocr;
 mod print;
 mod problem_page;
 mod render;
+mod scan_copy;
 mod settings;
 mod shutdown;
 mod single;

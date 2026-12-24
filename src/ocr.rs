@@ -23,7 +23,11 @@ use windows::{
     Storage::Streams::DataWriter,
 };
 
-use crate::render::{DocId, Req, cjk};
+use crate::{
+    columns,
+    neural::READERS,
+    render::{DocId, Req, cjk},
+};
 
 /// Lines of recognised characters, each with its box in image pixels: x0, y0, x1, y1.
 pub type Lines = Vec<Vec<(char, [f32; 4])>>;
@@ -40,23 +44,24 @@ pub trait Engine {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Windows,
-    /// Neural, Latin-script recogniser: English and most European languages.
-    Latin,
-    /// Neural, Chinese and Japanese recogniser. Also reads English.
-    Cjk,
+    /// Neural: this one of [`READERS`].
+    Neural(u8),
 }
 
 impl Kind {
     pub fn key(self) -> &'static str {
         match self {
             Kind::Windows => "windows",
-            Kind::Latin => "latin",
-            Kind::Cjk => "cjk",
+            Kind::Neural(n) => READERS[n as usize].key,
         }
     }
 
     pub fn from_key(key: &str) -> Option<Self> {
-        [Kind::Windows, Kind::Latin, Kind::Cjk].into_iter().find(|k| k.key() == key)
+        Self::all().find(|k| k.key() == key)
+    }
+
+    pub fn all() -> impl Iterator<Item = Self> {
+        std::iter::once(Kind::Windows).chain((0..READERS.len() as u8).map(Kind::Neural))
     }
 
     pub fn neural(self) -> bool {
@@ -70,19 +75,60 @@ pub struct Windows {
     pub engine: OcrEngine,
     /// The largest image side the engine accepts, in pixels.
     pub max_dim: u32,
+    /// Small letters are enlarged and read once more.
+    pub enlarge: bool,
 }
+
+/// Letters lower than this, in pixels, are small. At the size pages are drawn for reading that is print below 9 points.
+const SMALL: f32 = 18.0;
+/// The most pixels an enlarged page may have.
+const LARGEST: u64 = 24_000_000;
 
 impl Windows {
     /// The engine for the user's Windows languages, if any of them supports OCR.
     pub fn new() -> Option<Self> {
         let engine = OcrEngine::TryCreateFromUserProfileLanguages().ok()?;
         let max_dim = OcrEngine::MaxImageDimension().unwrap_or(2600);
-        Some(Self { engine, max_dim })
+        Some(Self { engine, max_dim, enlarge: true })
     }
 }
 
+/// How many letters there are, and how high one of the middle ones is.
+fn letters(lines: &Lines) -> (usize, f32) {
+    let mut high: Vec<f32> = lines.iter().flatten().filter(|(c, _)| !c.is_whitespace()).map(|(_, b)| b[3] - b[1]).collect();
+    high.sort_by(f32::total_cmp);
+    (high.len(), high.get(high.len() / 2).copied().unwrap_or(0.0))
+}
+
+/// The page in grey, twice as large, with soft edges.
+fn twice(bgra: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    let grey = bgra.chunks_exact(4).map(|p| ((u32::from(p[0]) * 29 + u32::from(p[1]) * 150 + u32::from(p[2]) * 77) >> 8) as u8).collect();
+    let image = image::GrayImage::from_raw(width, height, grey)?;
+    let large = image::imageops::resize(&image, width * 2, height * 2, image::imageops::FilterType::CatmullRom);
+    Some(large.as_raw().iter().flat_map(|g| [*g, *g, *g, 255]).collect())
+}
+
 impl Engine for Windows {
+    /// Small letters, or none found at all, get a second look at twice the size. On made-up bad scans that reads 62 of
+    /// 100 letters where one look reads 56, and none of them got worse (`bad_scans_enlarged` in render_scans_tests.rs).
     fn recognise(&mut self, bgra: &[u8], width: u32, height: u32) -> Option<Lines> {
+        let lines = self.look(bgra, width, height)?;
+        let (count, high) = letters(&lines);
+        let fits = width.max(height) * 2 <= self.max_dim && u64::from(width) * u64::from(height) * 4 <= LARGEST;
+        if !self.enlarge || high >= SMALL || !fits {
+            return Some(lines);
+        }
+        let Some(mut more) = twice(bgra, width, height).and_then(|large| self.look(&large, width * 2, height * 2)) else { return Some(lines) };
+        if letters(&more).0 < count {
+            return Some(lines);
+        }
+        more.iter_mut().flatten().for_each(|(_, b)| *b = b.map(|v| v / 2.0));
+        Some(more)
+    }
+}
+
+impl Windows {
+    fn look(&mut self, bgra: &[u8], width: u32, height: u32) -> Option<Lines> {
         // Shrink pages larger than the engine accepts; boxes are scaled back afterwards.
         let k = (self.max_dim as f32 / width.max(height) as f32).min(1.0);
         let small;
@@ -227,7 +273,7 @@ fn run(rx: Receiver<Msg>, back: Sender<Req>, status: SharedStatus, ctx: egui::Co
                     ctx.request_repaint();
                 }
                 let lines = engine.as_mut().and_then(|e| e.recognise(&job.bgra, job.width, job.height));
-                let result = lines.map(|lines| to_points(lines, job.scale));
+                let result = lines.map(|lines| columns::arrange(to_points(lines, job.scale)));
                 let _ = back.send(Req::Ocr { id: job.id, page: job.page, epoch: job.epoch, kind, result });
             }
         }
@@ -331,7 +377,8 @@ pub fn cache_load(key: &str, kind: Kind) -> Vec<(u32, Recognised)> {
             chars.push(char::from_u32(u32_at(r).unwrap_or(0xfffd)).unwrap_or('\u{fffd}'));
             boxes.push([f(0), f(1), f(2), f(3)]);
         }
-        out.push((page, (chars, boxes)));
+        // Kept by 1.6.1 or older, columns may still be mixed.
+        out.push((page, columns::arrange((chars, boxes))));
         at = end;
     }
     out
@@ -407,9 +454,9 @@ mod tests {
     #[test]
     fn kept_text_can_be_removed() {
         let key = "0".repeat(32);
-        for kind in [Kind::Windows, Kind::Latin, Kind::Cjk] {
+        for kind in Kind::all() {
             assert!(crate::cache_guard::scan_name(&cache_path(&key, kind)));
         }
-        assert!(crate::cache_guard::scan_name(&cache_path(&key, Kind::Latin).with_file_name(format!("{key}-windows.bin"))));
+        assert!(crate::cache_guard::scan_name(&cache_path(&key, Kind::Windows).with_file_name(format!("{key}-windows.bin"))));
     }
 }

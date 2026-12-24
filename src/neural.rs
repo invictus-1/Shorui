@@ -13,7 +13,7 @@
 //!    widths. CTC decoding also says where in the line each character was seen, which gives every
 //!    character its own box rather than splitting a word's box evenly.
 
-use crate::words::{fill, tr};
+use crate::words::{fill, key, tr};
 use std::{
     io::Read,
     path::{Path, PathBuf},
@@ -68,11 +68,63 @@ pub const CJK: Pack = Pack {
 };
 const RELEASE: &str = "ocr-models-1";
 
-pub fn packs(kind: Kind) -> Vec<&'static Pack> {
+/// A neural engine to choose in Settings. One more is one more entry here, at the end, and its files in
+/// `cache_guard` (`READ_BY`, `MODELS` and `MARKS`): a test says what is missing. ROADMAP.md has where models come from.
+pub struct Reader {
+    /// Its name in the settings and the cache. The recogniser is `rec-<key>.onnx`, its letters are in `rec-<key>.txt`.
+    pub key: &'static str,
+    /// Its button.
+    pub name: &'static str,
+    /// What it says of itself, on the graphics card and on the processor.
+    on_card: &'static str,
+    on_processor: &'static str,
+    pack: Pack,
+    /// What finds the lines. A pack with a larger one brings it along under another name.
+    finder: &'static str,
+}
+
+pub const READERS: &[Reader] = &[
+    Reader {
+        key: "latin",
+        name: key("Neural: Latin"),
+        on_card: key("Neural OCR for Latin-script languages, running on the graphics card."),
+        on_processor: key("Neural OCR for Latin-script languages, running on the processor."),
+        pack: LATIN,
+        finder: "det.onnx",
+    },
+    Reader {
+        key: "cjk",
+        name: key("Neural: Chinese & Japanese"),
+        on_card: key("Neural OCR for Chinese, Japanese and English, running on the graphics card."),
+        on_processor: key("Neural OCR for Chinese, Japanese and English, running on the processor."),
+        pack: CJK,
+        finder: "det.onnx",
+    },
+];
+
+fn reader(kind: Kind) -> Option<&'static Reader> {
     match kind {
-        Kind::Windows => vec![],
-        Kind::Latin => vec![&RUNTIME, &LATIN],
-        Kind::Cjk => vec![&RUNTIME, &CJK],
+        Kind::Windows => None,
+        Kind::Neural(n) => READERS.get(n as usize),
+    }
+}
+
+pub fn packs(kind: Kind) -> Vec<&'static Pack> {
+    reader(kind).map_or(Vec::new(), |r| vec![&RUNTIME, &r.pack])
+}
+
+/// Everything an engine loads is in the list of known files, or it could neither be put there nor removed.
+#[test]
+fn every_reader_has_its_files() {
+    use crate::cache_guard::{MODELS, known_mark};
+    for (n, r) in READERS.iter().enumerate() {
+        let packs = packs(Kind::Neural(n as u8));
+        let has = |name: &str| MODELS.iter().any(|m| m.1 == name && packs.iter().any(|p| p.file == m.0));
+        for name in [r.finder, &format!("rec-{}.onnx", r.key), &format!("rec-{}.txt", r.key), "onnxruntime.dll"] {
+            assert!(has(name), "{}: no pack of it has {name}", r.key);
+        }
+        assert!(packs.iter().all(|p| known_mark(&format!("{}.ok", p.file), p.sha256)), "{}", r.key);
+        assert_eq!(READERS.iter().filter(|o| o.key == r.key).count(), 1);
     }
 }
 
@@ -393,7 +445,7 @@ pub struct Neural {
     rec: Session,
     dict: Vec<String>,
     gpu: bool,
-    kind: Kind,
+    reader: &'static Reader,
     dir: PathBuf,
 }
 
@@ -402,32 +454,28 @@ impl Neural {
         if !installed(kind) && std::env::var_os("SHORUI_OCR_UNCHECKED").is_none() {
             return Err(tr("Its files aren't downloaded yet.").into());
         }
+        let reader = reader(kind).ok_or(tr("Its files aren't downloaded yet."))?;
         let env = environment(dir)?;
-        let rec_name = format!("rec-{}", kind.key());
+        let rec_name = format!("rec-{}", reader.key);
         let dict_text = std::fs::read_to_string(dir.join(format!("{rec_name}.txt"))).map_err(s)?;
         // Index 0 is the CTC blank; the dictionary follows, then a space.
         let mut dict: Vec<String> = dict_text.split('\n').map(|l| l.trim_end_matches('\r').to_string()).collect();
         dict.push(" ".into());
         let want_gpu = std::env::var_os("SHORUI_OCR_CPU").is_none();
-        let det_path = dir.join("det.onnx");
+        let det_path = dir.join(reader.finder);
         let rec_path = dir.join(format!("{rec_name}.onnx"));
         if want_gpu {
             if let (Ok(det), Ok(rec)) = (session(&env, &det_path, true), session(&env, &rec_path, true)) {
-                return Ok(Self { det, rec, dict, gpu: true, kind, dir: dir.to_path_buf() });
+                return Ok(Self { det, rec, dict, gpu: true, reader, dir: dir.to_path_buf() });
             }
         }
         let det = session(&env, &det_path, false)?;
         let rec = session(&env, &rec_path, false)?;
-        Ok(Self { det, rec, dict, gpu: false, kind, dir: dir.to_path_buf() })
+        Ok(Self { det, rec, dict, gpu: false, reader, dir: dir.to_path_buf() })
     }
 
     pub fn describe(&self) -> &'static str {
-        match (self.kind, self.gpu) {
-            (Kind::Cjk, true) => tr("Neural OCR for Chinese, Japanese and English, running on the graphics card."),
-            (Kind::Cjk, false) => tr("Neural OCR for Chinese, Japanese and English, running on the processor."),
-            (_, true) => tr("Neural OCR for Latin-script languages, running on the graphics card."),
-            (_, false) => tr("Neural OCR for Latin-script languages, running on the processor."),
-        }
+        tr(if self.gpu { self.reader.on_card } else { self.reader.on_processor })
     }
 
     /// Switches to the processor after the graphics card failed mid-run.
@@ -436,8 +484,8 @@ impl Neural {
             return false;
         }
         let Ok(env) = environment(&self.dir) else { return false };
-        let rec_path = self.dir.join(format!("rec-{}.onnx", self.kind.key()));
-        match (session(&env, &self.dir.join("det.onnx"), false), session(&env, &rec_path, false)) {
+        let rec_path = self.dir.join(format!("rec-{}.onnx", self.reader.key));
+        match (session(&env, &self.dir.join(self.reader.finder), false), session(&env, &rec_path, false)) {
             (Ok(det), Ok(rec)) => {
                 (self.det, self.rec, self.gpu) = (det, rec, false);
                 true

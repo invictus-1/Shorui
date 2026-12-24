@@ -127,3 +127,77 @@ pub fn file(name: &str, pages: &[Page], signed: bool, more: usize) -> PathBuf {
     std::fs::write(&path, pdf(pages, signed, more)).unwrap();
     path
 }
+
+/// A PDF whose pages are pictures of what these draw, scanned at so many dots per inch: grey, a little soft and with
+/// `noise` (0 to 1) in it.
+pub fn scan(name: &str, page: &str, dpi: f32, noise: f32) -> PathBuf {
+    let from = folder().join(format!("{name}-drawn.pdf"));
+    std::fs::write(&from, pdf(&[Page::Raw(page)], false, 0)).unwrap();
+    let (id, _) = crate::render::pages::open(&from, None).unwrap();
+    let scale = dpi / 72.0;
+    let (w, h, dots) = crate::render::pages::grey(id, 0, scale).unwrap();
+    crate::render::pages::close(id);
+    let dots = worn(&dots, w, h, noise);
+    // The picture is put in as it is, after the drawing was replaced by it.
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut at = Vec::new();
+    let mut part = |head: String, data: Option<&[u8]>| {
+        at.push(out.len());
+        out.extend(format!("{} 0 obj{head}", at.len()).into_bytes());
+        if let Some(d) = data {
+            out.extend_from_slice(b"stream\n");
+            out.extend_from_slice(d);
+            out.extend_from_slice(b"\nendstream");
+        }
+        out.extend_from_slice(b"endobj\n");
+    };
+    part("<</Type/Catalog/Pages 2 0 R>>".into(), None);
+    part("<</Type/Pages/Kids[3 0 R]/Count 1>>".into(), None);
+    part("<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 600]/Resources<</XObject<</I 5 0 R>>>>/Contents 4 0 R>>".into(), None);
+    part("<</Length 29>>".into(), Some(b"q 400 0 0 600 0 0 cm /I Do Q "));
+    part(format!("<</Type/XObject/Subtype/Image/Width {w}/Height {h}/ColorSpace/DeviceGray/BitsPerComponent 8/Length {}>>", dots.len()), Some(&dots));
+    let start = out.len();
+    out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", at.len() + 1).into_bytes());
+    at.iter().for_each(|a| out.extend(format!("{a:010} 00000 n \n").into_bytes()));
+    out.extend(format!("trailer<</Size {}/Root 1 0 R>>\nstartxref\n{start}\n%%EOF", at.len() + 1).into_bytes());
+    let path = folder().join(name);
+    std::fs::write(&path, out).unwrap();
+    path
+}
+
+/// Softened by its neighbours, paler, and with the same made-up noise each time.
+fn worn(dots: &[u8], w: usize, h: usize, noise: f32) -> Vec<u8> {
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    (0..w * h)
+        .map(|i| {
+            let (x, y) = (i % w, i / w);
+            let mut sum = 0.0;
+            for (dx, dy, part) in [(0i32, 0i32, 4.0), (-1, 0, 1.0), (1, 0, 1.0), (0, -1, 1.0), (0, 1, 1.0)] {
+                let (x, y) = ((x as i32 + dx).clamp(0, w as i32 - 1) as usize, (y as i32 + dy).clamp(0, h as i32 - 1) as usize);
+                sum += f32::from(dots[y * w + x]) * part / 8.0;
+            }
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let grain = (seed % 2001) as f32 / 1000.0 - 1.0;
+            (40.0 + sum * 0.8 + grain * 128.0 * noise).clamp(0.0, 255.0) as u8
+        })
+        .collect()
+}
+
+/// Lines of text to draw: where each begins, from the top, how large it is, and what it says.
+pub fn drawn(lines: &[(f32, f32, f32, &str)]) -> String {
+    lines.iter().map(|(x, y, size, text)| format!("BT /F {size} Tf {x} {} Td ({text}) Tj ET\n", 600.0 - y)).collect()
+}
+
+/// A page with a heading and two columns.
+pub fn two_columns() -> String {
+    let left = ["The lantern hung beside the", "river until the morning came", "and the boats went out again", "one after the other, quietly,", "past the wall of the harbour."];
+    let right = ["In the orchard there were six", "ladders, and nobody knew who", "had left them there or why. It", "was said that they would stay", "until the end of the winter."];
+    let mut all = vec![(60.0, 60.0, 18.0, "Things seen beside a river")];
+    for (n, (l, r)) in left.iter().zip(right).enumerate() {
+        all.push((40.0, 100.0 + n as f32 * 14.0, 11.0, *l));
+        all.push((215.0, 100.0 + n as f32 * 14.0, 11.0, r));
+    }
+    drawn(&all)
+}

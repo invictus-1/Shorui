@@ -47,6 +47,10 @@
     "Rotate {n} selected page right",
     "Rotate {n} selected pages right"
   ],
+  "Saved. {n} scanned pages can be searched in the copy.": [
+    "Saved. One scanned page can be searched in the copy.",
+    "Saved. {n} scanned pages can be searched in the copy."
+  ],
   "Sent {n} pages to the printer.": [
     "Sent {n} page to the printer.",
     "Sent {n} pages to the printer."

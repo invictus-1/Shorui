@@ -20,11 +20,14 @@ fn ordinary(p: &Path) -> bool {
         && p.ancestors().take(2).all(|d| fs::symlink_metadata(d).is_ok_and(|m| m.is_dir() && m.file_attributes() & 0x400 == 0))
 }
 
+/// The engines text is kept from, as its file says it. An old name stays here for as long as someone may have it.
+const READ_BY: &[&str] = &["windows", "windows2", "latin", "cjk"];
+
 pub fn scan_name(path: &Path) -> bool {
     let Some((id, end)) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.split_once('-')) else {
         return false;
     };
-    matches!(end, "windows.bin" | "windows2.bin" | "latin.bin" | "cjk.bin") && id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+    end.strip_suffix(".bin").is_some_and(|by| READ_BY.contains(&by)) && id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// A scan cache as `ocr::cache_store` writes it: the mark, then one record for each page (its number, how many
@@ -184,6 +187,12 @@ const MARKS: &[(&str, &str)] = &[
     ("shorui-ocr.pending", "Shorui verified OCR removal v1"),
 ];
 
+#[cfg(test)]
+#[allow(dead_code)]
+pub fn known_mark(name: &str, sha256: &str) -> bool {
+    MARKS.contains(&(name, sha256))
+}
+
 /// Opens `dir` and every folder above it. `dir` and the one above it (Shorui's own) must be real folders, not
 /// links; higher up a link is fine (a profile moved to another drive).
 pub fn hold_chain(dir: &Path) -> std::io::Result<Vec<fs::File>> {
@@ -253,7 +262,8 @@ fn discard(dir: &Path, name: &str) -> Result<(), Kept> {
         .open(dir.join(name))
         .map_err(|e| busy(&e))?;
     let m = f.metadata().map_err(|_| Kept::Other)?;
-    if m.file_attributes() & 0x400 != 0 || !m.is_file() || m.len() > (24 << 20) {
+    let largest = MODELS.iter().map(|m| m.2).max().unwrap_or(0);
+    if m.file_attributes() & 0x400 != 0 || !m.is_file() || m.len() > largest {
         return Err(Kept::Other);
     }
     let mut data = Vec::new();

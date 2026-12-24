@@ -21,7 +21,8 @@ use crate::{
     menu, neural,
     ocr::Kind,
     problem_page::{self, ProblemPage},
-    render::{DocId, Edit, Gens, Link, Markup, OutlineItem, PageText, Req, Resp, TILE, line_rects},
+    render::{DocId, Edit, Gens, Link, Markup, OutlineItem, PageText, Req, Resp, TILE, line_rects, scans},
+    scan_copy,
     settings::{self, OpenZoom, Settings},
     shutdown, single,
     theme::{self, Icon, *},
@@ -820,6 +821,9 @@ fn page_menu(d: &DocView, resp: &egui::Response, settings: &Settings, pen: bool,
             if m.item(tr("Save as"), "Ctrl+Shift+S") {
                 actions.push(Action::SaveAs);
             }
+            if m.item(tr("Save a searchable copy"), "") {
+                actions.push(Action::Searchable);
+            }
             if m.item(tr("Convert"), "Ctrl+E") {
                 actions.push(Action::Convert(vec![d.path.clone()]));
             }
@@ -926,6 +930,9 @@ enum Action {
     UncropMeant,
     Delete(Option<u32>),
     Extract(Option<u32>),
+    /// Makes a copy with the text of its scanned pages in it, or stops that.
+    Searchable,
+    StopSearchable,
     GoTo(u32),
     ToggleSidebar,
     SearchOpen,
@@ -1153,6 +1160,8 @@ pub struct App {
     /// A neural OCR download in progress: the engine, bytes done, bytes in all.
     ocr_download: Option<(Kind, u64, u64)>,
     ocr_error: Option<String>,
+    /// The searchable copy being made.
+    scan_copy: Option<(DocId, scans::Step)>,
     /// The native window, once known. Its saved place is restored on the first frame.
     hwnd: Option<isize>,
     /// Started when first shown.
@@ -1311,6 +1320,7 @@ impl App {
             aside_rx,
             ocr_download: None,
             ocr_error: None,
+            scan_copy: None,
             hwnd: None,
             books: None,
             books_open: false,
@@ -2083,6 +2093,7 @@ impl App {
                     }
                     self.say(text, error, now);
                 }
+                Resp::Searchable { step } => self.scan_copy = step,
                 Resp::EditFailed { error } => self.say(fill("Can't change this page. {why}", &[("why", &error)]), true, now),
                 Resp::EditDone { id } => {
                     if let Some(d) = self.doc_by_id(id) {
@@ -2595,6 +2606,19 @@ impl App {
                     }
                     if let Some(path) = dialog.save_file() {
                         self.job(Req::Extract { id: d.id, pages, path });
+                    }
+                }
+                Action::Searchable => {
+                    let Some(d) = self.docs.get(self.active).filter(|d| !d.loading && d.n() > 0) else { continue };
+                    if self.scan_copy.is_some() {
+                        self.say(tr(scan_copy::ONE), false, now);
+                    } else if let Some(path) = scan_copy::place(&d.path) {
+                        self.job(Req::Searchable { id: d.id, path });
+                    }
+                }
+                Action::StopSearchable => {
+                    if let Some((id, _)) = self.scan_copy {
+                        let _ = self.req.send(Req::StopSearchable { id });
                     }
                 }
                 Action::TwoPage => {
@@ -4216,7 +4240,8 @@ impl App {
             let busy = self.ocr_download.is_some() || self.ocr_removing;
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(SPACE_2, SPACE_2);
-                for (kind, name) in [(Kind::Windows, "Windows"), (Kind::Latin, tr("Neural: Latin")), (Kind::Cjk, tr("Neural: Chinese & Japanese"))] {
+                let neural_ones = neural::READERS.iter().enumerate().map(|(n, r)| (Kind::Neural(n as u8), tr(r.name)));
+                for (kind, name) in std::iter::once((Kind::Windows, "Windows")).chain(neural_ones) {
                     let on = self.settings.ocr_engine == kind;
                     let size = neural::download_size(kind);
                     let text = if kind.neural() && !neural::installed(kind) {
@@ -4262,7 +4287,7 @@ impl App {
                 .font(theme::caption())
                 .color(INK_MUTED),
             );
-            if !busy && (neural::installed(Kind::Latin) || neural::installed(Kind::Cjk)) {
+            if !busy && Kind::all().any(|k| k.neural() && neural::installed(k)) {
                 if ui.link(RichText::new(tr("Remove the downloaded engines")).font(theme::caption())).clicked() {
                     if self.settings.ocr_engine.neural() {
                         self.use_engine(Kind::Windows);
@@ -5280,6 +5305,15 @@ impl eframe::App for App {
                 egui::Panel::top("crop").frame(bar(BG_200)).show_separator_line(false).show(ui, |ui| self.crop_bar(ui, &mut actions));
             }
         }
+        if let Some((id, step)) = self.scan_copy.filter(|_| self.present.is_none() && !self.full) {
+            let d = self.docs.iter().find(|d| d.id == id);
+            let (name, pages) = d.map_or(("", 0), |d| (d.title.as_str(), d.n()));
+            egui::Panel::bottom("scan copy").frame(bar(BG_200)).show_separator_line(false).show(ui, |ui| {
+                if scan_copy::bar(ui, name, step, pages) {
+                    actions.push(Action::StopSearchable);
+                }
+            });
+        }
         if self.books_open {
             egui::CentralPanel::no_frame().show(ui, |ui| self.books_area(ui, frame));
         } else {
@@ -5688,6 +5722,28 @@ mod tests {
         assert!(!b.cross());
         assert!(b.click("Close anyway").contains(&Cmd::Close));
         assert!(b.cross());
+    }
+
+    /// The searchable copy says how far it is, can be stopped, and closing waits for it.
+    #[test]
+    fn a_searchable_copy_can_be_stopped() {
+        let mut b = Bench::new(&["a.pdf"]);
+        assert!(!b.has("Stop"));
+        b.app.job(Req::Searchable { id: 1, path: testing::folder().join("made-up.pdf") });
+        b.say(Resp::Searchable { step: Some((1, scans::Step::Reading(1))) });
+        assert!(b.has("Stop"));
+        // No second one meanwhile, and no question about where it goes.
+        b.act(Action::Searchable);
+        assert!(b.app.toast.as_ref().is_some_and(|t| t.text == scan_copy::ONE));
+        assert!(!b.cross());
+        assert_eq!(b.app.confirm, Some(Confirm::Wait));
+        b.click("Keep open");
+        b.asks();
+        b.click("Stop");
+        assert!(matches!(b.asks()[..], [Req::StopSearchable { id: 1 }]));
+        b.say(Resp::Searchable { step: None });
+        b.say(Resp::JobDone);
+        assert!(!b.has("Stop") && b.cross());
     }
 
     /// One question follows the other in the same place: the second click of a double click isn't its answer.

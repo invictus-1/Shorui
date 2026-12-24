@@ -94,6 +94,18 @@ pub fn open(path: &Path, password: Option<String>) -> Result<(DocId, Sheets), St
     Err(tr(GONE).into())
 }
 
+/// A page as grey dots, for tests that make a scan of it.
+#[cfg(all(test, windows))]
+pub fn grey(id: DocId, page: u32, scale: f32) -> Option<(usize, usize, Vec<u8>)> {
+    call(move |w| {
+        let p = w.page(id, page)?;
+        let (pw, ph) = ((p.width().value * scale).round() as i32, (p.height().value * scale).round() as i32);
+        let i = render(p, pw, ph, 0, 0, pw, ph, false)?;
+        Some((pw as usize, ph as usize, i.pixels.iter().map(|c| c.g()).collect()))
+    })
+    .ok()?
+}
+
 pub fn close(id: DocId) {
     if let Some(w) = WORKER.get() {
         let _ = w.send(Req::Close { id });

@@ -141,12 +141,20 @@ pub enum Req {
     CoverFile { path: PathBuf, width: u32, file: Option<File> },
     /// Switches the OCR engine. Text read by the previous one is dropped.
     OcrEngine(Kind),
+    /// Makes a copy whose scanned pages can be searched (render_scans.rs), or stops doing it.
+    #[cfg(windows)]
+    Searchable { id: DocId, path: PathBuf },
+    #[cfg(windows)]
+    StopSearchable { id: DocId },
     /// From the OCR thread: a page has been read. `result` is None when no engine could run.
     Ocr { id: DocId, page: u32, epoch: u64, kind: Kind, result: Option<Recognised> },
 }
 
 #[path = "render_pages.rs"]
 pub mod pages;
+#[cfg(windows)]
+#[path = "render_scans.rs"]
+pub mod scans;
 
 static WORKER: OnceLock<Sender<Req>> = OnceLock::new();
 
@@ -291,6 +299,9 @@ pub enum Resp {
     Cropped { id: DocId, epoch: u64, pages: Vec<u32> },
     Cover { path: PathBuf, night: bool, tex: Option<TextureHandle>, pages: u32 },
     Copied(String),
+    /// How far a searchable copy is, or that nothing is being made any more.
+    #[cfg(windows)]
+    Searchable { step: Option<(DocId, scans::Step)> },
     /// A one-line result to show the user: extract and print outcomes.
     Notice { text: String, error: bool },
 }
@@ -686,6 +697,8 @@ struct Worker {
     copying: Option<CopyJob>,
     /// Files being read by a helper thread. Closing one forgets it.
     opening: HashSet<DocId>,
+    #[cfg(windows)]
+    making: Option<scans::Making>,
 }
 
 struct CopyJob {
@@ -1064,12 +1077,20 @@ fn extract(page: &PdfPage<'static>) -> Option<PageText> {
     out.links.retain(|l| shown(&l.0));
     if let Ok(text) = page.text() {
         let mut hidden = Hidden::default();
+        // Rare letters come as two halves, one after the other.
+        let mut half = None;
         for c in text.chars().iter() {
+            let value = c.unicode_value();
+            if (0xd800..0xdc00).contains(&value) {
+                half = Some(value);
+                continue;
+            }
+            let whole = half.take().filter(|_| (0xdc00..0xe000).contains(&value)).and_then(|h| char::from_u32(0x10000 + ((h - 0xd800) << 10) + (value - 0xdc00)));
             let b = match c.loose_bounds() {
                 Ok(r) => out.rect_to_view(sides(&r)),
                 Err(_) => [0.0; 4],
             };
-            hidden.next(&mut out, c.unicode_char().unwrap_or('\u{fffd}'), b, [w, h]);
+            hidden.next(&mut out, whole.or(c.unicode_char()).unwrap_or('\u{fffd}'), b, [w, h]);
         }
         hidden.end(&mut out);
     }
@@ -1166,6 +1187,8 @@ fn run(
         text_waiters: HashSet::new(),
         copying: None,
         opening: HashSet::new(),
+        #[cfg(windows)]
+        making: None,
     };
     std::thread::spawn(ocr::cache_trim);
 
@@ -1179,7 +1202,11 @@ fn run(
     loop {
         // Keep the OCR thread busy whenever a page is waiting to be read.
         w.pump_ocr();
-        let idle = search.as_ref().is_none_or(|s| s.waiting);
+        #[cfg(windows)]
+        let making = w.making_ready();
+        #[cfg(not(windows))]
+        let making = false;
+        let idle = !making && search.as_ref().is_none_or(|s| s.waiting);
         let first = if tiles.is_empty() && thumbs.is_empty() && texts.is_empty() && covers.is_empty() && cropped.is_empty() && idle {
             match rx.recv() {
                 Ok(m) => Some(m),
@@ -1273,6 +1300,9 @@ fn run(
             if let Some(epoch) = w.docs.get(&id).map(|d| d.epoch).filter(|_| !pages.is_empty()) {
                 w.send(Resp::Cropped { id, epoch, pages });
             }
+        } else if making {
+            #[cfg(windows)]
+            w.make_on();
         }
     }
 }
@@ -1596,7 +1626,13 @@ impl Worker {
                 self.copying.take_if(|c| c.id == id);
                 self.ocr_queue.retain(|k| k.0 != id);
                 self.text_waiters.retain(|k| k.0 != id);
+                #[cfg(windows)]
+                self.stop_searchable(id);
             }
+            #[cfg(windows)]
+            Req::Searchable { id, path } => self.searchable(id, path),
+            #[cfg(windows)]
+            Req::StopSearchable { id } => self.stop_searchable(id),
             Req::Save { id, path, over } => {
                 match self.save(id, &path, over) {
                     Ok(true) => self.send(Resp::Saved { id, path }),
@@ -2284,6 +2320,8 @@ fn render(page: &PdfPage<'static>, pw: i32, ph: i32, x0: i32, y0: i32, w: i32, h
 mod tests {
     use super::*;
     use crate::testing::{self, Page};
+    #[path = "../../render_scans_tests.rs"]
+    mod scans_tests;
     use std::{
         sync::{Mutex, MutexGuard, atomic::AtomicU64},
         time::Duration,
@@ -3084,7 +3122,7 @@ mod tests {
         d.turn.2.ocr.store(false, Ordering::Relaxed);
         assert_eq!(search("number42", false).0, [41]);
         // Another engine may read other letters.
-        d.ask(Req::OcrEngine(Kind::Latin));
+        d.ask(Req::OcrEngine(Kind::Neural(0)));
         d.ask(Req::OcrEngine(Kind::Windows));
         assert_eq!(search("not there", false), (vec![], 99));
     }

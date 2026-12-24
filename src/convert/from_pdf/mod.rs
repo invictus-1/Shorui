@@ -254,7 +254,7 @@ fn engines() -> Vec<ocr::Windows> {
     for l in OcrEngine::AvailableRecognizerLanguages().into_iter().flatten() {
         let east = l.LanguageTag().is_ok_and(|t| ["ja", "zh", "ko"].iter().any(|w| t.to_string().starts_with(w)));
         if let (true, Ok(engine)) = (east, OcrEngine::TryCreateFromLanguage(&l)) {
-            out.push(ocr::Windows { engine, max_dim: OcrEngine::MaxImageDimension().unwrap_or(2600) });
+            out.push(ocr::Windows { engine, max_dim: OcrEngine::MaxImageDimension().unwrap_or(2600), enlarge: true });
         }
     }
     out
