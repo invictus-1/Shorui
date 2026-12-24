@@ -3119,6 +3119,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "shorui-problems",
+ "skrifa",
  "webview2-com",
  "windows",
  "wry",
