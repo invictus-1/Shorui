@@ -103,6 +103,10 @@ pub enum Edit {
     Blank { page: u32, after: bool },
     /// Removes the topmost annotation under a point.
     RemoveAnnot { page: u32, at: [f32; 2] },
+    /// Fills in the field with this number and name.
+    Fill { page: u32, index: c_int, name: String, value: forms::Value },
+    /// Takes what is in these places out of the document for good.
+    Redact { marks: Vec<(u32, [f32; 4])> },
 }
 
 /// For an `Edit` that means the pages as they are when its turn comes.
@@ -123,6 +127,8 @@ pub enum Req {
     Copy { id: DocId, from: (u32, u32), to: (u32, u32) },
     /// Which of these pages have hidden edges.
     Cropped { id: DocId, pages: Vec<u32> },
+    /// The places to fill in on one page.
+    Fields { id: DocId, page: u32 },
     /// `seen`: the epoch of the pages it was made for. They may have changed since then.
     Edit { id: DocId, edit: Edit, seen: u64 },
     Undo { id: DocId },
@@ -147,6 +153,17 @@ pub enum Req {
 
 #[path = "render_pages.rs"]
 pub mod pages;
+#[path = "render_forms.rs"]
+pub mod forms;
+#[path = "pdf_file.rs"]
+mod pdf_file;
+#[path = "redact.rs"]
+mod redact;
+#[path = "render_redact.rs"]
+mod redacting;
+#[path = "snapshots.rs"]
+mod snapshots;
+use snapshots::Snapshot;
 
 static WORKER: OnceLock<Sender<Req>> = OnceLock::new();
 
@@ -289,6 +306,10 @@ pub enum Resp {
     SearchDone { id: DocId, stamp: u64 },
     /// Some pages that have hidden edges.
     Cropped { id: DocId, epoch: u64, pages: Vec<u32> },
+    /// `other`: a form of a kind that can only be shown.
+    Fields { id: DocId, epoch: u64, page: u32, fields: Arc<Vec<forms::Field>>, signed: bool, other: bool },
+    /// Saved after a redaction: there is no way back any more.
+    Final { id: DocId },
     Cover { path: PathBuf, night: bool, tex: Option<TextureHandle>, pages: u32 },
     Copied(String),
     /// A one-line result to show the user: extract and print outcomes.
@@ -431,12 +452,21 @@ enum Step {
     PopAnnots(Vec<AnnotSpec>),
     /// Replaces the whole document with these bytes, and what that does to the page numbers. Used for edits with no
     /// cheap inverse.
-    Restore(Vec<u8>, Shift),
+    Restore(Snapshot, Shift),
+    Fill { page: u32, index: c_int, value: forms::Value },
+    /// The document before a redaction, and after it.
+    Unredact(Snapshot),
+    Redact(Snapshot),
 }
 
 impl Step {
+    #[cfg(test)]
     fn bytes(&self) -> usize {
-        if let Step::Restore(b, _) = self { b.len() } else { 0 }
+        self.whole().map_or(0, |s| s.bytes().len())
+    }
+
+    fn whole(&self) -> Option<&Snapshot> {
+        if let Step::Restore(s, _) | Step::Unredact(s) | Step::Redact(s) = self { Some(s) } else { None }
     }
 }
 
@@ -579,6 +609,8 @@ struct Doc {
     file: Option<(File, Stamp)>,
     /// The file has a digital signature.
     signed: bool,
+    /// How many redactions are in effect that aren't saved yet.
+    redacted: u32,
     _held: Option<Held>,
     undo: Vec<Step>,
     redo: Vec<Step>,
@@ -1565,6 +1597,7 @@ impl Worker {
                             stamp,
                             file,
                             signed,
+                            redacted: 0,
                             _held: held,
                             undo: Vec::new(),
                             redo: Vec::new(),
@@ -1606,6 +1639,7 @@ impl Worker {
                 self.send(Resp::JobDone);
             }
             Req::Copy { id, from, to } => self.copy(id, from, to),
+            Req::Fields { id, page } => self.fields(id, page),
             Req::Edit { id, edit, seen } => {
                 self.edit(id, edit, seen);
                 self.send(Resp::EditDone { id });
@@ -1710,6 +1744,8 @@ impl Worker {
         let failed = |_: &PdfiumError| shorui_problems::not_made();
         let bytes = d.doc.save_to_bytes().inspect_err(failed).map_err(|e| explain(&e))?;
         let from = d.path.clone();
+        // What was read on scanned pages is kept for the next time: not if some of it is gone from the file now.
+        let read = (d.redacted > 0 && own).then(|| ocr::file_key(path)).flatten();
         let mut result = write_safely(path, &bytes, Some(&from));
         if result.is_err() && own && d.file.is_some() {
             // Some drives can't replace a file that is open. Work from memory and let go of it.
@@ -1727,6 +1763,13 @@ impl Worker {
             d.stamp = std::fs::metadata(path).map(|m| stamp_of(&m)).unwrap_or_default();
             // Its signature doesn't count any more, so there is nothing left to ask about.
             d.signed = false;
+            if std::mem::take(&mut d.redacted) > 0 {
+                // Undo would bring back what was to be gone.
+                d.undo.clear();
+                d.redo.clear();
+                read.iter().for_each(|k| ocr::cache_forget(k));
+                self.send(Resp::Final { id });
+            }
         }
         Ok(true)
     }
@@ -1743,7 +1786,7 @@ impl Worker {
     /// After an edit with a snapshot: its undo step or, if it failed halfway, the document as it was.
     fn or_back(&mut self, id: DocId, before: Vec<u8>, result: Result<Shift, PdfiumError>) -> Outcome {
         match result {
-            Ok(shift) => Ok((Step::Restore(before, shift.clone().back()), Changed::All(shift))),
+            Ok(shift) => Ok((Step::Restore(Snapshot::of(&before), shift.clone().back()), Changed::All(shift))),
             Err(e) => {
                 if let Ok(doc) = self.load(before, id) {
                     if let Some(d) = self.docs.get_mut(&id) {
@@ -2011,10 +2054,33 @@ impl Worker {
                     let p = d.doc.pages().get(page as PdfPageIndex)?;
                     let b = p.bindings();
                     unsafe { b.FPDFPage_RemoveAnnot(b.get_handle_from_page(&p), target.index) };
-                    Ok((Step::Restore(bytes, Shift::In(Vec::new())), Changed::Pages(vec![page])))
+                    Ok((Step::Restore(Snapshot::of(&bytes), Shift::In(Vec::new())), Changed::Pages(vec![page])))
                 });
                 (key("Removed."), result)
             }
+            Edit::Fill { page, index, name, value } => {
+                let filled = match self.place(id, seen, page) {
+                    Ok((page, _)) => self.fill(id, page, index, Some(&name), value),
+                    Err(e) => return self.send(Resp::EditFailed { error: tr(e).into() }),
+                };
+                match filled {
+                    // It says that already.
+                    Ok(None) => return,
+                    Ok(Some(done)) => ("", Ok(done)),
+                    Err(e) => ("", Err(e)),
+                }
+            }
+            Edit::Redact { marks } => match self.redact(id, seen, marks) {
+                Ok((step, changed, pictures)) => {
+                    said = (pictures > 0).then(|| words::sentences(&[tr("Redacted."), &count("{n} pages became pictures, because what is marked couldn't be cut out of them alone. Their text can't be selected any more.", pictures, &[])]));
+                    (key("Redacted."), Ok((step, changed)))
+                }
+                // Nothing has changed.
+                Err(e) => {
+                    shorui_problems::not_made();
+                    return self.send(Resp::Notice { text: fill("Can't redact. {why}", &[("why", &explain(&e))]), error: true });
+                }
+            },
         };
         match outcome {
             Ok((inverse, changed)) => {
@@ -2022,7 +2088,7 @@ impl Worker {
                     d.redo.clear();
                     d.undo.push(inverse);
                     // Keep the history within its step and memory limits, dropping the oldest.
-                    while d.undo.len() > UNDO_STEPS || d.undo.iter().map(Step::bytes).sum::<usize>() > UNDO_BYTES {
+                    while d.undo.len() > UNDO_STEPS || Snapshot::together(d.undo.iter().filter_map(Step::whole)) > UNDO_BYTES {
                         d.undo.remove(0);
                     }
                 }
@@ -2156,19 +2222,34 @@ impl Worker {
                 let pages = specs.iter().map(AnnotSpec::page).collect();
                 Ok((Step::AddAnnots(specs), Changed::Pages(pages)))
             }
-            Step::Restore(bytes, shift) => {
-                let current = self.snapshot(id)?;
-                let doc = self.load(bytes, id)?;
-                if let Some(d) = self.docs.get_mut(&id) {
-                    d.doc = doc;
-                    d.file = None;
-                    d.ocr.clear();
-                    d.layout += 1;
-                    d.pristine = false;
-                }
-                Ok((Step::Restore(current, shift.clone().back()), Changed::All(shift)))
+            Step::Restore(before, shift) => Ok((Step::Restore(self.restore(id, &before)?, shift.clone().back()), Changed::All(shift))),
+            Step::Unredact(before) => {
+                let now = self.restore(id, &before)?;
+                self.docs.get_mut(&id).into_iter().for_each(|d| d.redacted -= 1);
+                Ok((Step::Redact(now), Changed::All(Shift::In(Vec::new()))))
             }
+            Step::Redact(after) => {
+                let now = self.restore(id, &after)?;
+                self.docs.get_mut(&id).into_iter().for_each(|d| d.redacted += 1);
+                Ok((Step::Unredact(now), Changed::All(Shift::In(Vec::new()))))
+            }
+            // Filled in and back again: there is always something to change.
+            Step::Fill { page, index, value } => self.fill(id, page, index, None, value)?.ok_or(missing),
         }
+    }
+
+    /// Puts another state of the document in place of this one, which it gives back.
+    fn restore(&mut self, id: DocId, other: &Snapshot) -> Result<Snapshot, PdfiumError> {
+        let current = Snapshot::of(&self.snapshot(id)?);
+        let doc = self.load(other.bytes(), id)?;
+        if let Some(d) = self.docs.get_mut(&id) {
+            d.doc = doc;
+            d.file = None;
+            d.ocr.clear();
+            d.layout += 1;
+            d.pristine = false;
+        }
+        Ok(current)
     }
 
     /// Tells the UI what changed and what it can now undo and redo.
@@ -2281,7 +2362,7 @@ fn render(page: &PdfPage<'static>, pw: i32, ph: i32, x0: i32, y0: i32, w: i32, h
 }
 
 #[cfg(all(test, windows))]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::testing::{self, Page};
     use std::{
@@ -2290,9 +2371,9 @@ mod tests {
     };
 
     /// One worker for all tests, which take turns: PDFium can't do two things at once.
-    struct Desk {
-        turn: MutexGuard<'static, (Sender<Req>, Receiver<Resp>, Arc<Gens>)>,
-        id: DocId,
+    pub struct Desk {
+        pub turn: MutexGuard<'static, (Sender<Req>, Receiver<Resp>, Arc<Gens>)>,
+        pub id: DocId,
         _pdfium: MutexGuard<'static, ()>,
     }
 
@@ -2307,7 +2388,7 @@ mod tests {
 
     impl Desk {
         /// With this file open.
-        fn open(path: &Path) -> Self {
+        pub fn open(path: &Path) -> Self {
             type Worker = (Sender<Req>, Receiver<Resp>, Arc<Gens>);
             static WORKER: OnceLock<Mutex<Worker>> = OnceLock::new();
             static ID: AtomicU64 = AtomicU64::new(1);
@@ -2326,12 +2407,12 @@ mod tests {
             desk
         }
 
-        fn ask(&self, req: Req) {
+        pub fn ask(&self, req: Req) {
             self.turn.0.send(req).unwrap();
         }
 
         /// The answers up to this one.
-        fn until(&self, last: impl Fn(&Resp) -> bool) -> Vec<Resp> {
+        pub fn until(&self, last: impl Fn(&Resp) -> bool) -> Vec<Resp> {
             let mut all = Vec::new();
             loop {
                 let r = self.turn.1.recv_timeout(Duration::from_secs(60)).expect("the worker doesn't answer");
@@ -2345,13 +2426,13 @@ mod tests {
             }
         }
 
-        fn edit(&self, edit: Edit) -> Vec<Resp> {
+        pub fn edit(&self, edit: Edit) -> Vec<Resp> {
             self.ask(Req::Edit { id: self.id, edit, seen: NOW });
             self.until(|r| matches!(r, Resp::EditDone { .. }))
         }
     }
 
-    fn failure(all: &[Resp]) -> Option<&str> {
+    pub fn failure(all: &[Resp]) -> Option<&str> {
         all.iter().find_map(|r| match r {
             Resp::EditFailed { error } | Resp::SaveFailed { error, .. } | Resp::Notice { text: error, error: true } => Some(error.as_str()),
             _ => None,
@@ -2526,7 +2607,7 @@ mod tests {
         pages::call(move |w| w.docs.get(&id).map(|d| sizes_of(&d.doc)[page as usize])).unwrap().unwrap()
     }
 
-    fn words(d: &Desk, page: u32) -> String {
+    pub fn words(d: &Desk, page: u32) -> String {
         pages::text(d.id, page).unwrap().chars.iter().collect::<String>().replace("\r\n", " ")
     }
 
@@ -2546,14 +2627,14 @@ mod tests {
         .unwrap()
     }
 
-    fn save(d: &Desk, name: &str) -> PathBuf {
+    pub fn save(d: &Desk, name: &str) -> PathBuf {
         let to = testing::folder().join(name);
         d.ask(Req::Save { id: d.id, path: to.clone(), over: false });
         assert!(d.until(|r| matches!(r, Resp::JobDone)).iter().any(|r| matches!(r, Resp::Saved { .. })));
         to
     }
 
-    fn step(d: &Desk, undo: bool) -> Vec<Resp> {
+    pub fn step(d: &Desk, undo: bool) -> Vec<Resp> {
         d.ask(if undo { Req::Undo { id: d.id } } else { Req::Redo { id: d.id } });
         d.until(|r| matches!(r, Resp::EditDone { .. }))
     }
@@ -3026,7 +3107,7 @@ mod tests {
     }
 
     /// A page with these letters, each in a box of its own on one line.
-    fn page_of(text: &str) -> PageText {
+    pub fn page_of(text: &str) -> PageText {
         let chars: Vec<char> = text.chars().collect();
         let boxes = (0..chars.len()).map(|k| [k as f32 * 10.0, 0.0, k as f32 * 10.0 + 9.0, 10.0]).collect();
         PageText { chars, boxes, marks: Vec::new(), notes: Vec::new(), links: Vec::new(), ocr: false, ocr_checked: true, m: [0.0, 0.0, 1.0, 0.0, 0.0, 1.0] }

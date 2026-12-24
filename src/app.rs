@@ -18,10 +18,12 @@ use crate::{
     books::{self, Books, Wish},
     convert::{self, window::Window as Converter},
     crop::{self, Crop, Scope},
+    fill_in::{self, Forms},
     menu, neural,
     ocr::Kind,
     problem_page::{self, ProblemPage},
-    render::{DocId, Edit, Gens, Link, Markup, OutlineItem, PageText, Req, Resp, TILE, line_rects},
+    redact_page::{self, Redacting},
+    render::{DocId, Edit, forms::{self, Field, FieldKind, Value}, Gens, Link, Markup, OutlineItem, PageText, Req, Resp, TILE, line_rects},
     settings::{self, OpenZoom, Settings},
     shutdown, single,
     theme::{self, Icon, *},
@@ -152,6 +154,10 @@ struct DocView {
     stroke: Option<(u32, Vec<[f32; 2]>, u64)>,
     /// Pages are being cropped.
     crop: Option<Crop>,
+    /// What is to be redacted is being marked.
+    redact: Option<Redacting>,
+    /// The fields of a form, and the one being filled in.
+    forms: Forms,
     /// Pages known to have hidden edges, and whether all were asked about.
     cropped: HashSet<u32>,
     asked_cropped: bool,
@@ -242,6 +248,8 @@ impl DocView {
             restore: None,
             stroke: None,
             crop: None,
+            redact: None,
+            forms: Forms::default(),
             cropped: HashSet::new(),
             asked_cropped: false,
             two_page: false,
@@ -279,7 +287,44 @@ impl DocView {
 
     /// Changed since the last save, or about to be.
     fn unsaved(&self) -> bool {
-        self.dirty || self.waiting > 0
+        self.dirty || self.waiting > 0 || self.forms.changed()
+    }
+
+    /// Marked, but still in the file: easily taken for done.
+    fn only_marked(&self) -> bool {
+        self.redact.as_ref().is_some_and(|r| !r.marks.is_empty())
+    }
+
+    /// Puts what was typed into the field it is for.
+    fn end_field(&mut self, to: &Sender<Req>) {
+        if let Some((edit, seen)) = self.forms.end() {
+            self.change(to, Req::Edit { id: self.id, edit, seen });
+        }
+    }
+
+    /// Goes to the next field, or the one before it, also on another page.
+    fn next_field(&mut self, to: &Sender<Req>, page: u32, index: i32, on: bool) {
+        match self.forms.next(page, index, on, self.n()) {
+            Some((page, field)) => self.begin_field(page, field),
+            None => self.look_on(to),
+        }
+    }
+
+    fn look_on(&mut self, to: &Sender<Req>) {
+        if let Some(page) = self.forms.wanted().filter(|p| self.forms.ask(*p)) {
+            let _ = to.send(Req::Fields { id: self.id, page });
+        }
+    }
+
+    /// Begins to fill in a field and brings it into view.
+    fn begin_field(&mut self, page: u32, field: Field) {
+        let k = self.zoom * PT;
+        let (top, low) = (self.top(page, self.zoom) + field.area[1] * k, self.top(page, self.zoom) + field.area[3] * k);
+        if top < self.scroll.y + 8.0 || low > self.scroll.y + self.view.y - 8.0 {
+            self.scroll.y = (top + low) / 2.0 - self.view.y / 2.0;
+            self.clamp_scroll();
+        }
+        self.forms.begin(page, field, self.epoch);
     }
 
     /// Sends a change to the worker. Until its answer is here, the tab counts as changed.
@@ -331,6 +376,10 @@ impl DocView {
         if let Some(c) = &mut self.crop {
             c.forget();
         }
+        if let Some(r) = &mut self.redact {
+            r.forget();
+        }
+        self.forms.forget(None);
         self.cropped.clear();
         self.asked_cropped = false;
         self.complete = false;
@@ -578,6 +627,37 @@ impl DocView {
 
 /// For cropping: the page meant by "this page", the chosen pages if there are some, and all that are meant.
 impl DocView {
+    /// A tick or a button is pressed at once, everything else begins.
+    fn press_field(&mut self, to: &Sender<Req>, page: u32, field: Field) {
+        if matches!(field.kind, FieldKind::Tick | FieldKind::Radio) {
+            // Radio buttons don't go off by themselves.
+            let on = field.kind == FieldKind::Radio || !field.on;
+            self.forms.pressed(page, &field, on);
+            let value = Value::On(on);
+            self.edit(to, Edit::Fill { page, index: field.index, name: field.name.clone(), value });
+        }
+        self.forms.begin(page, field, self.epoch);
+    }
+
+    /// Marks the selected text. False if some of it isn't read yet: then nothing is marked, as it would look like all.
+    fn mark_selected(&self, r: &mut Redacting) -> bool {
+        let Some((lo, hi)) = self.sel_range() else { return true };
+        let pages: Vec<_> = (lo.0..=hi.0).map(|p| (p, self.texts.get(&p))).collect();
+        if pages.iter().any(|(_, t)| t.is_none()) {
+            return false;
+        }
+        r.text = true;
+        for (page, text) in pages {
+            let Some(text) = text.filter(|t| !t.boxes.is_empty()) else { continue };
+            let a = if page == lo.0 { lo.1 as usize } else { 0 };
+            let b = (if page == hi.0 { hi.1 as usize } else { usize::MAX }).min(text.boxes.len() - 1);
+            if a <= b {
+                r.lines(page, &line_rects(&text.boxes[a..=b]));
+            }
+        }
+        true
+    }
+
     fn crop_page(&self) -> u32 {
         self.crop.as_ref().and_then(|c| c.frame).map_or(self.current, |f| f.0)
     }
@@ -726,6 +806,9 @@ fn page_menu(d: &DocView, resp: &egui::Response, settings: &Settings, pen: bool,
             if m.item(tr("Strike out"), "S") {
                 actions.push(Action::Markup(Markup::Strikeout));
             }
+            if settings.editing && m.item(tr("Mark for redaction"), "X") {
+                actions.push(Action::RedactText);
+            }
             let chosen = d.texts.get(&from.0).filter(|_| from.0 == to.0);
             let chosen = chosen.and_then(|t| t.chars.get(from.1 as usize..(to.1 as usize).saturating_add(1).min(t.chars.len())));
             let find = chosen.and_then(menu::wording);
@@ -851,6 +934,9 @@ fn page_items(m: &mut menu::Menu, at: u32, only: Option<u32>, count: usize, can_
     if m.item(tr("Crop||button"), short("C")) {
         actions.push(Action::Crop(only));
     }
+    if m.item(tr("Redact||begin marking"), if keys { "X" } else { "" }) {
+        actions.push(Action::Redact);
+    }
     if cropped && m.item(tr(crop::WHOLE), "") {
         actions.push(Action::Uncrop(only));
     }
@@ -921,6 +1007,15 @@ enum Action {
     /// Crops to the frame that was drawn, or not.
     CropNow,
     CropEnd,
+    /// Begins marking what is to be redacted, or ends it.
+    Redact,
+    /// Marks the selected text for it.
+    RedactText,
+    /// Asks, and then takes what is marked out of the document.
+    RedactNow,
+    RedactEnd,
+    /// Begins to fill in this field of a page.
+    Field(u32, Field),
     /// Shows the edges again of one page, or the chosen ones, or those the crop bar means.
     Uncrop(Option<u32>),
     UncropMeant,
@@ -975,7 +1070,7 @@ enum Action {
 impl Action {
     /// Changes the pages themselves, so Editing has to be on.
     fn edits_pages(&self) -> bool {
-        matches!(self, Action::Rotate(..) | Action::Crop(_) | Action::CropNow | Action::Uncrop(_) | Action::UncropMeant | Action::Delete(_) | Action::MovePages(..) | Action::InsertPdf(_) | Action::Blank(..))
+        matches!(self, Action::Rotate(..) | Action::Redact | Action::RedactText | Action::RedactNow | Action::Crop(_) | Action::CropNow | Action::Uncrop(_) | Action::UncropMeant | Action::Delete(_) | Action::MovePages(..) | Action::InsertPdf(_) | Action::Blank(..))
     }
 }
 
@@ -995,6 +1090,10 @@ enum Confirm {
     Wait,
     /// Saving would break the signature in this file.
     Signed(DocId),
+    /// Filling in the first field would, too.
+    SignedForm(DocId),
+    /// What is marked goes for good.
+    Redact(DocId),
 }
 
 /// How Shorui was started.
@@ -1134,6 +1233,8 @@ pub struct App {
     pen: bool,
     /// The note being typed: document, page, place and text, and the epoch the page and place are for.
     note_prompt: Option<(DocId, u32, Vec2, String, u64)>,
+    /// The field that was clicked in a signed form, while the question about it is open.
+    asked_field: Option<(u32, Field)>,
     side_tab: SideTab,
     /// Tabs closed this session, newest last, for Ctrl+Shift+T: file, page, zoom.
     closed: Vec<(PathBuf, u32, f32)>,
@@ -1298,6 +1399,7 @@ impl App {
             about_icon: None,
             pen: false,
             note_prompt: None,
+            asked_field: None,
             side_tab: SideTab::Pages,
             closed: Vec::new(),
             covers: HashMap::new(),
@@ -1991,6 +2093,21 @@ impl App {
                         d.cropped.extend(pages);
                     }
                 }
+                Resp::Fields { id, epoch, page, fields, signed, other } => {
+                    let Self { docs, req, .. } = self;
+                    if let Some(d) = docs.iter_mut().find(|d| d.id == id && d.epoch == epoch) {
+                        (d.forms.signed, d.forms.other) = (signed, other);
+                        match d.forms.found(page, d.n(), fields) {
+                            Some((page, field)) => d.begin_field(page, field),
+                            None => d.look_on(req),
+                        }
+                    }
+                }
+                Resp::Final { id } => {
+                    if let Some(d) = self.doc_by_id(id) {
+                        (d.can_undo, d.can_redo) = (false, false);
+                    }
+                }
                 Resp::SearchReading { id, stamp, page } => {
                     if let Some(d) = self.doc_by_id(id) {
                         if d.search_stamp == stamp {
@@ -2039,6 +2156,7 @@ impl App {
                                     }
                                     d.thumbs.remove(p);
                                     d.texts.remove(p);
+                                    d.forms.forget(Some(*p));
                                 }
                                 // Answers still on their way are for the old epoch: ask again.
                                 d.text_pending.clear();
@@ -2050,6 +2168,7 @@ impl App {
                             None => {
                                 // What was begun on a page stays on it. A line ends there: the page may be somewhere else now.
                                 d.end_stroke(req);
+                                d.end_field(req);
                                 d.menu_at = None;
                                 d.set_sizes(sizes, epoch);
                                 d.outline = outline;
@@ -2101,6 +2220,8 @@ impl App {
                     if let Some(i) = self.docs.iter().position(|d| d.id == id) {
                         let d = &mut self.docs[i];
                         d.dirty = false;
+                        // The question about it was answered, or it has none any more.
+                        d.forms.agreed = true;
                         d.title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         d.path = path;
                         if std::mem::take(&mut d.close_after_save) {
@@ -2208,6 +2329,9 @@ impl App {
             return;
         }
         let cropping = self.docs.get(self.active).is_some_and(|d| d.crop.is_some());
+        if self.docs.get(self.active).is_some_and(|d| d.redact.is_some()) && !typing && !egui::Popup::is_any_open(ctx) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            actions.push(Action::RedactEnd);
+        }
         if cropping && !typing && !egui::Popup::is_any_open(ctx) {
             ctx.input_mut(|i| {
                 if i.consume_key(Modifiers::NONE, Key::Enter) {
@@ -2344,6 +2468,9 @@ impl App {
             if i.consume_key(Modifiers::NONE, Key::C) {
                 actions.push(if cropping { Action::CropEnd } else { Action::Crop(None) });
             }
+            if i.consume_key(Modifiers::NONE, Key::X) {
+                actions.push(if d.redact.is_some() { Action::RedactEnd } else if d.sel.is_some() { Action::RedactText } else { Action::Redact });
+            }
             if i.consume_key(Modifiers::NONE, Key::N) {
                 actions.push(Action::ToggleNight);
             }
@@ -2371,6 +2498,16 @@ impl App {
         for a in actions {
             // The one place every way of changing pages comes through.
             let a = if a.edits_pages() && !self.settings.editing { Action::NeedsEditing } else { a };
+            // What was typed into a field belongs to the document before anything else happens to it.
+            if !matches!(a, Action::Field(..)) {
+                let Self { docs, req, .. } = self;
+                docs.iter_mut().for_each(|d| d.end_field(req));
+            }
+            let doc = if let Action::Close(i) = a { i } else { self.active };
+            if matches!(a, Action::Save | Action::SaveAs | Action::Close(_) | Action::Print | Action::Extract(_)) && self.docs.get(doc).is_some_and(DocView::only_marked) {
+                self.say(tr("What you marked is still in the file. Choose Redact or Cancel first."), true, now);
+                continue;
+            }
             match a {
                 Action::NeedsEditing => {
                     if !self.docs.is_empty() {
@@ -2379,7 +2516,7 @@ impl App {
                 }
                 Action::ToggleEditing => {
                     self.settings.editing = !self.settings.editing;
-                    self.docs.iter_mut().for_each(|d| d.crop = None);
+                    self.docs.iter_mut().for_each(|d| (d.crop, d.redact) = (None, None));
                     if self.selftest.is_none() {
                         self.settings.save();
                     }
@@ -2560,6 +2697,7 @@ impl App {
                         d.sel = None;
                         d.stroke = None;
                         d.crop = None;
+                        d.redact = None;
                     }
                 }
                 Action::NoteAt(page, at) => {
@@ -2708,6 +2846,7 @@ impl App {
                         d.go_to(pages[0]);
                     }
                     (d.sel, d.stroke) = (None, None);
+                    d.redact = None;
                     d.crop = Some(Crop::new(if pages.len() > 1 { Scope::Chosen } else { Scope::This }));
                     self.pen = false;
                 }
@@ -2717,6 +2856,39 @@ impl App {
                         let pages = d.crop_pages();
                         d.crop = None;
                         d.edit(&self.req, Edit::Crop { page, frame, pages });
+                    }
+                }
+                Action::Field(page, field) => {
+                    let Some(d) = self.docs.get_mut(self.active) else { continue };
+                    if d.forms.other {
+                        self.say(tr(forms::OTHER), true, now);
+                    } else if d.forms.signed && !d.forms.agreed {
+                        self.confirm = Some(Confirm::SignedForm(d.id));
+                        self.asked_field = Some((page, field));
+                    } else {
+                        d.end_field(&self.req);
+                        d.press_field(&self.req, page, field);
+                    }
+                }
+                Action::Redact | Action::RedactText => {
+                    let Some(d) = self.docs.get_mut(self.active).filter(|d| !d.loading && d.n() > 0) else { continue };
+                    let mut r = d.redact.take().unwrap_or_default();
+                    let whole = d.mark_selected(&mut r);
+                    (d.crop, d.stroke, d.sel) = (None, None, None);
+                    d.redact = Some(r);
+                    self.pen = false;
+                    if !whole {
+                        self.say(tr("Not all of that text has been read yet, so nothing was marked. Try again in a moment."), true, now);
+                    }
+                }
+                Action::RedactNow => {
+                    if let Some(d) = self.docs.get(self.active).filter(|d| d.only_marked()) {
+                        self.confirm = Some(Confirm::Redact(d.id));
+                    }
+                }
+                Action::RedactEnd => {
+                    if let Some(d) = self.doc() {
+                        d.redact = None;
                     }
                 }
                 Action::CropEnd => {
@@ -2884,7 +3056,7 @@ impl App {
             }
             let Some(d) = doc else { return };
             // In a narrow window the Find bar takes the place of what has keys or menus too.
-            let (view, tools) = (!d.search_open || wide >= 1050.0, !d.search_open || wide >= if editing { 1420.0 } else { 1260.0 });
+            let (view, tools) = (!d.search_open || wide >= 1050.0, !d.search_open || wide >= if editing { 1456.0 } else { 1260.0 });
             if !d.search_open || wide >= 680.0 {
                 if theme::icon_button(ui, Icon::Undo, &with_key(tr("Undo"), "Ctrl+Z"), d.can_undo, false).clicked() && d.can_undo {
                     actions.push(Action::Undo);
@@ -2978,6 +3150,9 @@ impl App {
                     }
                     if theme::icon_button(ui, Icon::Crop, &with_key(tr("Crop pages"), "C"), true, d.crop.is_some()).clicked() {
                         actions.push(if d.crop.is_some() { Action::CropEnd } else { Action::Crop(None) });
+                    }
+                    if theme::icon_button(ui, Icon::Redact, &with_key(tr("Redact: take text and pictures out for good"), "X"), true, d.redact.is_some()).clicked() {
+                        actions.push(if d.redact.is_some() { Action::RedactEnd } else if d.sel.is_some() { Action::RedactText } else { Action::Redact });
                     }
                     if theme::icon_button(ui, Icon::Trash, &chosen.map_or_else(|| tr("Delete this page").into(), |n| count("Delete {n} selected pages", n, &[])), d.n() > 1, false).clicked() && d.n() > 1 {
                         actions.push(Action::Delete(None));
@@ -3539,8 +3714,8 @@ impl App {
         let present = present.is_some();
         let paper = if settings.night { Color32::from_rgb(22, 22, 22) } else { PAGE };
         let Some(d) = docs.get_mut(*active) else { return };
-        let cropping = d.crop.is_some();
-        let pen = pen && !cropping;
+        let (cropping, redacting) = (d.crop.is_some(), d.redact.is_some());
+        let pen = pen && !cropping && !redacting;
         let painter = ui.painter_at(rect);
         if let Some(e) = &d.error {
             painter.text(
@@ -3755,6 +3930,11 @@ impl App {
                 let _ = req.send(Req::Text { id: d.id, page });
             }
         }
+        for &(page, _) in &vis {
+            if !present && d.forms.ask(page) {
+                let _ = req.send(Req::Fields { id: d.id, page });
+            }
+        }
         if d.texts.len() > 160 {
             let (cur, keep) = (d.current, d.sel);
             d.texts.retain(|p, _| p.abs_diff(cur) <= 40 || keep.is_some_and(|(a, b)| *p == a.0 || *p == b.0));
@@ -3776,6 +3956,7 @@ impl App {
         let note = here.and_then(|(page, at)| {
             d.texts.get(&page)?.notes.iter().find(|(r, _)| inside(r, at)).map(|(_, t)| t.clone())
         });
+        let field = here.filter(|_| !present && !pen && !cropping && !redacting).and_then(|(page, at)| Some((page, d.forms.at(page, at)?.clone())));
         // How near an edge of the crop frame counts as on it, and the page it would be moved or begun on.
         let reach = 8.0 / k_cur;
         let framed = |d: &DocView, pos: egui::Pos2| {
@@ -3793,8 +3974,17 @@ impl App {
                 if let Some((page, at)) = pointer.and_then(|p| framed(d, p)) {
                     ui.ctx().set_cursor_icon(c.cursor(page, at, reach));
                 }
+            } else if let Some(r) = &d.redact {
+                if let Some((page, at)) = here {
+                    ui.ctx().set_cursor_icon(r.cursor(page, at));
+                }
             } else if pen {
                 ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+            } else if let Some((page, f)) = &field {
+                if let Some((_, r)) = vis.iter().find(|v| v.0 == *page) {
+                    let area = Rect::from_min_max(r.min + vec2(f.area[0], f.area[1]) * k_cur, r.min + vec2(f.area[2], f.area[3]) * k_cur);
+                    fill_in::hint(ui, &painter, area, f.kind);
+                }
             } else if link.is_some() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             } else if pointer.is_some_and(|p| locate(d, p, false).is_some()) {
@@ -3825,8 +4015,15 @@ impl App {
         }
         if resp.clicked() {
             d.sel = None;
+            d.forms.stop_looking();
             match &link {
                 _ if cropping => {}
+                _ if redacting => {
+                    if let (Some(r), Some((page, at))) = (&mut d.redact, here) {
+                        r.remove(page, at);
+                    }
+                }
+                _ if field.is_some() => actions.extend(field.clone().map(|(page, f)| Action::Field(page, f))),
                 Some(Link::Page(p)) if !pen => d.go_to(*p),
                 // Only ordinary web and mail links are opened; anything else is ignored.
                 Some(Link::Uri(u)) if !pen => actions.push(Action::OpenLink(u.clone())),
@@ -3844,7 +4041,7 @@ impl App {
         if !present {
             page_menu(d, &resp, settings, pen, sidebar, actions);
         }
-        if resp.double_clicked() && !cropping {
+        if resp.double_clicked() && !cropping && !redacting && field.is_none() {
             if let Some((page, c)) = pointer.and_then(|p| locate(d, p, false)) {
                 let (a, b) = word_at(&d.texts[&page], c);
                 d.sel = Some(((page, a), (page, b)));
@@ -3856,6 +4053,10 @@ impl App {
                 let at = origin.and_then(|pos| framed(d, pos));
                 if let (Some(c), Some((page, at))) = (&mut d.crop, at) {
                     c.grab(page, at, reach);
+                }
+            } else if let Some(r) = d.redact.as_mut().filter(|r| !r.text) {
+                if let Some((page, at)) = origin.and_then(|pos| vis.iter().find(|(_, r)| r.contains(pos)).map(|(p, r)| (*p, (pos - r.min) / k_cur))) {
+                    r.grab(page, at);
                 }
             } else if pen {
                 // Start a stroke on the page under the pointer.
@@ -3885,6 +4086,11 @@ impl App {
         {
             c.drag((pos - r.min) / k_cur, r.size() / k_cur);
         }
+        if let (Some(r), Some(pos), true) = (&mut d.redact, pointer, resp.dragged_by(egui::PointerButton::Primary))
+            && let Some((page, area)) = r.page().and_then(|p| vis.iter().find(|v| v.0 == p))
+        {
+            r.pull(*page, (pos - area.min) / k_cur, area.size() / k_cur);
+        }
         if d.selecting && resp.dragged_by(egui::PointerButton::Primary) {
             if let Some(pos) = pointer {
                 if let (Some(hit), Some(sel)) = (locate(d, pos, true), d.sel) {
@@ -3907,6 +4113,12 @@ impl App {
             d.end_stroke(req);
             if let Some(c) = &mut d.crop {
                 c.drop();
+            }
+            if let Some(r) = &mut d.redact {
+                r.drop();
+                if r.text && d.sel.is_some() {
+                    actions.push(Action::RedactText);
+                }
             }
         }
         if let Some((page, points, _)) = &d.stroke {
@@ -3960,6 +4172,36 @@ impl App {
         {
             c.paint(&painter, *r, k_cur);
         }
+        if let Some(r) = &d.redact {
+            vis.iter().for_each(|(page, area)| r.paint(&painter, *page, *area, k_cur));
+        }
+        // The field being filled in lies over the page.
+        if let Some(n) = d.forms.now.as_mut()
+            && let Some((_, r)) = vis.iter().find(|v| v.0 == n.page)
+            && !(present || pen || cropping || redacting)
+        {
+            let (page, index) = (n.page, n.field.index);
+            match n.show(ui, on_page(*r, &n.field.area), rect, k_cur, settings.night) {
+                Some(fill_in::Did::End(true)) => d.end_field(req),
+                Some(fill_in::Did::End(false)) => d.forms.now = None,
+                Some(fill_in::Did::Next(on)) => {
+                    d.end_field(req);
+                    d.next_field(req, page, index, on);
+                }
+                Some(fill_in::Did::Press) => {
+                    if let Some(mut f) = d.forms.now.take().map(|n| n.field) {
+                        // It may have been pressed since it was read.
+                        f.on = d.forms.field(page, index).map_or(f.on, |now| now.on);
+                        d.press_field(req, page, f);
+                    }
+                }
+                None => {}
+            }
+            ui.ctx().request_repaint_after(Duration::from_millis(500));
+        } else if d.forms.now.is_some() {
+            // Out of sight, or something else is being done.
+            d.end_field(req);
+        }
 
         // A note's text, or a link's address, shown beside the pointer.
         let tip = note.or(match &link {
@@ -3967,7 +4209,7 @@ impl App {
             Some(Link::Page(p)) => Some(fill("Go to page {n}", &[("n", &(p + 1))])),
             None => None,
         });
-        if let (Some(text), Some(pos), true) = (tip, pointer, resp.hovered() && !resp.dragged() && !pen && !cropping && !menu::open(ui)) {
+        if let (Some(text), Some(pos), true) = (tip, pointer, resp.hovered() && !resp.dragged() && !pen && !cropping && !redacting && !menu::open(ui)) {
             let tip_painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("page-tip")));
             let galley = tip_painter.layout(text, theme::body(), INK, 320.0);
             let size = galley.size() + vec2(SPACE_3 * 2.0, SPACE_2 * 2.0);
@@ -4012,6 +4254,17 @@ impl App {
             Some(crop::Choice::Crop) => actions.push(Action::CropNow),
             Some(crop::Choice::Whole) => actions.push(Action::UncropMeant),
             Some(crop::Choice::Cancel) => actions.push(Action::CropEnd),
+            None => {}
+        }
+    }
+
+    /// The choice above the page while something is marked for redaction.
+    fn redact_bar(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let Some(r) = self.docs.get_mut(self.active).and_then(|d| d.redact.as_mut()) else { return };
+        match redact_page::bar(ui, r) {
+            Some(redact_page::Choice::Redact) => actions.push(Action::RedactNow),
+            Some(redact_page::Choice::Clear) => r.marks.clear(),
+            Some(redact_page::Choice::Cancel) => actions.push(Action::RedactEnd),
             None => {}
         }
     }
@@ -4594,6 +4847,56 @@ impl App {
                 1 | 3 => self.not_saved(id),
                 _ => {}
             }
+        } else if let Some(Confirm::SignedForm(id) | Confirm::Redact(id)) = self.confirm {
+            let redact = matches!(self.confirm, Some(Confirm::Redact(_)));
+            let Some(d) = self.docs.iter_mut().find(|d| d.id == id) else { return self.confirm = None };
+            let title = if redact { tr("Redact what is marked?") } else { tr("This PDF is signed") };
+            let body = if redact {
+                words::sentences(&[
+                    &count("Text, pictures, drawings, notes and form fields under {n} marks are taken out of the document.", d.redact.as_ref().map_or(0, |r| r.marks.len()), &[]),
+                    tr("You can undo it until you save. After that nobody can bring it back."),
+                    tr("Only what is marked goes: the same words in other places, for example in an attachment, stay."),
+                    if d.forms.signed { tr("The digital signature is no longer valid then.") } else { "" },
+                    if d.password.is_some() { tr("The saved file opens without its password.") } else { "" },
+                ])
+            } else {
+                tr("If you fill it in, its digital signature is no longer valid. \"Save as\" keeps the signed file as it is.").to_string()
+            };
+            let mut choice = 0;
+            let modal = egui::Modal::new(Id::unique("change-it")).frame(theme::modal_frame()).show(ctx, |ui| {
+                ui.set_width(400.0);
+                ui.label(RichText::new(title).font(theme::title()));
+                ui.label(RichText::new(body).font(theme::body()).color(INK_MUTED));
+                ui.add_space(SPACE_3);
+                ui.horizontal_wrapped(|ui| {
+                    if !ready {
+                        ui.disable();
+                    }
+                    if ui.add(primary(if redact { tr("Redact||button") } else { tr("Fill it in") })).clicked() {
+                        choice = 1;
+                    }
+                    if ui.add(plain(tr("Cancel"))).clicked() {
+                        choice = 2;
+                    }
+                });
+            });
+            if ready && modal.should_close() && choice == 0 {
+                choice = 2;
+            }
+            if choice != 0 {
+                self.confirm = None;
+            }
+            let asked = if choice != 0 { self.asked_field.take() } else { None };
+            if choice == 1 && redact {
+                if let Some(r) = d.redact.take() {
+                    d.edit(&self.req, Edit::Redact { marks: r.marks });
+                }
+            } else if choice == 1 {
+                d.forms.agreed = true;
+                if let Some((page, field)) = asked {
+                    d.press_field(&self.req, page, field);
+                }
+            }
         } else if self.confirm == Some(Confirm::Wait) {
             let mut choice = 0;
             let modal = egui::Modal::new(Id::unique("wait")).frame(theme::modal_frame()).show(ctx, |ui| {
@@ -4627,7 +4930,7 @@ impl App {
                     let name = self.docs.iter().find(|d| d.id == *id).map(|d| d.title.clone()).unwrap_or_default();
                     (tr("Save changes?").to_string(), fill("{name} has changes that aren't saved.", &[("name", &name)]), true)
                 }
-                Confirm::Quit | Confirm::Wait | Confirm::Signed(_) => {
+                Confirm::Quit | Confirm::Wait | Confirm::Signed(_) | Confirm::SignedForm(_) | Confirm::Redact(_) => {
                     let k = self.unsaved();
                     let body = count("{n} documents have changes that aren't saved.", k, &[]);
                     (tr("Save changes?").to_string(), body, k == 1)
@@ -4663,7 +4966,9 @@ impl App {
             if choice != 0 {
                 match (self.confirm.take().unwrap(), choice) {
                     (Confirm::CloseTab(id), 1) => {
-                        if let Some(d) = self.doc_by_id(id) {
+                        let Self { docs, req, .. } = self;
+                        if let Some(d) = docs.iter_mut().find(|d| d.id == id) {
+                            d.end_field(req);
                             d.close_after_save = true;
                             let (id, path) = (d.id, d.path.clone());
                             self.job(Req::Save { id, path, over: false });
@@ -4676,6 +4981,7 @@ impl App {
                     }
                     (Confirm::Quit, 1) => {
                         self.add_note();
+                        self.docs.iter_mut().for_each(|d| d.end_field(&self.req));
                         self.quit_after_save = true;
                         for d in self.docs.iter().filter(|d| d.unsaved()) {
                             self.job(Req::Save { id: d.id, path: d.path.clone(), over: false });
@@ -5276,6 +5582,9 @@ impl eframe::App for App {
                     .show_separator_line(false)
                     .show(ui, |ui| self.sidebar(ui, &mut actions));
             }
+            if self.docs.get(self.active).is_some_and(|d| d.redact.is_some()) {
+                egui::Panel::top("redact").frame(bar(BG_200)).show_separator_line(false).show(ui, |ui| self.redact_bar(ui, &mut actions));
+            }
             if self.docs.get(self.active).is_some_and(|d| d.crop.is_some()) {
                 egui::Panel::top("crop").frame(bar(BG_200)).show_separator_line(false).show(ui, |ui| self.crop_bar(ui, &mut actions));
             }
@@ -5425,7 +5734,7 @@ mod tests {
 
         /// The requests since the last time, but not the ones for pictures.
         fn asks(&self) -> Vec<Req> {
-            self.asked.try_iter().filter(|r| !matches!(r, Req::Tile { .. } | Req::Thumb { .. } | Req::Text { .. } | Req::Cover { .. })).collect()
+            self.asked.try_iter().filter(|r| !matches!(r, Req::Tile { .. } | Req::Thumb { .. } | Req::Text { .. } | Req::Cover { .. } | Req::Fields { .. })).collect()
         }
 
         /// The names of the buttons that are shown, and their middles.
@@ -5576,7 +5885,11 @@ mod tests {
                 bad.extend(cut_off(&mut b, size));
                 b.act(Action::Crop(None));
                 bad.extend(cut_off(&mut b, size));
-                for ask in [Confirm::Quit, Confirm::Wait, Confirm::Signed(1), Confirm::CloseTab(1)] {
+                b.act(Action::Redact);
+                bad.extend(cut_off(&mut b, size));
+                b.app.docs[0].password = Some("one".into());
+                b.app.docs[0].forms.signed = true;
+                for ask in [Confirm::Quit, Confirm::Wait, Confirm::Signed(1), Confirm::CloseTab(1), Confirm::SignedForm(1), Confirm::Redact(1)] {
                     b.app.confirm = Some(ask);
                     bad.extend(cut_off(&mut b, size));
                 }
@@ -6005,6 +6318,245 @@ mod tests {
             b.click(name);
             assert!(matches!(&b.asks()[..], [.., Req::Edit { edit: Edit::Blank { page: p, after }, .. }] if *p == page && *after == at_end));
         }
+    }
+
+    /// A field of a form, at 100 points from the left and `top` from the top.
+    fn field(index: i32, kind: FieldKind, top: f32) -> Field {
+        let options = if matches!(kind, FieldKind::Drop | FieldKind::List) { vec!["One".into(), "Two".into(), "Three".into()] } else { Vec::new() };
+        let lines = index == 9;
+        Field { index, area: [100.0, top, 300.0, top + 24.0], kind, name: format!("f{index}"), value: String::new(), on: false, options, chosen: Vec::new(), read_only: index == 8, lines, password: false, free: false, several: false, limit: None, size: 0.0 }
+    }
+
+    /// A form with fields on the first and the third page, all of a page in view.
+    fn form(signed: bool, other: bool) -> Bench {
+        let mut b = Bench::new(&["a.pdf"]);
+        b.app.docs[0].fit = Fit::Page;
+        b.step(Vec::new());
+        use FieldKind::*;
+        let first = vec![field(0, Text, 100.0), field(8, Text, 150.0), field(1, Tick, 200.0), field(2, Drop, 250.0), field(9, Text, 300.0)];
+        for (page, fields) in [(0, first), (1, Vec::new())] {
+            b.say(Resp::Fields { id: 1, epoch: 0, page, fields: Arc::new(fields), signed, other });
+        }
+        b.step(Vec::new());
+        b.asks();
+        b
+    }
+
+    /// Where a place on the first page is in the window.
+    fn on_first(b: &mut Bench, at: Vec2) -> egui::Pos2 {
+        let pos = pos2(650.0, 400.0);
+        b.right_click(pos);
+        let (page, there) = b.app.docs[0].menu_at.unwrap();
+        b.key(Key::Escape);
+        assert!(page == 0 && !egui::Popup::is_any_open(&b.ctx));
+        // Not the second click of a double click.
+        b.time += 1.0;
+        b.asks();
+        pos + (at - there) * b.app.docs[0].zoom * PT
+    }
+
+    fn fills(b: &Bench) -> Vec<(u32, i32, Value)> {
+        b.asks().into_iter().filter_map(|r| if let Req::Edit { edit: Edit::Fill { page, index, value, .. }, .. } = r { Some((page, index, value)) } else { None }).collect()
+    }
+
+    fn now(b: &Bench) -> Option<(u32, i32)> {
+        b.app.docs[0].forms.now.as_ref().map(|n| (n.page, n.field.index))
+    }
+
+    /// Typing, Tab from field to field and over a page without any, and back.
+    #[test]
+    fn a_form_is_filled_in_from_the_keyboard() {
+        let mut b = form(false, false);
+        let shift = |b: &mut Bench| {
+            let event = |pressed| Event::Key { key: Key::Tab, physical_key: None, pressed, repeat: false, modifiers: Modifiers::SHIFT };
+            b.step(vec![event(true), event(false)]);
+            b.step(Vec::new());
+        };
+        let at = on_first(&mut b, vec2(150.0, 112.0));
+        b.press(at);
+        assert_eq!(now(&b), Some((0, 0)));
+        b.step(vec![Event::Text("Mia".into())]);
+        // Not in the document yet, but it would be lost.
+        assert!(b.asks().is_empty() && b.app.docs[0].unsaved());
+        // The one that can only be read is left out.
+        b.key(Key::Tab);
+        assert_eq!((fills(&b), now(&b)), (vec![(0, 0, Value::Text("Mia".into()))], Some((0, 1))));
+        b.key(Key::Space);
+        assert_eq!((fills(&b), now(&b)), (vec![(0, 1, Value::On(true))], Some((0, 1))));
+        b.key(Key::Tab);
+        assert_eq!(now(&b), Some((0, 2)));
+        b.key(Key::ArrowDown);
+        b.key(Key::ArrowDown);
+        b.key(Key::Tab);
+        assert_eq!((fills(&b), now(&b)), (vec![(0, 2, Value::Chosen(vec![1]))], Some((0, 9))));
+        // Several lines: Enter is one of them.
+        b.step(vec![Event::Text("a".into())]);
+        b.key(Key::Enter);
+        b.step(vec![Event::Text("b".into())]);
+        // The next field is on the third page, which wasn't read yet.
+        b.asked.try_iter().for_each(drop);
+        b.app.docs[0].forms.forget(None);
+        let fields = |page, all| Resp::Fields { id: 1, epoch: 0, page, fields: Arc::new(all), signed: false, other: false };
+        b.key(Key::Tab);
+        assert_eq!(now(&b), None);
+        let asked: Vec<_> = b.asked.try_iter().collect();
+        assert!(asked.iter().any(|r| matches!(r, Req::Edit { edit: Edit::Fill { value: Value::Text(t), .. }, .. } if t == "a\nb")));
+        assert!(asked.iter().any(|r| matches!(r, Req::Fields { page: 1, .. })));
+        b.say(fields(1, Vec::new()));
+        b.step(Vec::new());
+        assert!(b.asked.try_iter().any(|r| matches!(r, Req::Fields { page: 2, .. })));
+        b.say(fields(2, vec![field(4, FieldKind::Text, 100.0)]));
+        b.step(Vec::new());
+        b.step(Vec::new());
+        assert_eq!(now(&b), Some((2, 4)));
+        // And back again.
+        b.say(fields(0, vec![field(0, FieldKind::Text, 100.0), field(9, FieldKind::Text, 300.0)]));
+        shift(&mut b);
+        assert_eq!(now(&b), Some((0, 9)));
+        shift(&mut b);
+        assert_eq!(now(&b), Some((0, 0)));
+        // Esc takes back what was typed.
+        b.step(vec![Event::Text("zzz".into())]);
+        b.key(Key::Escape);
+        assert!(now(&b).is_none() && fills(&b).is_empty());
+    }
+
+    #[test]
+    fn a_form_is_filled_in_with_the_mouse() {
+        let mut b = form(false, false);
+        let place = |b: &mut Bench, y| on_first(b, vec2(150.0, y));
+        // Only to read: nothing.
+        let at = place(&mut b, 162.0);
+        b.press(at);
+        assert!(now(&b).is_none());
+        // Ticked and unticked again before the worker has said anything.
+        let at = place(&mut b, 212.0);
+        b.press(at);
+        b.time += 1.0;
+        b.press(at);
+        assert_eq!(fills(&b), [(0, 1, Value::On(true)), (0, 1, Value::On(false))]);
+        // An entry of a list.
+        let at = place(&mut b, 262.0);
+        b.press(at);
+        b.click("Three");
+        assert_eq!((fills(&b), now(&b)), (vec![(0, 2, Value::Chosen(vec![2]))], None));
+        // What was typed is there before the file is saved, and closing asks.
+        let at = place(&mut b, 112.0);
+        b.press(at);
+        b.step(vec![Event::Text("Mia".into())]);
+        b.act(Action::Save);
+        assert!(matches!(&b.asks()[..], [Req::Edit { edit: Edit::Fill { .. }, .. }, Req::Save { .. }]));
+        drop(b);
+        let mut b = form(false, false);
+        let at = place(&mut b, 112.0);
+        b.press(at);
+        b.step(vec![Event::Text("Mia".into())]);
+        assert!(!b.cross());
+        // A click elsewhere is the end of it.
+        b.app.confirm = None;
+        b.asks();
+        drop(b);
+        let mut b = form(false, false);
+        let (at, beside) = (place(&mut b, 112.0), place(&mut b, 500.0));
+        b.press(at);
+        b.step(vec![Event::Text("Mia".into())]);
+        b.press(beside);
+        assert_eq!((fills(&b), now(&b)), (vec![(0, 0, Value::Text("Mia".into()))], None));
+    }
+
+    #[test]
+    fn a_signed_form_asks_once_before_it_is_changed() {
+        let mut b = form(true, false);
+        let at = on_first(&mut b, vec2(150.0, 212.0));
+        b.press(at);
+        assert_eq!(b.app.confirm, Some(Confirm::SignedForm(1)));
+        assert!(b.asks().is_empty());
+        b.click("Cancel");
+        assert!(b.asks().is_empty() && b.app.confirm.is_none());
+        b.time += 1.0;
+        b.press(at);
+        b.click("Fill it in");
+        assert_eq!(fills(&b), [(0, 1, Value::On(true))]);
+        b.time += 1.0;
+        b.press(at);
+        assert!(b.app.confirm.is_none() && fills(&b).len() == 1);
+        // A form that can only be shown says so.
+        drop(b);
+        let mut b = form(false, true);
+        let at = on_first(&mut b, vec2(150.0, 112.0));
+        b.press(at);
+        assert!(now(&b).is_none() && b.asks().is_empty());
+    }
+
+    /// Marking changes nothing, and nothing leaves Shorui while something is only marked.
+    #[test]
+    fn redacting_marks_asks_and_then_cuts() {
+        let mut b = Bench::new(&["a.pdf"]);
+        b.app.docs[0].fit = Fit::Page;
+        b.app.settings.editing = false;
+        b.step(Vec::new());
+        b.key(Key::X);
+        assert!(b.app.docs[0].redact.is_none(), "without editing");
+        b.app.settings.editing = true;
+        b.key(Key::X);
+        let marks = |b: &Bench| b.app.docs[0].redact.as_ref().map(|r| r.marks.clone());
+        assert_eq!(marks(&b), Some(Vec::new()));
+        b.asks();
+        b.pull(pos2(620.0, 350.0), pos2(720.0, 500.0));
+        b.pull(pos2(620.0, 520.0), pos2(720.0, 560.0));
+        b.time += 1.0;
+        b.press(pos2(700.0, 540.0));
+        let all = marks(&b).unwrap();
+        assert_eq!(all.len(), 1);
+        assert!(b.asks().is_empty() && !b.app.docs[0].unsaved());
+        // It looks done, but isn't.
+        for a in [Action::Save, Action::Close(0), Action::Print] {
+            b.act(a);
+            assert!(b.asks().is_empty() && b.app.docs.len() == 1);
+        }
+        b.click("Redact");
+        assert_eq!(b.app.confirm, Some(Confirm::Redact(1)));
+        // The bar behind the question has the same buttons.
+        let front = |b: &mut Bench, name: &str| {
+            let middle = pos2(600.0, 400.0);
+            let at = b.buttons().into_iter().filter(|b| b.0 == name).map(|b| b.1).min_by(|a, b| a.distance(middle).total_cmp(&b.distance(middle))).unwrap();
+            b.time += 1.0;
+            b.press(at);
+        };
+        front(&mut b, "Cancel");
+        assert!(b.app.confirm.is_none() && b.asks().is_empty() && marks(&b).is_some_and(|m| m == all));
+        b.act(Action::RedactNow);
+        front(&mut b, "Redact");
+        assert!(matches!(&b.asks()[..], [Req::Edit { edit: Edit::Redact { marks }, .. }] if *marks == all));
+        assert!(b.app.docs[0].redact.is_none() && b.app.docs[0].unsaved());
+        // Once it is saved there is no way back.
+        b.edited(1);
+        b.step(Vec::new());
+        assert!(b.app.docs[0].can_undo);
+        b.say(Resp::Final { id: 1 });
+        b.step(Vec::new());
+        assert!(!b.app.docs[0].can_undo && !b.app.docs[0].can_redo);
+
+        // Selected text: only when all of it is known.
+        b.app.docs[0].sel = Some(((0, 0), (1, 1)));
+        let text = |x: f32| {
+            let mut t = crate::render::tests::page_of("abc");
+            t.boxes = (0..3).map(|k| [x + 10.0 * k as f32, 100.0, x + 10.0 + 10.0 * k as f32, 120.0]).collect();
+            Arc::new(t)
+        };
+        b.app.docs[0].texts = HashMap::from([(0, text(50.0))]);
+        b.act(Action::RedactText);
+        assert_eq!(marks(&b), Some(Vec::new()));
+        b.app.docs[0].sel = Some(((0, 1), (1, 1)));
+        b.app.docs[0].texts.insert(1, text(80.0));
+        b.act(Action::RedactText);
+        assert_eq!(marks(&b).unwrap(), [(0, [60.0, 101.6, 80.0, 118.4]), (1, [80.0, 101.6, 100.0, 118.4])]);
+        // Turned pages have other places.
+        b.say(pages_now(3, false));
+        b.step(Vec::new());
+        assert_eq!(marks(&b), Some(Vec::new()));
+        b.key(Key::Escape);
+        assert!(marks(&b).is_none());
     }
 
     /// What ends cropping, and what only takes the frame away.

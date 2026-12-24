@@ -51,6 +51,10 @@
     "Sent {n} page to the printer.",
     "Sent {n} pages to the printer."
   ],
+  "Text, pictures, drawings, notes and form fields under {n} marks are taken out of the document.": [
+    "Text, pictures, drawings, notes and form fields under {n} mark are taken out of the document.",
+    "Text, pictures, drawings, notes and form fields under {n} marks are taken out of the document."
+  ],
   "Visible now — {n} books": [
     "Visible now — {n} book",
     "Visible now — {n} books"
@@ -106,6 +110,10 @@
   "{n} pages": [
     "{n} page",
     "{n} pages"
+  ],
+  "{n} pages became pictures, because what is marked couldn't be cut out of them alone. Their text can't be selected any more.": [
+    "{n} page became a picture, because what is marked couldn't be cut out of it alone. Its text can't be selected any more.",
+    "{n} pages became pictures, because what is marked couldn't be cut out of them alone. Their text can't be selected any more."
   ],
   "{n} pages left": [
     "{n} page left",
