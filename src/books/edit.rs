@@ -46,11 +46,12 @@ impl Work {
     /// `None` when there are changes that can't be read right now.
     fn read(file: &Path) -> std::io::Result<Self> {
         match std::fs::read(file) {
-            Ok(t) => Ok(serde_json::from_slice(&t).unwrap_or_else(|_| {
-                let _ = std::fs::rename(file, file.with_extension("damaged.json"));
+            Ok(t) => serde_json::from_slice(&t).or_else(|_| {
+                // One that can't be put aside right now stays: the next change would be saved over it.
+                std::fs::rename(file, file.with_extension("damaged.json"))?;
                 notes_damaged();
-                Work::default()
-            })),
+                Ok(Work::default())
+            }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Work::default()),
             Err(e) => Err(e),
         }
@@ -561,6 +562,25 @@ mod tests {
         // One without a place in the file is told.
         e.lock().work.files.insert("gone.xhtml".into(), "x".into());
         assert!(e.save(&b, &epub, "epub", &dir, &copy).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Damaged changes are put aside. While another program keeps them from being moved, nothing is saved over them.
+    #[test]
+    #[cfg(windows)]
+    fn damaged_changes_that_can_t_be_put_aside_stay() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("shorui-edit-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("x.json");
+        std::fs::write(&file, "{\"files\":").unwrap();
+        // Others may read and write it, but not move it.
+        let held = Disk::options().read(true).share_mode(3).open(&file).unwrap();
+        assert!(Edits::lay(file.clone(), &mut sample(Kind::Flow)).is_err());
+        assert!(file.exists() && !dir.join("x.damaged.json").exists());
+        drop(held);
+        Edits::lay(file.clone(), &mut sample(Kind::Flow)).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("x.damaged.json")).unwrap(), "{\"files\":");
         let _ = std::fs::remove_dir_all(dir);
     }
 
