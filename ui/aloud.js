@@ -5,7 +5,7 @@ import { closePopup, el, iconButton, menu, say, t, tell, withKey } from './lib.j
 import { chapterDoc, plain, textOf } from './view.js';
 
 /** What is read: the book, its view, the bar, the chapter and its text. */
-let now = null;
+let now = null, runs = 0;
 const ask = (act, more) => tell('aloud', { act, ...more });
 
 export const reading = () => !!now;
@@ -19,7 +19,7 @@ export function toggle(book, view, bar, fresh) {
 export function begin(book, view, bar, fresh) {
   stop();
   const sel = view.selection(), flow = book.kind === 'flow';
-  now = { book, view, bar, fresh, flow, chapter: view.chapter };
+  now = { book, view, bar, fresh, flow, chapter: view.chapter, run: ++runs };
   const from = !sel ? { chapter: view.chapter, at: flow ? view.offset : 0 } : flow ? { chapter: sel.chapter, at: sel.start } : { chapter: sel.from[0], at: sel.from[1] };
   view.unselect();
   return send(now, { ...from, first: true });
@@ -60,13 +60,13 @@ async function send(n, { chapter, at = 0, last = false, quiet = false, first = f
   }
   if (now !== n) return;
   n.chapter = chapter;
-  ask('read', { ...what, last, quiet, first, lang: n.book.entry.language || '' });
+  ask('read', { ...what, last, quiet, first, run: n.run, lang: n.book.entry.language || '' });
 }
 
 /** News from the window. */
 export function heard(e) {
   const n = now;
-  if (!n) return;
+  if (!n || (e.run ?? n.run) !== n.run) return;
   if (e.more) {
     const to = n.chapter + e.more;
     // Before the beginning, the first sentence begins again.

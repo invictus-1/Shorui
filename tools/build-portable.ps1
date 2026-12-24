@@ -8,7 +8,8 @@ if (-not (Test-Path $exe)) { throw 'Build the app first: tools\build-installer.p
 $text = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($exe))
 if ($text -match 'api-ms-win-crt') { throw 'The exe needs the Visual C++ runtime.' }
 if ($text.Contains($env:USERPROFILE)) { throw "The exe contains $env:USERPROFILE." }
-if (-not $text.Contains("Shorui/$version")) { Write-Warning "Is this exe version ${version}? Build it again to be sure." }
+$has = (Get-Item $exe).VersionInfo.ProductVersion
+if ($has -ne $version) { throw "The exe is version $has, not $version. Build it again." }
 
 # This file beside the exe makes it portable (src/place.rs).
 $note = @'

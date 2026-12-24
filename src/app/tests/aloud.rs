@@ -214,6 +214,8 @@ fn a_book_is_read_for_its_page() {
     // A page of a PDF on the shelf.
     let p = page(FIRST);
     let text: String = p.chars.iter().collect();
-    b.app.aloud_chapter(&ctx, &serde_json::json!({"text": text, "boxes": p.boxes, "at": 50, "first": true}));
+    b.app.aloud_chapter(&ctx, &serde_json::json!({"text": text, "boxes": p.boxes, "at": 50, "first": true, "run": 7}));
     assert_eq!(b.app.aloud_now()["from"], 44);
+    // The page knows which reading the news is about.
+    assert_eq!(b.app.aloud_news(serde_json::json!({"more": 1})), serde_json::json!({"type": "aloud", "more": 1, "run": 7}));
 }

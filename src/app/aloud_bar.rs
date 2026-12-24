@@ -44,6 +44,8 @@ struct Page {
 struct Chapter {
     /// Where each letter is in JavaScript's count.
     places: Vec<u32>,
+    /// Counts what the page began. News of an older one must not end a newer one.
+    run: u64,
 }
 
 enum What {
@@ -376,11 +378,18 @@ impl App {
 
     // ---- books
 
-    fn tell_book(&self, mut v: Value) {
-        v["type"] = "aloud".into();
+    fn tell_book(&self, v: Value) {
         if let Some(b) = &self.books {
-            b.tell(&v);
+            b.tell(&self.aloud_news(v));
         }
+    }
+
+    pub(super) fn aloud_news(&self, mut v: Value) -> Value {
+        v["type"] = "aloud".into();
+        if let Some(What::Chapter(c)) = &self.aloud.what {
+            v["run"] = c.run.into();
+        }
+        v
     }
 
     /// What the page shows: the sentence, and what can be chosen.
@@ -419,7 +428,11 @@ impl App {
                     }
                 }
                 "windows" => settings::open_url(VOICES),
-                "stop" if matches!(self.aloud.what, Some(What::Chapter(_))) => self.aloud.end(),
+                // The page knows, and may have begun again already.
+                "stop" if matches!(self.aloud.what, Some(What::Chapter(_))) => {
+                    self.aloud.end();
+                    continue;
+                }
                 _ => continue,
             }
             self.tell_book(self.aloud_now());
@@ -443,7 +456,7 @@ impl App {
             self.reader(ctx).lang.clear();
         }
         self.reader(ctx);
-        self.aloud.what = Some(What::Chapter(Chapter { places }));
+        self.aloud.what = Some(What::Chapter(Chapter { places, run: v["run"].as_u64().unwrap_or(0) }));
         if lines.is_empty() || past {
             // A picture, say.
             if let Some(r) = &mut self.aloud.reader {
