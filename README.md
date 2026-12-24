@@ -194,6 +194,8 @@ Books are made of web pages, so Shorui shows them with WebView2, the browser eng
 
 A page with no text of its own is rendered at about 180 dpi and read by an OCR engine, on a thread of its own so rendering and scrolling never wait for it. The result goes into the same text layer as real text, so find, select, copy and annotations work unchanged. Pages you are looking at are read first; a search reads the rest one by one and says which page it has reached. What has been read is kept on disk (in `%LOCALAPPDATA%\Shorui\ocr-cache`, up to 256 MB), so a scan is read once, not every time you open it. Text from files with a password is never kept there. OCR can be switched off in Settings.
 
+Pages set in columns are read column by column. Right-click, File, **Save a searchable copy** writes a second PDF with the recognised text invisible over the scans, so any other reader can find and copy it. Pages that have text already stay as they are, and so does your file.
+
 There are two engines, chosen under Settings, Scanned pages:
 
 - **Windows** (the default): the OCR engine built into Windows. Nothing to download; it reads the languages installed in Windows (Settings, Time & language, Language & region). Good on clean printed scans, weaker on skewed, low-resolution or noisy ones, and it spreads the letters of each word evenly across the word's box.

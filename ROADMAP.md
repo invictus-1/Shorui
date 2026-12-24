@@ -20,13 +20,27 @@ Measured along the way, and why some planned items changed:
 - Dynamic int8 quantisation made recognition slower on the processor (ONNX Runtime's integer convolutions) and wrecked detection. The models ship as fp32. Static (QDQ) quantisation with a calibration set might still pay off.
 - DirectML is in maintenance at Microsoft. If it stops being updated, the replacement is Windows ML, which brings ONNX Runtime and its execution providers with Windows itself.
 
+Built after 1.6.1, not released yet:
+
+- **Searchable copy**: File, "Save a searchable copy" writes a second PDF with the recognised text invisible over the scans, in any script. The font has widths and no shapes, so it adds a few kilobytes. Checked with PDFium, MuPDF and pdftotext.
+- **Reading order**: columns are read one after the other, for both engines and for text kept from earlier. Tables, forms and lists beside each other stay in rows (`src/columns.rs`).
+- **Small print, Windows engine**: print below about 9 points is enlarged twice and read again. On 24 made-up bad scans (5 to 10 points, 72 to 300 dpi, noise) 62% of the letters instead of 56%; the best gains were 8% to 42% and 38% to 63%, and none got worse. Nothing helps 5 to 6 points at 72 to 105 dpi. Measured by `cargo test bad_scans_enlarged -- --ignored --nocapture`.
+
 Still to do:
 
-- **Searchable PDF export**: write the recognised text into the file as an invisible text layer, so any reader can search it. Latin text can use a standard font; Chinese and Japanese need an embedded font subset.
-- **Very poor scans**: on the worst test page (105 dpi, heavy noise and blur) the Latin model reads 79% and the Chinese/Japanese model almost nothing. Try upscaling small text before recognition, and the larger "server" models as a third, opt-in pack.
-- **More language packs**: Korean, Cyrillic, Greek, Arabic, Devanagari exist as PP-OCRv5 mobile models.
-- **Reading order** for multi-column pages: lines are ordered top to bottom across the whole page, so columns interleave in copied text.
-- **Handwriting**: neither engine is good at it.
+- **Small print, neural engines**: not measured, so not changed. The same test does it: `SHORUI_OCR_ENGINE=latin`, `SHORUI_OCR_DIR=<folder with the unpacked packs>`, `SHORUI_OCR_UNCHECKED=1`.
+- **More packs.** One more is an entry in `READERS` (`src/neural.rs`) and its files in `src/cache_guard.rs`. The models are at huggingface.co/PaddlePaddle, all Apache-2.0, as `inference.onnx`. The letters stand in `inference.yml` (`character_dict`) and go into `rec-<key>.txt`, one a line. Each pack is a zip in a GitHub release of Shorui.
+
+  | Pack | Repository | inference.onnx, bytes | SHA-256 |
+  |---|---|---|---|
+  | Korean | korean_PP-OCRv5_mobile_rec_onnx | 13,418,787 | 92f0b7785e64fc9090106a241cf4c1eb97472824558272751b88a2a4476d3a08 |
+  | Cyrillic | cyrillic_PP-OCRv5_mobile_rec_onnx | 8,048,799 | 5371ee1ddaa7983cc62d0818d99e982b6804638c85e4f960d59a574094e172e5 |
+  | Large, finds lines | PP-OCRv5_server_det_onnx | 88,116,791 | 10803475a591f7dc623e24670fb5752ec94d39a1f8cf069aac1b6f0ce19cfc85 |
+  | Large, reads Chinese, Japanese, English | PP-OCRv5_server_rec_onnx | 84,503,027 | d9dc333c9c7b042c6dffb8e33d72b6f65c9c1d463d0a3c2f78174fea55e94752 |
+
+  Greek, Arabic, Devanagari, Thai, Tamil and Telugu are there too. Arabic runs from right to left, which nothing here knows yet. The large pack will be slow without a graphics card.
+- **Handwriting**: of these, only the large reader names handwriting among what it reads, and its own page gives 58% for it, Chinese and English (printed: 90% and 87%). Enough to find a word, not to copy a letter. None of them is made for German or Cyrillic handwriting.
+- **Text that runs down** (Japanese books): the neural engines read lines across only. What the Windows engine reads is written the right way into a searchable copy.
 
 ## Editing and annotations
 
