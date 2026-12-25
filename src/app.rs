@@ -169,6 +169,8 @@ struct DocView {
     crop: Option<Crop>,
     /// What is to be redacted is being marked.
     redact: Option<Redacting>,
+    /// Saved with something blacked out: the pictures kept of it are of the file before.
+    cut_for_good: bool,
     /// The fields of a form, and the one being filled in.
     forms: Forms,
     /// Pages known to have hidden edges, and whether all were asked about.
@@ -264,6 +266,7 @@ impl DocView {
             style: draw::Style::default(),
             crop: None,
             redact: None,
+            cut_for_good: false,
             forms: Forms::default(),
             cropped: HashSet::new(),
             asked_cropped: false,
@@ -2076,7 +2079,7 @@ impl App {
         self.toast = Some(Toast { text, until: now + if error || long { 6.0 } else { 2.0 }, error });
     }
 
-    fn drain(&mut self, now: f64) {
+    fn drain(&mut self, ctx: &egui::Context, now: f64) {
         let frame = self.frame;
         let dark = self.gens.night.load(Ordering::Relaxed);
         while let Ok(done) = self.aside_rx.try_recv() {
@@ -2188,6 +2191,7 @@ impl App {
                 Resp::Final { id } => {
                     if let Some(d) = self.doc_by_id(id) {
                         (d.can_undo, d.can_redo) = (false, false);
+                        d.cut_for_good = true;
                     }
                 }
                 Resp::SearchReading { id, stamp, page } => {
@@ -2304,6 +2308,12 @@ impl App {
                     let mut close = None;
                     // The start screen's picture is of the file before, perhaps with what was redacted.
                     self.covers.remove(&path);
+                    // The shelf has one too. Without a shelf there is nothing to look at.
+                    if self.doc_by_id(id).is_some_and(|d| std::mem::take(&mut d.cut_for_good))
+                        && crate::settings::folder().is_some_and(|f| f.join("books/shelf.json").is_file())
+                    {
+                        self.books(ctx).redacted(&path);
+                    }
                     if self.selftest.is_none() && self.docs.iter().any(|d| d.id == id && d.path != path) {
                         self.settings.remember(&path);
                         self.settings.save();
@@ -2608,7 +2618,7 @@ impl App {
                 docs.iter_mut().for_each(|d| d.end_field(req));
             }
             let doc = if let Action::Close(i) = a { i } else { self.active };
-            if matches!(a, Action::Save | Action::SaveAs | Action::Close(_) | Action::Print | Action::Extract(_)) && self.docs.get(doc).is_some_and(DocView::only_marked) {
+            if matches!(a, Action::Save | Action::SaveAs | Action::Close(_) | Action::Print | Action::Extract(_) | Action::Searchable) && self.docs.get(doc).is_some_and(DocView::only_marked) {
                 self.say(tr(MARKED), true, now);
                 continue;
             }
@@ -4325,6 +4335,12 @@ impl App {
         if let Some(r) = &d.redact {
             vis.iter().for_each(|(page, area)| r.paint(&painter, *page, *area, k_cur));
         }
+        // An empty field can't be seen on many forms.
+        if !(present || tool.is_some() || cropping || redacting || d.forms.other) {
+            for (page, r) in &vis {
+                d.forms.open(*page).for_each(|f| fill_in::tint(&painter, on_page(*r, &f.area)));
+            }
+        }
         // The field being filled in lies over the page.
         if let Some(n) = d.forms.now.as_mut()
             && let Some((_, r)) = vis.iter().find(|v| v.0 == n.page)
@@ -4633,7 +4649,8 @@ impl App {
                         name.to_string()
                     };
                     let button = if on { primary(&text) } else { plain(&text) };
-                    if ui.add_enabled(self.settings.ocr && (!busy || on), button).clicked() && !on {
+                    // The one in use can have lost its files: then a click fetches them again.
+                    if ui.add_enabled(self.settings.ocr && (!busy || on), button).clicked() && !busy && (!on || (kind.neural() && !neural::installed(kind))) {
                         self.ocr_error = None;
                         if neural::installed(kind) || !kind.neural() {
                             self.use_engine(kind);
@@ -5020,13 +5037,18 @@ impl App {
             let Some(d) = self.docs.iter_mut().find(|d| d.id == id) else { return self.confirm = None };
             let title = if redact { tr("Redact what is marked?") } else { tr("This PDF is signed") };
             let body = if redact {
-                words::sentences(&[
+                let what = words::sentences(&[
                     &count("Text, pictures, drawings, notes and form fields under {n} marks are taken out of the document.", d.redact.as_ref().map_or(0, |r| r.marks.len()), &[]),
                     tr("You can undo it until you save. After that nobody can bring it back."),
-                    tr("Only what is marked goes: the same words in other places, for example in an attachment, stay."),
+                ]);
+                let stays = words::sentences(&[
+                    tr("Only what is marked goes: the same words in other places stay."),
+                    tr("Attached files and scripts are left out of the whole document, because they could hold them too."),
+                    tr("Two traces can stay: the gap is as wide as the words were, and the file's fonts can still list single letters of them."),
                     if d.forms.signed { tr("The digital signature is no longer valid then.") } else { "" },
                     if d.password.is_some() { tr("The saved file opens without its password.") } else { "" },
-                ])
+                ]);
+                format!("{what}\n\n{stays}")
             } else {
                 tr("If you fill it in, its digital signature is no longer valid. \"Save as\" keeps the signed file as it is.").to_string()
             };
@@ -5234,7 +5256,13 @@ impl App {
 
     /// One picture of each bar and question over the first page, to look at in every language.
     fn picture_bars(&mut self, ctx: &egui::Context) {
-        const ALL: [&str; 8] = ["drawing", "writing", "redact", "redact-question", "aloud", "crop", "scan-copy", "engines"];
+        const ALL: [&str; 10] = ["drawing", "writing", "redact", "redact-question", "aloud", "crop", "form", "field", "scan-copy", "engines"];
+        // Another width than the usual one, down to the narrowest there is.
+        let wide = std::env::var("SHORUI_SELFTEST_BARS").ok().and_then(|w| w.parse::<f32>().ok()).filter(|w| *w >= 560.0);
+        if let Some(w) = wide.filter(|w| (ctx.content_rect().width() - w).abs() > 2.0) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(w, 700.0)));
+            return ctx.request_repaint();
+        }
         ctx.request_repaint();
         let Some(boxes) = self.docs.get(self.active).filter(|d| !d.loading && d.complete).and_then(|d| Some(d.texts.get(&0)?.boxes.clone())) else { return };
         let Some(t) = &mut self.selftest else { return };
@@ -5250,7 +5278,8 @@ impl App {
         } else if frame > 12 && t.shots.load(Ordering::Relaxed) as usize > k {
             (t.phase, t.frames) = (t.phase + 1, 0);
         }
-        if frame != 1 {
+        // A window nobody sees has no keyboard, so a field closes at once there: it is opened right before its picture.
+        if frame != 1 && !(k == 7 && frame == 11) {
             return;
         }
         self.settings.editing = true;
@@ -5262,7 +5291,16 @@ impl App {
             3 => vec![Action::RedactNow],
             4 => vec![Action::RedactEnd, Action::Aloud(Ask::Start)],
             5 => vec![Action::Aloud(Ask::Stop), Action::Crop(None)],
+            // Its form fields, and the first of them being filled in.
             6 => {
+                self.docs[self.active].crop = None;
+                vec![]
+            }
+            7 => {
+                let first = self.docs[self.active].forms.field(0, 0).cloned();
+                first.map(|f| Action::Field(0, f)).into_iter().collect()
+            }
+            8 => {
                 self.scan_copy = Some((self.docs[self.active].id, scans::Step::Reading(1)));
                 Vec::new()
             }
@@ -5710,7 +5748,7 @@ impl eframe::App for App {
 
     /// Before each `ui`, and in its place while the window is minimized.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.drain(ctx.input(|i| i.time));
+        self.drain(ctx, ctx.input(|i| i.time));
         self.aloud_poll(ctx);
         if self.selftest.is_none() {
             let gone = self.taskbar.refresh(&self.settings);
@@ -6780,7 +6818,7 @@ mod tests {
         assert_eq!(all.len(), 1);
         assert!(b.asks().is_empty() && !b.app.docs[0].unsaved());
         // It looks done, but isn't.
-        for a in [Action::Save, Action::Close(0), Action::Print] {
+        for a in [Action::Save, Action::Close(0), Action::Print, Action::Searchable] {
             b.act(a);
             assert!(b.asks().is_empty() && b.app.docs.len() == 1);
         }
@@ -6872,6 +6910,21 @@ mod tests {
         b.say(Resp::Saved { id: 1, path: one });
         b.step(Vec::new());
         assert_eq!(b.app.covers.keys().collect::<Vec<_>>(), [&two]);
+
+        // The bookshelf's picture goes too, but only when something was blacked out.
+        use crate::books::library::{Entry, Library};
+        let dir = crate::settings::folder().unwrap().join("books");
+        let id = "ab".repeat(16);
+        Library::new(dir.clone()).change(|s| s.books.push(Entry { id: id.clone(), path: two.clone(), cover: true, ..Default::default() })).unwrap();
+        let picture = dir.join("covers").join(format!("{id}.jpg"));
+        std::fs::write(&picture, "picture").unwrap();
+        b.say(Resp::Saved { id: 2, path: two.clone() });
+        b.step(Vec::new());
+        assert!(picture.is_file());
+        b.say(Resp::Final { id: 2 });
+        b.say(Resp::Saved { id: 2, path: two });
+        b.step(Vec::new());
+        assert!(!picture.is_file());
     }
 
     /// What ends cropping, and what only takes the frame away.
@@ -6996,11 +7049,11 @@ mod tests {
         b.say(thumb(false));
         b.say(tile(false));
         b.say(Resp::Cover { path: "old.pdf".into(), night: false, tex: Some(tex.clone()), pages: 1 });
-        b.app.drain(0.0);
+        b.app.drain(&b.ctx.clone(), 0.0);
         assert!(b.app.docs[0].thumbs.is_empty() && b.app.docs[0].tiles.is_empty() && b.app.covers.is_empty());
         b.say(thumb(true));
         b.say(tile(true));
-        b.app.drain(0.0);
+        b.app.drain(&b.ctx.clone(), 0.0);
         assert!(b.app.docs[0].thumbs.len() == 1 && b.app.docs[0].tiles.len() == 1);
         b.app.set_night(false);
     }

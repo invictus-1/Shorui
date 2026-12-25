@@ -157,7 +157,7 @@ pub enum Req {
     #[cfg(windows)]
     StopSearchable { id: DocId },
     /// From the OCR thread: a page has been read. `result` is None when no engine could run.
-    Ocr { id: DocId, page: u32, epoch: u64, kind: Kind, result: Option<Recognised> },
+    Ocr { id: DocId, page: u32, epoch: u64, kind: Kind, stand_in: bool, result: Option<Recognised> },
 }
 
 #[path = "night.rs"]
@@ -750,6 +750,8 @@ struct Worker {
     ocr_kind: Kind,
     /// The page the OCR thread is reading, and the pages waiting their turn (visible pages first).
     ocr_busy: Option<(DocId, u32)>,
+    /// The page that was being read when the engine was chosen anew: what comes back for it is the old engine's.
+    ocr_old: Option<(DocId, u32)>,
     ocr_queue: VecDeque<(DocId, u32)>,
     /// Pages the UI asked for text of that are being read.
     text_waiters: HashSet<(DocId, u32)>,
@@ -1237,6 +1239,7 @@ fn run(
         self_tx,
         ocr_kind: kind,
         ocr_busy: None,
+        ocr_old: None,
         ocr_queue: VecDeque::new(),
         text_waiters: HashSet::new(),
         copying: None,
@@ -1282,8 +1285,8 @@ fn run(
                     let query = normalise(query.trim().chars(), case).into_iter().map(|c| c.0).collect();
                     search = Some(SearchJob { id, query, stamp, next: 0, case, whole, waiting: false });
                 }
-                Req::Ocr { id, page, epoch, kind, result } => {
-                    w.ocr_done(id, page, epoch, kind, result);
+                Req::Ocr { id, page, epoch, kind, stand_in, result } => {
+                    w.ocr_done(id, page, epoch, kind, stand_in, result);
                     if let Some(job) = &mut search {
                         job.waiting = false;
                     }
@@ -1460,7 +1463,7 @@ impl Worker {
             }
             let Some((bgra, width, height, scale)) = self.page(id, page).and_then(render_for_ocr) else {
                 // Can't be rendered: report it as read with no text, so nothing waits on it.
-                let _ = self.self_tx.send(Req::Ocr { id, page, epoch, kind: self.ocr_kind, result: None });
+                let _ = self.self_tx.send(Req::Ocr { id, page, epoch, kind: self.ocr_kind, stand_in: false, result: None });
                 continue;
             };
             let job = ocr::Job { id, page, epoch, bgra, width, height, scale };
@@ -1471,17 +1474,18 @@ impl Worker {
     }
 
     /// Takes a page back from the OCR thread.
-    fn ocr_done(&mut self, id: DocId, page: u32, layout: u64, kind: Kind, result: Option<Recognised>) {
+    fn ocr_done(&mut self, id: DocId, page: u32, layout: u64, kind: Kind, stand_in: bool, result: Option<Recognised>) {
         if self.ocr_busy == Some((id, page)) {
             self.ocr_busy = None;
         }
-        self.keep_read(id, page, layout, kind, result);
+        self.keep_read(id, page, layout, kind, stand_in, result);
         self.copy_on();
     }
 
-    fn keep_read(&mut self, id: DocId, page: u32, layout: u64, kind: Kind, result: Option<Recognised>) {
+    fn keep_read(&mut self, id: DocId, page: u32, layout: u64, kind: Kind, stand_in: bool, result: Option<Recognised>) {
+        let old = self.ocr_old.take_if(|o| *o == (id, page)).is_some();
         let Some(d) = self.docs.get_mut(&id) else { return };
-        if kind != self.ocr_kind || layout != d.layout {
+        if old || kind != self.ocr_kind || layout != d.layout {
             // Read by an engine no longer in use, or before the pages moved: read it again if
             // something is still waiting for it.
             if self.text_waiters.contains(&(id, page)) {
@@ -1491,8 +1495,9 @@ impl Worker {
         }
         // No engine could run: the page counts as read, with no text.
         let r = Arc::new(result.unwrap_or_default());
-        // Text from a file with a password isn't left readable on the disk.
-        if d.pristine && d.password.is_none() && !r.0.is_empty() {
+        // Text from a file with a password isn't left readable on the disk. What Windows' engine read in place of one that
+        // couldn't start isn't kept under that one's name either.
+        if !stand_in && d.pristine && d.password.is_none() && !r.0.is_empty() {
             if d.key.is_none() {
                 d.key = d.cache_key();
             }
@@ -1784,8 +1789,10 @@ impl Worker {
                 });
             }
             Req::OcrEngine(kind) => {
-                if kind != self.ocr_kind {
+                // Also when it is the same one: it may have been installed only now, after another had to stand in.
+                {
                     self.ocr_kind = kind;
+                    self.ocr_old = self.ocr_busy;
                     let _ = self.ocr_tx.send(ocr::Msg::Use(kind));
                     // Everything read by the old engine goes; pages are read again on demand.
                     for d in self.docs.values_mut() {
@@ -3300,7 +3307,7 @@ pub mod tests {
         let d = Desk::open(&file);
         d.turn.2.ocr.store(true, Ordering::Relaxed);
         let result = Some((vec!['O', 'l', 'd'], vec![[0.0, 0.0, 5.0, 5.0]; 3]));
-        d.ask(Req::Ocr { id: d.id, page: 50, epoch: 0, kind: Kind::Windows, result });
+        d.ask(Req::Ocr { id: d.id, page: 50, epoch: 0, kind: Kind::Windows, stand_in: false, result });
         // The pages with a hit, and how many were read for it.
         let search = |text: &str, case| {
             let before = EXTRACTED.load(Ordering::Relaxed);
@@ -3367,7 +3374,7 @@ pub mod tests {
         // As the OCR thread says it. The first page is read already.
         let read = |page| {
             let result = Some((vec!['o', 'l', 'd'], vec![[0.0, 0.0, 5.0, 5.0]; 3]));
-            d.ask(Req::Ocr { id: d.id, page, epoch: 0, kind: Kind::Windows, result });
+            d.ask(Req::Ocr { id: d.id, page, epoch: 0, kind: Kind::Windows, stand_in: false, result });
         };
         read(1);
         let all = mark();
@@ -3385,7 +3392,7 @@ pub mod tests {
         let read = |d: &Desk| {
             // As the OCR thread says it.
             let result = Some((vec!['o', 'l', 'd'], vec![[0.0, 0.0, 5.0, 5.0]; 3]));
-            d.ask(Req::Ocr { id: d.id, page: 0, epoch: 0, kind: Kind::Windows, result });
+            d.ask(Req::Ocr { id: d.id, page: 0, epoch: 0, kind: Kind::Windows, stand_in: false, result });
             d.ask(Req::Copy { id: d.id, from: (0, 0), to: (0, 2) });
             d.until(|r| matches!(r, Resp::Copied(_)));
         };
@@ -3397,6 +3404,30 @@ pub mod tests {
         let d = Desk::open(&file);
         read(&d);
         assert_eq!(kept(&file), 1);
+    }
+
+    /// Windows' engine reads for a chosen one that has lost its files. Once that is there again it reads the page anew.
+    #[test]
+    fn what_a_stand_in_read_does_not_stay() {
+        let file = testing::file("stand-in.pdf", &[Page::Scan(64)], false, 0);
+        let kind = Kind::from_key("korean").unwrap();
+        let kept = || ocr::cache_load(&ocr::file_key(&file).unwrap(), kind).len();
+        let d = Desk::open(&file);
+        d.ask(Req::OcrEngine(kind));
+        let read = |text: &str, stand_in| {
+            let result = Some((text.chars().collect(), vec![[0.0, 0.0, 5.0, 5.0]; text.len()]));
+            d.ask(Req::Ocr { id: d.id, page: 0, epoch: 0, kind, stand_in, result });
+        };
+        let copied = || {
+            d.ask(Req::Copy { id: d.id, from: (0, 0), to: (0, 2) });
+            d.until(|r| matches!(r, Resp::Copied(_))).into_iter().find_map(|r| if let Resp::Copied(t) = r { Some(t) } else { None }).unwrap()
+        };
+        read("old", true);
+        assert_eq!((copied().as_str(), kept()), ("old", 0));
+        d.ask(Req::OcrEngine(kind));
+        read("new", false);
+        assert_eq!((copied().as_str(), kept()), ("new", 1));
+        d.ask(Req::OcrEngine(Kind::Windows));
     }
 
     #[test]

@@ -224,7 +224,7 @@ pub struct Job {
 
 pub enum Msg {
     Read(Job),
-    /// Switch engines. Pages read by the old engine are thrown away by the worker.
+    /// Switch engines, or start this one anew. Pages read before are thrown away by the worker.
     Use(Kind),
 }
 
@@ -257,35 +257,35 @@ fn run(rx: Receiver<Msg>, back: Sender<Req>, status: SharedStatus, ctx: egui::Co
     // Created the first time a page needs reading, so starting Shorui costs nothing.
     let mut engine: Option<Box<dyn Engine>> = None;
     let mut tried = false;
+    // Whether Windows' engine reads because the chosen one couldn't start.
+    let mut stand_in = false;
     for msg in rx {
         match msg {
             Msg::Use(k) => {
-                if k != kind {
-                    kind = k;
-                    engine = None;
-                    tried = false;
-                }
+                // Also the same one: its files may be there only now.
+                (kind, engine, tried, stand_in) = (k, None, false, false);
             }
             Msg::Read(job) => {
                 if !tried {
                     tried = true;
-                    engine = load(kind, &status);
+                    (engine, stand_in) = load(kind, &status);
                     ctx.request_repaint();
                 }
                 let lines = engine.as_mut().and_then(|e| e.recognise(&job.bgra, job.width, job.height));
                 let result = lines.map(|lines| columns::arrange(to_points(lines, job.scale)));
-                let _ = back.send(Req::Ocr { id: job.id, page: job.page, epoch: job.epoch, kind, result });
+                let _ = back.send(Req::Ocr { id: job.id, page: job.page, epoch: job.epoch, kind, stand_in, result });
             }
         }
     }
 }
 
-fn load(kind: Kind, status: &SharedStatus) -> Option<Box<dyn Engine>> {
+/// The engine, and whether it only stands in for the chosen one.
+fn load(kind: Kind, status: &SharedStatus) -> (Option<Box<dyn Engine>>, bool) {
     if kind.neural() {
         match crate::neural::Neural::load(&crate::neural::dir(), kind) {
             Ok(n) => {
                 set(status, n.describe(), false);
-                return Some(Box::new(n));
+                return (Some(Box::new(n)), false);
             }
             Err(e) => {
                 // Not for the problem log: it's only started when someone reads a scan.
@@ -296,10 +296,10 @@ fn load(kind: Kind, status: &SharedStatus) -> Option<Box<dyn Engine>> {
         set(status, tr("Windows OCR, in the languages installed in Windows."), false);
     }
     match Windows::new() {
-        Some(w) => Some(Box::new(w)),
+        Some(w) => (Some(Box::new(w)), kind.neural()),
         None => {
             set(status, tr("No OCR language is installed in Windows."), true);
-            None
+            (None, kind.neural())
         }
     }
 }

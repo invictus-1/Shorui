@@ -127,7 +127,7 @@ The Android app is in `android`, and `android\build.ps1` builds it. What it need
 - All of them are standard PDF annotations saved into the file, so other readers show them too.
 
 **Forms**
-- Fill in the fields of a PDF form: click one, or go through them with Tab. Text, ticks, choices and lists, with undo. Other readers show what you filled in.
+- Fill in the fields of a PDF form, which have a faint tint: click one, or go through them with Tab. Text, ticks, choices and lists, with undo. Other readers show what you filled in.
 - Shorui never runs scripts in a form, so a form that works out sums by itself doesn't do that here. If the file is signed, Shorui says that a change ends the signature.
 
 **Edit pages** (turn on Editing first: Ctrl+Shift+E, the toolbar or Settings. It's off by default, so nobody changes pages by accident.)
@@ -136,7 +136,8 @@ The Android app is in `android`, and `android\build.ps1` builds it. What it need
 - Add a blank page before or after one, as large as the page beside it.
 - Crop (C): drag a frame around what should stay, on this page, the chosen pages or all of them. Cropping only hides the edges, also for other readers. They stay in the file, and "Show the whole page again" brings them back at any time.
 - Redact (X): mark words or places, then choose Redact. Shorui takes the text, pictures, notes and form fields there out of the file and leaves black boxes. What can't be taken out safely by itself makes the whole page a picture. Undo works until you save; after that there is no way back.
-- Redaction clears only what you mark, in the file you save. The same word somewhere else, attached files, and older copies of the file stay, so look through the file before you pass it on. A font that other text still needs can go on listing single letters only the cut words had. A PDF with a password opens without one afterwards.
+- Redaction clears only what you mark, in the file you save. The same word somewhere else stays, and so do older copies of the file, so look through it before you pass it on. Attached files, sounds and scripts are left out of the whole document, because they could hold the words too.
+- Two traces can stay. The gap is as wide as the words were, which can tell how long they were. And a font that other text still needs can go on listing single letters only the cut words had. If that matters, make the page a picture first: print it as an image, or take a scan. A PDF with a password opens without one afterwards.
 - Undo and redo for every page edit, annotation, form entry and redaction.
 - Save, save as, and print. Saving writes a complete copy first and then swaps it in, so a crash or power cut never leaves half a PDF. If another program changed the file meanwhile, Shorui tells you instead of overwriting it. Quitting with unsaved changes offers to save them all.
 
@@ -270,7 +271,7 @@ The PDF test copies text, so whatever is on your clipboard is replaced, and it p
 Set `SHORUI_SELFTEST` to an output folder and pass a PDF. The app runs a scripted open, zoom, search, copy and edit, night reading and presentation mode, writes `log.txt` with timings and screenshots as `.bmp`, then exits. The edit step saves a copy as `edited.pdf` in that folder; the original is not changed. Set `SHORUI_CONFIG_DIR` to a scratch folder as well, so the run leaves your settings, recent files and OCR cache alone.
 
 - `SHORUI_SELFTEST_OCR=<word>` with a scanned PDF instead: reads every page, searches for the word, and writes each page's text to `ocr-text.txt`. `SHORUI_OCR_ENGINE=windows|latin|cjk|korean|cyrillic|large` picks the engine. `SHORUI_SELFTEST_INSTALL=latin|cjk` first installs a neural engine through the real download path, and `SHORUI_OCR_URL` points that download somewhere else (a `file:///` folder works). `SHORUI_OCR_CPU=1` keeps the neural engine off the graphics card.
-- `SHORUI_SELFTEST_BARS=1`: a picture of each bar (drawing, writing, redacting and its question, reading aloud, cropping), then it exits. For looking at every language.
+- `SHORUI_SELFTEST_BARS=1`: a picture of each bar (drawing, writing, redacting and its question, reading aloud, cropping) of the form fields, of a searchable copy being made and of the engines in Settings, then it exits. For looking at every language. A number from 560 on is the window's width.
 - `SHORUI_SELFTEST_HOME=1` with no PDF: screenshots the start screen with the recent files in `SHORUI_CONFIG_DIR`.
 
 ## Icon

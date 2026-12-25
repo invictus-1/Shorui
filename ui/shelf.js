@@ -406,7 +406,9 @@ function draw(found) {
 }
 
 function cover(b) {
-  if (b.cover) return el('img', { className: 'cover', src: `/cover/${b.id}`, alt: '', loading: 'lazy', draggable: false });
+  if (b.cover) return el('img', { className: 'cover', src: `/cover/${b.id}`, alt: '', loading: 'lazy', draggable: false,
+    // Its picture may be gone: after blacking something out, until there is a new one.
+    onerror: e => e.target.replaceWith(cover({ ...b, cover: false })) });
   return el('div', { className: 'cover made', 'data-hue': parseInt(b.id[0], 16) % 4 }, el('strong', {}, b.title), el('span', {}, b.author));
 }
 

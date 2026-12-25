@@ -662,7 +662,7 @@ impl Neural {
     }
 
     /// Reads the lines, and the crowded and long ones a second time (see `CROWDED`).
-    fn recognise_lines(&mut self, img: &Image, lines: &[LineBox]) -> Result<Vec<Vec<(char, [f32; 4])>>, String> {
+    fn recognise_lines(&mut self, img: &Image, lines: &[LineBox]) -> Result<Lines, String> {
         let mut out = self.recognise_parts(img, lines, &vec![1.0; lines.len()])?;
         let crowded = |n: &usize| lines[*n].wide() > LONGEST as f32 || lines[*n].wide() / (out[*n].0.len().max(1) as f32) < CROWDED;
         let parts: Vec<(usize, LineBox, bool)> =

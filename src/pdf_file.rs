@@ -4,7 +4,7 @@
 use std::{collections::{BTreeMap, HashMap, HashSet}, sync::Arc};
 
 /// Nothing a PDF has is nested deeper. A made-up one could be, and would use up the stack.
-const DEEP: usize = 200;
+pub const DEEP: usize = 200;
 /// The most a packed stream may unpack to.
 const MOST: usize = 1 << 30;
 

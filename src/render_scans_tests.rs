@@ -19,7 +19,7 @@ fn read(lines: &[(&str, f32, f32, f32, f32)]) -> Recognised {
 }
 
 fn said(d: &Desk, page: u32, r: &Recognised) {
-    d.ask(Req::Ocr { id: d.id, page, epoch: 0, kind: Kind::Windows, result: Some(r.clone()) });
+    d.ask(Req::Ocr { id: d.id, page, epoch: 0, kind: Kind::Windows, stand_in: false, result: Some(r.clone()) });
 }
 
 /// Makes the copy and gives back what was said, and its name.
@@ -448,7 +448,7 @@ fn languages_read() {
         }
         let want = std::fs::read_to_string(path.with_extension("txt")).unwrap();
         let (id, _) = pages::open(&path, None).unwrap();
-        let (bgra, w, h, scale) = pages::call(move |w| render_for_ocr(&w.page(id, 0).unwrap())).unwrap().unwrap();
+        let (bgra, w, h, scale) = pages::call(move |w| render_for_ocr(w.page(id, 0).unwrap())).unwrap().unwrap();
         pages::close(id);
         let began = std::time::Instant::now();
         let lines = engine.recognise(&bgra, w, h).unwrap_or_default();

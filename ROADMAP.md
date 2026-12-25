@@ -26,19 +26,30 @@ Built after 1.6.1, not released yet:
 - **Reading order**: columns are read one after the other, for both engines and for text kept from earlier. Tables, forms and lists beside each other stay in rows (`src/columns.rs`).
 - **Small print, Windows engine**: print below about 9 points is enlarged twice and read again. On 24 made-up bad scans (5 to 10 points, 72 to 300 dpi, noise) 62% of the letters instead of 56%; the best gains were 8% to 42% and 38% to 63%, and none got worse. Nothing helps 5 to 6 points at 72 to 105 dpi. Measured by `cargo test bad_scans_enlarged -- --ignored --nocapture`.
 
+- **More packs**: Korean, Cyrillic, and a large one for Chinese and Japanese (release `ocr-models-2`, made by `tools/ocr-packs.py`, the same bytes every time). The first packs stay where they are, so nobody fetches them again. One more is an entry in `READERS` (`src/neural.rs`) and its files in `src/cache_guard.rs`.
+- **Long and narrow lines, neural engines**: read a second time, in parts and stretched. The recognisers look every 8 pixels, and narrow letters fell between two looks.
+- **Tables with a full line in each cell** aren't taken for columns any more.
+
+  Letters right in per cent, on made-up A4 pages (`tools/ocr-scans.py`, `cargo test languages_read -- --ignored --nocapture`). Good: 200 dpi. Poor: 110 dpi, grey, grainy, 1 degree askew.
+
+  | | 11 pt good | 11 pt poor | 8 pt good | 8 pt poor |
+  |---|---|---|---|---|
+  | Russian, Cyrillic pack | 100 | 99.6 | 100 | 92.8 |
+  | Ukrainian, Cyrillic pack | 99.4 | 97.7 | 99.4 | 85.3 |
+  | Korean pack | 100 | 98.9 | 100 | 91.3 |
+  | Japanese, first pack | 100 | 93.3 | 100 | 75.6 |
+  | Japanese, large pack | 99.8 | 98.1 | 99.9 | 91.1 |
+  | Chinese, first pack | 99.9 | 98.5 | 98.8 | 82.7 |
+  | Chinese, large pack | 100 | 99.5 | 100 | 91.6 |
+  | Traditional Chinese, first pack | 96.2 | 83.0 | 94.9 | 57.7 |
+  | Traditional Chinese, large pack | 100 | 91.1 | 97.6 | 72.3 |
+  | French, Latin pack (before) | 100 (100) | 99.6 (99.6) | 100 (93.8) | 93.8 (91.6) |
+
+  A page takes 1 to 2 seconds on a graphics card and 3 to 9 on a fast processor. On the processor the large pack takes 3 GB of memory, the others 1.2 to 1.5 GB.
+
 Still to do:
 
-- **Small print, neural engines**: not measured, so not changed. The same test does it: `SHORUI_OCR_ENGINE=latin`, `SHORUI_OCR_DIR=<folder with the unpacked packs>`, `SHORUI_OCR_UNCHECKED=1`.
-- **More packs.** One more is an entry in `READERS` (`src/neural.rs`) and its files in `src/cache_guard.rs`. The models are at huggingface.co/PaddlePaddle, all Apache-2.0, as `inference.onnx`. The letters stand in `inference.yml` (`character_dict`) and go into `rec-<key>.txt`, one a line. Each pack is a zip in a GitHub release of Shorui.
-
-  | Pack | Repository | inference.onnx, bytes | SHA-256 |
-  |---|---|---|---|
-  | Korean | korean_PP-OCRv5_mobile_rec_onnx | 13,418,787 | 92f0b7785e64fc9090106a241cf4c1eb97472824558272751b88a2a4476d3a08 |
-  | Cyrillic | cyrillic_PP-OCRv5_mobile_rec_onnx | 8,048,799 | 5371ee1ddaa7983cc62d0818d99e982b6804638c85e4f960d59a574094e172e5 |
-  | Large, finds lines | PP-OCRv5_server_det_onnx | 88,116,791 | 10803475a591f7dc623e24670fb5752ec94d39a1f8cf069aac1b6f0ce19cfc85 |
-  | Large, reads Chinese, Japanese, English | PP-OCRv5_server_rec_onnx | 84,503,027 | d9dc333c9c7b042c6dffb8e33d72b6f65c9c1d463d0a3c2f78174fea55e94752 |
-
-  Greek, Arabic, Devanagari, Thai, Tamil and Telugu are there too. Arabic runs from right to left, which nothing here knows yet. The large pack will be slow without a graphics card.
+- **More languages**: Greek, Arabic, Devanagari, Thai, Tamil and Telugu are at huggingface.co/PaddlePaddle too, all Apache-2.0. Arabic runs from right to left, which nothing here knows yet.
 - **Handwriting**: of these, only the large reader names handwriting among what it reads, and its own page gives 58% for it, Chinese and English (printed: 90% and 87%). Enough to find a word, not to copy a letter. None of them is made for German or Cyrillic handwriting.
 - **Text that runs down** (Japanese books): the neural engines read lines across only. What the Windows engine reads is written the right way into a searchable copy.
 
