@@ -11,7 +11,7 @@ use std::{
     sync::Arc,
 };
 
-use super::pdf_file::{Data, Dict, File, Obj, Reader, packed, write};
+use super::pdf_file::{DEEP, Data, Dict, File, Obj, Reader, packed, write};
 
 /// Left, bottom, right and top, in the page's own directions.
 pub type Mark = [f64; 4];
@@ -79,6 +79,7 @@ pub fn redact(file: Vec<u8>, marks: &BTreeMap<usize, Vec<Mark>>, pictures: &BTre
     w.descriptions()?;
     let said = [said, &w.told].concat();
     w.titles(&said);
+    w.leave_out(&pages);
     w.forget_gone();
     let out = w.f.write();
     if out.is_empty() { Err(Fail::Refused("not written")) } else { Ok(out) }
@@ -197,6 +198,13 @@ enum Codes {
     Two,
     /// How many bytes, from and to; and the letter of each code.
     Own(Vec<(usize, u32, u32)>, Vec<(u32, u32, u32)>),
+}
+
+/// Stands in for a font that is gone, where a page still names it.
+fn any_font() -> Obj {
+    let mut d = Dict::default();
+    [("Type", "Font"), ("Subtype", "Type1"), ("BaseFont", "Helvetica")].iter().for_each(|(k, v)| d.set(k, Obj::Name(v.as_bytes().to_vec())));
+    Obj::Dict(d)
 }
 
 struct Font {
@@ -945,15 +953,30 @@ impl Work<'_> {
             for (_, o) in &mut list.0 {
                 let mut all = Vec::new();
                 refs(o, &mut all);
-                if !all.is_empty() && all.iter().all(|n| self.emptied.contains(n) && !self.kept.contains(n)) {
+                if self.spent(&all) {
                     self.doomed.extend(all);
-                    let plain = [("Type", "Font"), ("Subtype", "Type1"), ("BaseFont", "Helvetica")];
-                    let mut d = Dict::default();
-                    plain.iter().for_each(|(k, v)| d.set(k, Obj::Name(v.as_bytes().to_vec())));
-                    *o = Obj::Dict(d);
+                    *o = any_font();
                 }
             }
             names.set("Font", Obj::Dict(list));
+        }
+        if let Some(mut list) = self.f.dict(names, "ExtGState").cloned() {
+            // A font can be named here too.
+            for (_, o) in &mut list.0 {
+                let Some(mut d) = self.f.follow(o).dict().cloned() else { continue };
+                let Some([font, size]) = self.f.get(&d, "Font").and_then(Obj::arr).map(<[Obj]>::to_vec).as_deref().and_then(|a| <[Obj; 2]>::try_from(a.to_vec()).ok()) else { continue };
+                let mut all = Vec::new();
+                refs(&font, &mut all);
+                if self.spent(&all) {
+                    self.doomed.extend(all);
+                    if let Obj::Ref(n) = o {
+                        self.doomed.insert(*n);
+                    }
+                    d.set("Font", Obj::Arr(vec![any_font(), size]));
+                    *o = Obj::Dict(d);
+                }
+            }
+            names.set("ExtGState", Obj::Dict(list));
         }
         if texts && let Some(mut list) = self.f.dict(names, "Properties").cloned() {
             // Descriptions stand here too. Without them it is only a number, or a layer.
@@ -969,6 +992,11 @@ impl Work<'_> {
             }
             names.set("Properties", Obj::Dict(list));
         }
+    }
+
+    /// Whether the font made of these lost letters on this page and has none left there.
+    fn spent(&self, font: &[u32]) -> bool {
+        !font.is_empty() && font.iter().all(|n| self.emptied.contains(n) && !self.kept.contains(n))
     }
 
     fn cut(&self, all: &mut [Stretch], open: &[Option<usize>]) {
@@ -1265,6 +1293,75 @@ impl Work<'_> {
         Ok(())
     }
 
+    /// Files inside of the file, sounds and scripts, wherever they are: nobody sees what they hold, and it may be what
+    /// was cut.
+    fn leave_out(&mut self, pages: &[u32]) {
+        for page in pages {
+            let list = self.f.all.get(page).and_then(Obj::dict).and_then(|d| self.f.get(d, "Annots")).and_then(Obj::arr).unwrap_or(&[]).to_vec();
+            let holds = |o: &Obj| self.f.follow(o).dict().is_some_and(|d| d.is("Subtype", "FileAttachment") || d.is("Subtype", "Sound"));
+            if !list.iter().any(holds) {
+                continue;
+            }
+            let (go, left): (Vec<Obj>, Vec<Obj>) = list.into_iter().partition(holds);
+            for o in go {
+                let window = self.f.follow(&o).dict().and_then(|d| d.get("Popup")).cloned();
+                self.gone.extend([Some(o), window].into_iter().flatten().filter_map(|o| if let Obj::Ref(n) = o { Some(n) } else { None }));
+            }
+            if let Some(d) = self.f.all.get_mut(page).and_then(Obj::dict_mut) {
+                d.set("Annots", Obj::Arr(left));
+            }
+        }
+        let numbers: Vec<u32> = self.f.all.keys().copied().collect();
+        for n in numbers {
+            let new = self.bare(&self.f.all[&n], 0);
+            self.f.all.insert(n, new);
+        }
+        let Some(Obj::Ref(root)) = self.f.trailer.get("Root").cloned() else { return };
+        let Some(mut d) = self.f.all.get(&root).and_then(Obj::dict).cloned() else { return };
+        // A file that is only a folder for others says so here.
+        d.remove("Collection");
+        if let Some(mut names) = self.f.dict(&d, "Names").cloned() {
+            names.strip(&["EmbeddedFiles", "JavaScript"]);
+            d.set("Names", Obj::Dict(names));
+        }
+        self.f.all.insert(root, Obj::Dict(d));
+    }
+
+    fn script(&self, o: &Obj) -> bool {
+        self.f.follow(o).dict().is_some_and(|d| d.is("S", "JavaScript") || d.get("JS").is_some() && d.is("S", "Rendition"))
+    }
+
+    /// The name of a file, perhaps with the file itself.
+    fn names_a_file(&self, d: &Dict) -> bool {
+        d.is("Type", "Filespec") || d.is("Type", "F") || ["F", "UF"].iter().any(|k| matches!(self.f.get(d, k), Some(Obj::Str(_))))
+    }
+
+    /// An object without scripts and without files in it. Its keys may be names of fonts and the like, so what
+    /// stands there counts too.
+    fn bare(&self, o: &Obj, deep: usize) -> Obj {
+        if deep > DEEP {
+            return o.clone();
+        }
+        let dict = |d: &Dict| {
+            let file = self.names_a_file(d);
+            let a_file = |o: &Obj| self.f.follow(o).dict().is_some_and(|d| self.names_a_file(d));
+            let keeps = |(k, v): &&(Vec<u8>, Obj)| match k.as_slice() {
+                b"EF" | b"RF" => !(file || self.f.follow(v).dict().is_some_and(|d| !d.0.is_empty() && d.0.iter().all(|(_, o)| matches!(self.f.follow(o), Obj::Stream(..))))),
+                b"AF" => !(a_file(v) || self.f.follow(v).arr().is_some_and(|a| a.iter().any(a_file))),
+                // What happens when a page is opened, or a field is typed into.
+                b"AA" => !self.f.follow(v).dict().is_some_and(|d| d.0.iter().all(|(_, o)| self.f.follow(o).dict().is_some_and(|d| d.get("S").is_some()))),
+                _ => !self.script(v),
+            };
+            Dict(d.0.iter().filter(keeps).map(|(k, v)| (k.clone(), self.bare(v, deep + 1))).collect())
+        };
+        match o {
+            Obj::Arr(a) => Obj::Arr(a.iter().filter(|o| !self.script(o)).map(|o| self.bare(o, deep + 1)).collect()),
+            Obj::Dict(d) => Obj::Dict(dict(d)),
+            Obj::Stream(d, data) => Obj::Stream(dict(d), data.clone()),
+            o => o.clone(),
+        }
+    }
+
     /// Takes the notes and fields that are gone out of every list, and the copy of a form some files have beside it.
     fn forget_gone(&mut self) {
         fn strike(o: &mut Obj, gone: &HashSet<u32>) {
@@ -1348,7 +1445,39 @@ impl Work<'_> {
                 d.set("Resources", Obj::Dict(names));
             }
         }
+        self.form_fonts();
         Ok(())
+    }
+
+    /// Forms have a list of fonts for all their fields. One nobody writes with lets go of what was replaced.
+    fn form_fonts(&mut self) {
+        let Some(root) = self.f.dict(&self.f.trailer, "Root").cloned() else { return };
+        let Some(mut form) = self.f.dict(&root, "AcroForm").cloned() else { return };
+        let Some(mut names) = self.f.dict(&form, "DR").cloned() else { return };
+        let Some(mut list) = self.f.dict(&names, "Font").cloned().filter(|d| d.0.iter().any(|(_, o)| self.lost(o))) else { return };
+        fn styles(o: &Obj, into: &mut Vec<u8>) {
+            match o {
+                Obj::Arr(a) => a.iter().for_each(|o| styles(o, into)),
+                Obj::Dict(d) | Obj::Stream(d, _) => d.0.iter().for_each(|(k, o)| match o {
+                    Obj::Str(s) if k == b"DA" => {
+                        into.extend(s);
+                        into.push(b' ');
+                    }
+                    o => styles(o, into),
+                }),
+                _ => {}
+            }
+        }
+        let mut used = Vec::new();
+        self.f.all.values().for_each(|o| styles(o, &mut used));
+        let called = |k: &[u8]| used.windows(k.len() + 1).any(|w| w[0] == b'/' && &w[1..] == k);
+        list.0.retain(|(k, o)| called(k) || !self.lost(o));
+        names.set("Font", Obj::Dict(list));
+        form.set("DR", Obj::Dict(names));
+        let Some(Obj::Ref(n)) = self.f.trailer.get("Root").cloned() else { return };
+        if let Some(d) = self.f.all.get_mut(&n).and_then(Obj::dict_mut) {
+            d.set("AcroForm", Obj::Dict(form));
+        }
     }
 
     /// The list without what was replaced and isn't shown here.

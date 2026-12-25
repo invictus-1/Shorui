@@ -585,6 +585,105 @@ fn a_font_that_shows_nothing_any_more_goes_too() {
     assert!(there && first.contains("bra"));
 }
 
+/// A font can also be named by the state of the drawing, and in the list for all fields of a form.
+#[test]
+fn a_font_named_elsewhere_goes_too() {
+    let hidden = "<</Type/Font/Subtype/Type1/BaseFont/ABCDEF+Hidden/FirstChar 97/LastChar 101/Widths[600 600 600 600 600]/ToUnicode 9 0 R>>";
+    let map = b"1 begincodespacerange <00> <FF> endcodespacerange 5 beginbfchar <61> <005A> <62> <0065> <63> <0062> <64> <0072> <65> <0061> endbfchar";
+    let more = |style: &str| [
+        thing(hidden),
+        stream("", map),
+        thing("<</Type/ExtGState/Font[8 0 R 20]>>"),
+        thing(&format!("<</Type/Annot/Subtype/Widget/FT/Tx/T(name)/V(Okapi typed)/Rect[40 40 200 70]/F 4/DA(/{style} 12 Tf)>>")),
+    ];
+    let root = "/AcroForm<</Fields[11 0 R]/DR<</Font<</F 3 0 R/S 8 0 R>>>>>>";
+    let state = "BT /G gs 40 500 Td (abcde) Tj ET BT /F 20 Tf 40 400 Td (Okapi) Tj ET";
+    let run = |name: &str, draw: &str, second: &str, style: &str| {
+        let d = open(name, &drawn(&[draw, second], "/ExtGState<</G 10 0 R>>", "/Annots[11 0 R]", root, &more(style)));
+        // PDFium doesn't show a font named like that at all. Whether as text or as a picture: nothing of it may stay.
+        assert_eq!(failure(&cut(&d, &[[38.0, 80.0, 104.0, 106.0]])), None, "{name}");
+        let bytes = std::fs::read(save(&d, name)).unwrap();
+        assert!(holds(&bytes, "Okapi typed"), "{name}");
+        assert!(!holds(&bytes, "abcde") || second.contains("abcde"), "{name}");
+        holds(&bytes, "<005A>") || holds(&bytes, "Hidden")
+    };
+    assert!(!run("cut-state.pdf", state, "BT /F 20 Tf 40 500 Td (Okapi) Tj ET", "F"));
+    // Another page, or the field itself, still needs it.
+    assert!(run("cut-state-other.pdf", state, "BT /G gs 40 500 Td (abcde) Tj ET", "F"));
+    assert!(run("cut-state-field.pdf", state, "BT /F 20 Tf 40 500 Td (Okapi) Tj ET", "S"));
+}
+
+/// Nobody sees what is in files inside of the file and in scripts, so they go from all of it, wherever they hang.
+#[test]
+fn attached_files_and_scripts_are_left_out() {
+    let more = [
+        // 8: a file. 9: its name. 10: a list with it, and one with a script.
+        squeezed("/Type/EmbeddedFile", b"Zebra in a file"),
+        thing("<</Type/Filespec/F(list.txt)/UF(list.txt)/Desc(Zebra list)/EF<</F 8 0 R>>>>"),
+        thing("<</EmbeddedFiles<</Names[(Zebra list)9 0 R]>>/JavaScript<</Names[(one)11 0 R]>>/Dests<</Names[(Okapi place)[6 0 R/Fit]]>>>>"),
+        thing("<</S/JavaScript/JS 12 0 R>>"),
+        squeezed("", b"app.alert('Zebra script')"),
+        // 13: a file on the page, with its window. 15: a button with a script. 16: a link that goes on with one.
+        thing("<</Type/Annot/Subtype/FileAttachment/Rect[300 300 320 320]/FS 9 0 R/Popup 14 0 R/Contents(Zebra pin)>>"),
+        thing("<</Type/Annot/Subtype/Popup/Rect[300 10 390 60]/Parent 13 0 R/Contents(Zebra window)>>"),
+        thing("<</Type/Annot/Subtype/Widget/FT/Tx/T(name)/V(Okapi typed)/Rect[40 40 200 70]/F 4/DA(/F 12 Tf)/A 11 0 R/AA<</K<</S/JavaScript/JS(Zebra key)>>>>>>"),
+        thing("<</Type/Annot/Subtype/Link/Rect[40 240 200 270]/A<</S/URI/URI(https://okapi.example)/Next[11 0 R]>>>>"),
+        squeezed("/Type/Sound/R 8000", b"Zebra heard"),
+        thing("<</Type/Annot/Subtype/Sound/Rect[300 400 320 420]/Sound 17 0 R>>"),
+        // 19: a name entry that doesn't say what it is, on a note that stays.
+        thing("<</Type/Annot/Subtype/Square/Rect[300 440 320 460]/Contents(Okapi square)/Mine<</EF<</F 8 0 R>>>>>>"),
+    ];
+    // Some letters of a font are called like the keys that go: they stay.
+    let names = "/ExtGState<</AF 3 0 R/EF 3 0 R/AA 3 0 R/JS 3 0 R>>";
+    let root = "/Names 10 0 R/OpenAction 11 0 R/AF[9 0 R]/Collection<</View/D/D(Zebra list)>>/AA<</WC 11 0 R>>/AcroForm<</Fields[15 0 R]/DA(/F 12 Tf)>>";
+    // Only the first page is marked; the file hangs on the second one too.
+    let bytes = drawn(&["BT /F 20 Tf 40 500 Td (Zebra stays) Tj ET", "BT /F 20 Tf 40 500 Td (Okapi) Tj ET"], names, "/Annots[13 0 R 14 0 R 15 0 R 16 0 R 18 0 R 19 0 R]/AA<</O 11 0 R>>", root, &more);
+    let d = open("cut-attached.pdf", &bytes);
+    assert!(!pictures(&cut(&d, &[[38.0, 80.0, 98.0, 106.0]])));
+    let out = proof(&d, "cut-attached-saved.pdf", &["Zebra", "zebra", "JavaScript", "EmbeddedFile", "FileAttachment"], &["Okapi place", "Okapi typed", "Okapi square", "okapi.example", "stays"]);
+    for key in ["/AF ", "/EF ", "/AA ", "/JS "] {
+        assert!(holds(&out, key), "{key}");
+    }
+    // Undone, all of it is there again.
+    drop(d);
+    let d2 = open("cut-attached-2.pdf", &bytes);
+    cut(&d2, &[[38.0, 80.0, 98.0, 106.0]]);
+    step(&d2, true);
+    assert!(std::fs::read(save(&d2, "cut-attached-2-saved.pdf")).unwrap().windows(12).any(|w| w == b"EmbeddedFile"));
+}
+
+/// The bookshelf keeps a small picture of the first page. After blacking something out there it is of the new one,
+/// and the place in the book stays.
+#[cfg(windows)]
+#[test]
+fn the_shelf_forgets_the_picture_from_before() {
+    use crate::books::library::Library;
+    let path = testing::folder().join("cut-shelf.pdf");
+    std::fs::write(&path, drawn(&["BT /F 60 Tf 40 500 Td (Zebra) Tj ET"], "", "", "", &[])).unwrap();
+    let d = Desk::open(&path);
+    let lib = Library::new(testing::folder().join("cut-shelf"));
+    let first = lib.add_all(std::slice::from_ref(&path), true, 1).remove(0).unwrap();
+    let before = lib.cover(&first.id).unwrap();
+    lib.change(|s| s.books[0].progress = 0.5).unwrap();
+    assert!(!pictures(&cut(&d, &[[30.0, 40.0, 240.0, 120.0]])));
+    d.ask(Req::Save { id: d.id, path: path.clone(), over: false });
+    assert!(d.until(|r| matches!(r, Resp::JobDone)).iter().any(|r| matches!(r, Resp::Final { .. })));
+    // Another file is none of its business.
+    assert!(!lib.forget_cover(&testing::folder().join("cut-other.pdf")) && lib.cover(&first.id).is_some());
+    assert!(lib.forget_cover(&path) && lib.cover(&first.id).is_none());
+    lib.renew(&path, 2);
+    let now = lib.shelf().books;
+    assert_eq!((now.len(), now[0].progress, now[0].cover), (1, 0.5, true));
+    assert_ne!(now[0].id, first.id);
+    assert_eq!(lib.cover(&now[0].id), lib.cover(&first.id));
+    assert_ne!(lib.cover(&now[0].id).unwrap(), before);
+    // One that can't be opened any more has none.
+    std::fs::write(&path, "nothing").unwrap();
+    assert!(lib.forget_cover(&path));
+    lib.renew(&path, 3);
+    assert!(!lib.shelf().books[0].cover);
+}
+
 #[test]
 fn wide_and_upright_fonts_are_counted_right() {
     // Two bytes a letter, letters of their own width, and one that says its codes itself.

@@ -375,7 +375,12 @@ pub fn name_of(lang: &str) -> String {
 /// Windows' voices, or nobody in a test. `wake` is called when a sentence is over.
 pub fn speaker(wake: impl Fn() + Send + Sync + 'static) -> Box<dyn Speaker> {
     if cfg!(test) || std::env::var_os("SHORUI_SELFTEST").is_some() {
-        return Box::<nobody::Nobody>::default();
+        let who = nobody::Nobody::default();
+        if std::env::var_os("SHORUI_SELFTEST_BARS").is_some() {
+            // For looking at the bar as it is with voices.
+            who.0.lock().unwrap().voices = vec![Voice { name: "Stand-in".into(), lang: "en-US".into(), usual: true }];
+        }
+        return Box::new(who);
     }
     Box::new(real::Windows::new(wake))
 }
@@ -470,12 +475,7 @@ mod real {
 
     impl Speaker for Windows {
         fn voices(&mut self) -> Vec<Voice> {
-            let all = || -> Result<Vec<Voice>> {
-                let usual = SpeechSynthesizer::DefaultVoice().and_then(|v| v.Id()).unwrap_or_default();
-                let all = SpeechSynthesizer::AllVoices()?;
-                all.into_iter().map(|v| Ok(Voice { name: v.DisplayName()?.to_string(), lang: v.Language()?.to_string(), usual: v.Id()? == usual })).collect()
-            };
-            all().unwrap_or_default()
+            voices()
         }
         fn say(&mut self, n: u64, text: &str, next: Option<&str>, voice: Option<&str>, speed: f32) {
             let what = |text: &str| What { text: text.into(), voice: voice.map(Into::into), speed };
@@ -493,6 +493,15 @@ mod real {
         fn heard(&mut self) -> Vec<(u64, bool)> {
             self.over.try_iter().collect()
         }
+    }
+
+    pub(super) fn voices() -> Vec<Voice> {
+        let all = || -> Result<Vec<Voice>> {
+            let usual = SpeechSynthesizer::DefaultVoice().and_then(|v| v.Id()).unwrap_or_default();
+            let all = SpeechSynthesizer::AllVoices()?;
+            all.into_iter().map(|v| Ok(Voice { name: v.DisplayName()?.to_string(), lang: v.Language()?.to_string(), usual: v.Id()? == usual })).collect()
+        };
+        all().unwrap_or_default()
     }
 
     type Tell = Arc<dyn Fn(u64, bool) + Send + Sync>;
@@ -726,5 +735,21 @@ mod tests {
         }
         let size = |speed| real::sound(&synth, "A green lamp stood on the table.", None, speed).unwrap().Size().unwrap();
         assert!(size(1.0) > 10_000 && size(2.0) < size(1.0));
+        // Every voice says something in its own language: a sound file that isn't silence.
+        for v in super::real::voices() {
+            let text = if v.lang.starts_with("ja") { "緑の電灯が机の上にあります。" } else { "A green lamp stood on the table. 2, 3." };
+            let stream = real::sound(&synth, text, Some(&v.name), 1.0).unwrap();
+            let len = stream.Size().unwrap() as u32;
+            let from = windows::Storage::Streams::DataReader::CreateDataReader(&stream.GetInputStreamAt(0).unwrap()).unwrap();
+            assert_eq!(from.LoadAsync(len).unwrap().join().unwrap(), len);
+            let mut wav = vec![0; len as usize];
+            from.ReadBytes(&mut wav).unwrap();
+            assert!(wav.starts_with(b"RIFF") && &wav[8..12] == b"WAVE", "{}", v.name);
+            let loud = wav[100..].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs()).max().unwrap();
+            assert!(loud > 1000, "{} is silent: {loud}", v.name);
+            if let Some(dir) = std::env::var_os("SHORUI_VOICES") {
+                std::fs::write(std::path::Path::new(&dir).join(format!("{} {}.wav", v.lang, v.name)), wav).unwrap();
+            }
+        }
     }
 }

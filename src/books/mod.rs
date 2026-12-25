@@ -278,6 +278,17 @@ impl Books {
         self.event(json!({"type": "say", "text": text}));
     }
 
+    /// This file was saved with something blacked out: the shelf doesn't keep its picture from before.
+    pub fn redacted(&self, path: &Path) {
+        if self.shared.library.forget_cover(path) {
+            let (s, path) = (self.shared.clone(), path.to_path_buf());
+            spawn(move || {
+                s.library.renew(&path, settings::now());
+                s.wish(Wish::Event(json!({"type": "shelf"})));
+            });
+        }
+    }
+
     /// Adds these books, and opens the last of them when `read`.
     pub fn add(&self, files: Vec<PathBuf>, read: bool) {
         let s = self.shared.clone();

@@ -168,6 +168,8 @@ struct DocView {
     crop: Option<Crop>,
     /// What is to be redacted is being marked.
     redact: Option<Redacting>,
+    /// Saved with something blacked out: the pictures kept of it are of the file before.
+    cut_for_good: bool,
     /// The fields of a form, and the one being filled in.
     forms: Forms,
     /// Pages known to have hidden edges, and whether all were asked about.
@@ -263,6 +265,7 @@ impl DocView {
             style: draw::Style::default(),
             crop: None,
             redact: None,
+            cut_for_good: false,
             forms: Forms::default(),
             cropped: HashSet::new(),
             asked_cropped: false,
@@ -2066,7 +2069,7 @@ impl App {
         self.toast = Some(Toast { text, until: now + if error || long { 6.0 } else { 2.0 }, error });
     }
 
-    fn drain(&mut self, now: f64) {
+    fn drain(&mut self, ctx: &egui::Context, now: f64) {
         let frame = self.frame;
         let dark = self.gens.night.load(Ordering::Relaxed);
         while let Ok(done) = self.aside_rx.try_recv() {
@@ -2178,6 +2181,7 @@ impl App {
                 Resp::Final { id } => {
                     if let Some(d) = self.doc_by_id(id) {
                         (d.can_undo, d.can_redo) = (false, false);
+                        d.cut_for_good = true;
                     }
                 }
                 Resp::SearchReading { id, stamp, page } => {
@@ -2293,6 +2297,12 @@ impl App {
                     let mut close = None;
                     // The start screen's picture is of the file before, perhaps with what was redacted.
                     self.covers.remove(&path);
+                    // The shelf has one too. Without a shelf there is nothing to look at.
+                    if self.doc_by_id(id).is_some_and(|d| std::mem::take(&mut d.cut_for_good))
+                        && crate::settings::folder().is_some_and(|f| f.join("books/shelf.json").is_file())
+                    {
+                        self.books(ctx).redacted(&path);
+                    }
                     if self.selftest.is_none() && self.docs.iter().any(|d| d.id == id && d.path != path) {
                         self.settings.remember(&path);
                         self.settings.save();
@@ -4994,7 +5004,9 @@ impl App {
                 words::sentences(&[
                     &count("Text, pictures, drawings, notes and form fields under {n} marks are taken out of the document.", d.redact.as_ref().map_or(0, |r| r.marks.len()), &[]),
                     tr("You can undo it until you save. After that nobody can bring it back."),
-                    tr("Only what is marked goes: the same words in other places, for example in an attachment, stay."),
+                    tr("Only what is marked goes: the same words in other places stay."),
+                    tr("Attached files and scripts are left out of the whole document, because they could hold them too."),
+                    tr("Two traces can stay: the gap is as wide as the words were, and the file's fonts can still list single letters of them."),
                     if d.forms.signed { tr("The digital signature is no longer valid then.") } else { "" },
                     if d.password.is_some() { tr("The saved file opens without its password.") } else { "" },
                 ])
@@ -5205,7 +5217,13 @@ impl App {
 
     /// One picture of each bar and question over the first page, to look at in every language.
     fn picture_bars(&mut self, ctx: &egui::Context) {
-        const ALL: [&str; 6] = ["drawing", "writing", "redact", "redact-question", "aloud", "crop"];
+        const ALL: [&str; 8] = ["drawing", "writing", "redact", "redact-question", "aloud", "crop", "form", "field"];
+        // Another width than the usual one, down to the narrowest there is.
+        let wide = std::env::var("SHORUI_SELFTEST_BARS").ok().and_then(|w| w.parse::<f32>().ok()).filter(|w| *w >= 560.0);
+        if let Some(w) = wide.filter(|w| (ctx.content_rect().width() - w).abs() > 2.0) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(w, 700.0)));
+            return ctx.request_repaint();
+        }
         ctx.request_repaint();
         let Some(boxes) = self.docs.get(self.active).filter(|d| !d.loading && d.complete).and_then(|d| Some(d.texts.get(&0)?.boxes.clone())) else { return };
         let Some(t) = &mut self.selftest else { return };
@@ -5232,7 +5250,16 @@ impl App {
             2 => vec![Action::Redact],
             3 => vec![Action::RedactNow],
             4 => vec![Action::RedactEnd, Action::Aloud(Ask::Start)],
-            _ => vec![Action::Aloud(Ask::Stop), Action::Crop(None)],
+            5 => vec![Action::Aloud(Ask::Stop), Action::Crop(None)],
+            // Its form fields, and the first of them being filled in.
+            6 => {
+                self.docs[self.active].crop = None;
+                vec![]
+            }
+            _ => {
+                let first = self.docs[self.active].forms.field(0, 0).cloned();
+                first.map(|f| Action::Field(0, f)).into_iter().collect()
+            }
         };
         self.apply(ctx, actions);
         if let (2, Some(r)) = (k, self.docs[self.active].redact.as_mut()) {
@@ -5676,7 +5703,7 @@ impl eframe::App for App {
 
     /// Before each `ui`, and in its place while the window is minimized.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.drain(ctx.input(|i| i.time));
+        self.drain(ctx, ctx.input(|i| i.time));
         self.aloud_poll(ctx);
         if self.selftest.is_none() {
             let gone = self.taskbar.refresh(&self.settings);
@@ -6807,6 +6834,21 @@ mod tests {
         b.say(Resp::Saved { id: 1, path: one });
         b.step(Vec::new());
         assert_eq!(b.app.covers.keys().collect::<Vec<_>>(), [&two]);
+
+        // The bookshelf's picture goes too, but only when something was blacked out.
+        use crate::books::library::{Entry, Library};
+        let dir = crate::settings::folder().unwrap().join("books");
+        let id = "ab".repeat(16);
+        Library::new(dir.clone()).change(|s| s.books.push(Entry { id: id.clone(), path: two.clone(), cover: true, ..Default::default() })).unwrap();
+        let picture = dir.join("covers").join(format!("{id}.jpg"));
+        std::fs::write(&picture, "picture").unwrap();
+        b.say(Resp::Saved { id: 2, path: two.clone() });
+        b.step(Vec::new());
+        assert!(picture.is_file());
+        b.say(Resp::Final { id: 2 });
+        b.say(Resp::Saved { id: 2, path: two });
+        b.step(Vec::new());
+        assert!(!picture.is_file());
     }
 
     /// What ends cropping, and what only takes the frame away.
@@ -6931,11 +6973,11 @@ mod tests {
         b.say(thumb(false));
         b.say(tile(false));
         b.say(Resp::Cover { path: "old.pdf".into(), night: false, tex: Some(tex.clone()), pages: 1 });
-        b.app.drain(0.0);
+        b.app.drain(&b.ctx.clone(), 0.0);
         assert!(b.app.docs[0].thumbs.is_empty() && b.app.docs[0].tiles.is_empty() && b.app.covers.is_empty());
         b.say(thumb(true));
         b.say(tile(true));
-        b.app.drain(0.0);
+        b.app.drain(&b.ctx.clone(), 0.0);
         assert!(b.app.docs[0].thumbs.len() == 1 && b.app.docs[0].tiles.len() == 1);
         b.app.set_night(false);
     }

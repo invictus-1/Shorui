@@ -760,6 +760,30 @@ impl Library {
         std::fs::read(self.file("covers", id, "jpg")?).ok()
     }
 
+    /// Something was blacked out in this file, so the shelf's picture of its first page goes at once. True if the shelf
+    /// has the file: then [`Library::renew`] is to come.
+    #[cfg(windows)]
+    pub fn forget_cover(&self, path: &Path) -> bool {
+        let of: Vec<_> = self.shelf().books.into_iter().filter(|b| same_file(&b.path, path)).collect();
+        of.iter().filter_map(|b| self.file("covers", &b.id, "jpg")).for_each(|f| drop(std::fs::remove_file(f)));
+        !of.is_empty()
+    }
+
+    /// The same file has other contents now: a new picture, and your place in it stays.
+    #[cfg(windows)]
+    pub fn renew(&self, path: &Path, now: u64) {
+        let of: Vec<_> = self.shelf().books.into_iter().filter(|b| same_file(&b.path, path)).collect();
+        let book = std::panic::catch_unwind(|| book::open(path)).ok().and_then(Result::ok);
+        // The old entries get it too. By it the shelf knows that it's still the same one.
+        let drawn: Vec<_> = of.iter().map(|b| (b.id.clone(), book.as_ref().is_some_and(|new| self.make_cover(&b.id, new)))).collect();
+        if drawn.iter().any(|d| !d.1) {
+            let _ = self.change(|s| s.books.iter_mut().for_each(|b| b.cover &= !drawn.iter().any(|(id, ok)| *id == b.id && !ok)));
+        }
+        if let Some(b) = of.iter().find(|b| !b.hidden).filter(|_| book.is_some()) {
+            self.add_all(std::slice::from_ref(&b.path), false, now);
+        }
+    }
+
     fn make_cover(&self, id: &str, b: &Book) -> bool {
         let Some(file) = self.file("covers", id, "jpg") else { return false };
         let picture = b.cover.as_ref().and_then(|c| b.source.get(c)).and_then(|f| shrink(&f.bytes));
@@ -963,6 +987,12 @@ fn tag_name(s: &str) -> Option<String> {
 }
 
 /// The same for the same contents: size, start and end, which hold a zip's list with checksums.
+#[cfg(windows)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    let plain = |p: &Path| files::absolute(p).to_string_lossy().to_lowercase();
+    plain(a) == plain(b)
+}
+
 fn id(path: &Path) -> Option<String> {
     const PIECE: u64 = 1 << 20;
     let mut f = files::open(path).ok()?;
