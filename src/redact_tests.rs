@@ -65,7 +65,7 @@ fn open(name: &str, bytes: &[u8]) -> Desk {
 
 /// Marks this on the first page, in points from the top-left corner.
 fn cut(d: &Desk, areas: &[[f32; 4]]) -> Vec<Resp> {
-    d.edit(Edit::Redact { marks: areas.iter().map(|a| (0, *a)).collect() })
+    d.edit(Edit::Redact { marks: areas.iter().map(|a| (0, *a)).collect(), keep_maker: false })
 }
 
 /// All of a file: as it is, and every stream unpacked.
@@ -386,7 +386,7 @@ fn a_file_with_a_password_is_cut_and_opens_without_it() {
     let (id, _) = pages::open(&file, Some("paper boat".into())).unwrap();
     let said = |id| pages::text(id, 0).unwrap().chars.iter().collect::<String>();
     assert_eq!(said(id).trim(), "page 1");
-    pages::edit(id, Edit::Redact { marks: vec![(0, [38.0, 78.0, 86.0, 106.0])] }, None).unwrap();
+    pages::edit(id, Edit::Redact { marks: vec![(0, [38.0, 78.0, 86.0, 106.0])], keep_maker: false }, None).unwrap();
     assert_eq!(said(id).trim(), "1");
     // Undone, it is locked as before, and cut again it isn't.
     pages::history(id, true).unwrap();
@@ -439,7 +439,7 @@ fn what_was_put_on_a_marked_place_goes_with_it() {
         Edit::Mark(Change::Add { page: 0, mark: Mark::Shape { shape: Shape::Rectangle, from: [300.0, 300.0], to: [360.0, 340.0], color, width: 2.0 } }),
         Edit::Crop { page: 0, frame: [20.0, 40.0, 390.0, 560.0], pages: vec![0] },
         // The word, and the edge of the first field, as they are seen now.
-        Edit::Redact { marks: vec![(0, [18.0, 40.0, 78.0, 66.0]), (0, [100.0, 105.0, 110.0, 115.0])] },
+        Edit::Redact { marks: vec![(0, [18.0, 40.0, 78.0, 66.0]), (0, [100.0, 105.0, 110.0, 115.0])], keep_maker: false },
     ];
     let mut all = vec![page_now(&d)];
     for e in edits {
@@ -484,7 +484,13 @@ fn files_for_another_program() {
             let all: Vec<(usize, char)> = t.chars.iter().enumerate().filter(|(_, c)| !matches!(c, ' ' | '\r' | '\n' | '\u{2}' | '\u{ad}' | '\u{fffe}')).map(|(k, c)| (k, low(*c))).collect();
             found.extend(all.windows(word.len()).filter(|w| w.iter().map(|l| l.1).eq(word.iter().copied())).map(|w| (w[0].0, w[word.len() - 1].0 + 1)));
         }
-        println!("{name}: {} places", found.len());
+        // Somebody would look for them with the search of the window.
+        let seen: usize = secret.lines().filter(|l| !l.is_empty()).map(|word| {
+            d.ask(Req::Search { id, query: word.into(), stamp: u64::MAX, case: false, whole: false });
+            let all = d.until(|r| matches!(r, Resp::SearchDone { .. }));
+            all.iter().map(|r| if let Resp::Hits { page: 0, hits, .. } = r { hits.len() } else { 0 }).sum::<usize>()
+        }).sum();
+        println!("{name}: {} places, the search finds {seen}", found.len());
         assert!(!found.is_empty(), "{name}: {:?}", t.chars.iter().collect::<String>());
         let go = |e: Edit| assert_eq!(failure(&d.edit(e)), None, "{name}");
         for (from, to) in &found {
@@ -508,7 +514,7 @@ fn files_for_another_program() {
         save_as(&d, &folder.join(format!("{name}.drawn.pdf")));
         let mut marks: Vec<_> = found.iter().flat_map(|(a, b)| line_rects(&t.boxes[*a..*b])).map(|r| (0, r)).collect();
         marks.extend(fields.iter().filter(|f| f.name == "secret").map(|f| (0, f.area)));
-        go(Edit::Redact { marks });
+        go(Edit::Redact { marks, keep_maker: false });
         // There and back once, as somebody would who isn't sure.
         step(&d, true);
         step(&d, false);
@@ -755,6 +761,35 @@ fn what_nobody_sees_is_looked_through_too() {
     proof(&d, "cut-unseen-saved.pdf", &["Zebra", "zebra", "nna_"], &["XYZ 11 22", "XYZ 33 44", "okapi-place", "example.com/okapi", "Picture of an okapi", "stays"]);
 }
 
+/// Who made a file stands in its details, in the same in XML, and in those of its pictures.
+#[test]
+fn who_made_it_is_left_out_unless_it_is_to_stay() {
+    const XML: &[u8] = b"<x:xmpmeta><rdf:RDF><rdf:Description xmp:CreatorTool='Quagga Writer'><dc:title><rdf:Alt><rdf:li xml:lang='x-default'>Okapi &amp; more</rdf:li></rdf:Alt></dc:title>\
+        <dc:creator><rdf:Seq><rdf:li>Quagga User</rdf:li></rdf:Seq></dc:creator><pdf:Producer>Quagga Printer</pdf:Producer><xmpMM:History><rdf:li stEvt:softwareAgent='Quagga Tool'/></xmpMM:History></rdf:Description></rdf:RDF></x:xmpmeta>";
+    let more = [
+        stream("/Type/Metadata/Subtype/XML", XML),
+        thing("<</Author(Quagga User)/Creator(Quagga Writer)/Producer(Quagga Printer)/Company(Quagga Works)/Subject(Gnu subject)/CreationDate(D:20260102)>>"),
+        stream("/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray/Metadata 9 0 R", b"x"),
+        stream("/Type/Metadata/Subtype/XML", b"<x>Quagga camera</x>"),
+    ];
+    for keep_maker in [false, true] {
+        // 6: about the file. 7: its details. 8 and 9: a picture and what is said about it.
+        let bytes = drawn(&["BT /F 20 Tf 40 500 Td (Zebra stays) Tj ET /I Do"], "/XObject<</I 8 0 R>>", "", "/Metadata 6 0 R", &more);
+        let bytes = moved(bytes);
+        let at = bytes.windows(8).rposition(|w| w == b"/Root 1 ").unwrap();
+        let mut bytes = bytes;
+        bytes.splice(at..at, "/Info 7 0 R".bytes());
+        let d = open("cut-maker.pdf", &bytes);
+        assert!(!pictures(&d.edit(Edit::Redact { marks: vec![(0, [38.0, 80.0, 98.0, 106.0])], keep_maker })));
+        let gone = ["Quagga User", "Quagga Writer", "Quagga Printer", "Quagga Works", "Quagga Tool", "Quagga camera"];
+        let stays = ["Gnu subject", "20260102", "Okapi", "stays"];
+        if keep_maker { proof(&d, "cut-maker-kept.pdf", &["Zebra"], &[&gone[..5], &stays].concat()) } else { proof(&d, "cut-maker-saved.pdf", &[&gone[..], &["Zebra"]].concat(), &stays) };
+        drop(d);
+    }
+    assert_eq!(xml_title(std::str::from_utf8(XML).unwrap()).as_deref(), Some("Okapi & more"));
+    assert_eq!(xml_title("<dc:title><rdf:Alt><rdf:li/></rdf:Alt></dc:title>"), None);
+}
+
 /// Cairo writes a word its font can't show as boxes, and the word itself after them, around nothing.
 #[test]
 fn words_around_nothing_go_with_the_drawing() {
@@ -805,13 +840,13 @@ fn wide_and_upright_fonts_are_counted_right() {
 #[test]
 fn damaged_and_strange_files_change_nothing() {
     // A page tree in a circle can't come from PDFium, and older parts of a file can't either.
-    assert_eq!(redact(b"no file".to_vec(), &BTreeMap::new(), &BTreeMap::new(), &[], &|_| None), Err(Fail::Refused("not read")));
+    assert_eq!(redact(b"no file".to_vec(), &BTreeMap::new(), &BTreeMap::new(), &[], &|_| None, false), Err(Fail::Refused("not read")));
     let good = drawn(&["n"], "", "", "", &[]);
     for cut in (0..good.len()).step_by(7) {
         // None of these may panic.
-        let _ = redact(good[..cut].to_vec(), &BTreeMap::from([(0, vec![[0.0, 0.0, 10.0, 10.0]])]), &BTreeMap::new(), &[], &|_| None);
+        let _ = redact(good[..cut].to_vec(), &BTreeMap::from([(0, vec![[0.0, 0.0, 10.0, 10.0]])]), &BTreeMap::new(), &[], &|_| None, false);
         let mut bad = good.clone();
         bad[cut] = bad[cut].wrapping_add(13);
-        let _ = redact(bad, &BTreeMap::from([(0, vec![[0.0, 0.0, 10.0, 10.0]])]), &BTreeMap::new(), &[], &|_| None);
+        let _ = redact(bad, &BTreeMap::from([(0, vec![[0.0, 0.0, 10.0, 10.0]])]), &BTreeMap::new(), &[], &|_| None, false);
     }
 }

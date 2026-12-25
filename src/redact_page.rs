@@ -16,6 +16,8 @@ pub struct Redacting {
     pub marks: Vec<(u32, [f32; 4])>,
     /// Text is marked by its lines, otherwise a frame is drawn.
     pub text: bool,
+    /// Who made the file is to stay in it.
+    pub keep_maker: bool,
     /// The frame being drawn: page, and where it was begun and is now.
     drag: Option<(u32, Vec2, Vec2)>,
 }

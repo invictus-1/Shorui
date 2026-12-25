@@ -5053,11 +5053,17 @@ impl App {
                 tr("If you fill it in, its digital signature is no longer valid. \"Save as\" keeps the signed file as it is.").to_string()
             };
             let mut choice = 0;
+            let mut maker = d.redact.as_ref().is_some_and(|r| !r.keep_maker);
             let modal = egui::Modal::new(Id::unique("change-it")).frame(theme::modal_frame()).show(ctx, |ui| {
                 ui.set_width(400.0);
                 ui.label(RichText::new(title).font(theme::title()));
                 ui.label(RichText::new(body).font(theme::body()).color(INK_MUTED));
                 ui.add_space(SPACE_3);
+                if redact {
+                    ui.checkbox(&mut maker, RichText::new(tr("Leave out who made the file")).font(theme::body()));
+                    ui.label(RichText::new(tr("The author's name and the programs' names go, the title stays. The PDF printer of Windows writes your Windows user name there.")).font(theme::body()).color(INK_MUTED));
+                    ui.add_space(SPACE_3);
+                }
                 ui.horizontal_wrapped(|ui| {
                     if !ready {
                         ui.disable();
@@ -5076,10 +5082,13 @@ impl App {
             if choice != 0 {
                 self.confirm = None;
             }
+            if let Some(r) = &mut d.redact {
+                r.keep_maker = !maker;
+            }
             let asked = if choice != 0 { self.asked_field.take() } else { None };
             if choice == 1 && redact {
                 if let Some(r) = d.redact.take() {
-                    d.edit(&self.req, Edit::Redact { marks: r.marks });
+                    d.edit(&self.req, Edit::Redact { marks: r.marks, keep_maker: r.keep_maker });
                 }
             } else if choice == 1 {
                 d.forms.agreed = true;
@@ -6031,7 +6040,7 @@ mod tests {
                 });
                 let nodes = out.platform_output.accesskit_update.take().map(|u| u.nodes).unwrap_or_default();
                 let middle = |at: egui::accesskit::Rect| pos2((at.x0 + at.x1) as f32 / 2.0, (at.y0 + at.y1) as f32 / 2.0);
-                let all = nodes.iter().filter(|(_, n)| n.role() == Role::Button).filter_map(|(_, n)| Some((n.label()?.to_string(), middle(n.bounds()?))));
+                let all = nodes.iter().filter(|(_, n)| matches!(n.role(), Role::Button | Role::CheckBox)).filter_map(|(_, n)| Some((n.label()?.to_string(), middle(n.bounds()?))));
                 let all: Vec<_> = all.collect();
                 found = if all.is_empty() { found } else { all };
                 out.drop_without_applying_deltas();
@@ -6837,9 +6846,16 @@ mod tests {
         };
         front(&mut b, "Cancel");
         assert!(b.app.confirm.is_none() && b.asks().is_empty() && marks(&b).is_some_and(|m| m == all));
+        // Who made the file goes, unless somebody takes the tick away. It is remembered as long as the marks are.
+        assert!(b.app.docs[0].redact.as_ref().is_some_and(|r| !r.keep_maker));
         b.act(Action::RedactNow);
+        front(&mut b, "Leave out who made the file");
+        front(&mut b, "Cancel");
+        assert!(b.app.docs[0].redact.as_ref().is_some_and(|r| r.keep_maker));
+        b.act(Action::RedactNow);
+        front(&mut b, "Leave out who made the file");
         front(&mut b, "Redact");
-        assert!(matches!(&b.asks()[..], [Req::Edit { edit: Edit::Redact { marks }, .. }] if *marks == all));
+        assert!(matches!(&b.asks()[..], [Req::Edit { edit: Edit::Redact { marks, keep_maker: false }, .. }] if *marks == all));
         assert!(b.app.docs[0].redact.is_none() && b.app.docs[0].unsaved());
         // Once it is saved there is no way back.
         b.edited(1);

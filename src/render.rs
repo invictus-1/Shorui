@@ -107,8 +107,8 @@ pub enum Edit {
     Mark(marks::Change),
     /// Fills in the field with this number and name.
     Fill { page: u32, index: c_int, name: String, value: forms::Value },
-    /// Takes what is in these places out of the document for good.
-    Redact { marks: Vec<(u32, [f32; 4])> },
+    /// Takes what is in these places out of the document for good, and who made it unless that is to stay.
+    Redact { marks: Vec<(u32, [f32; 4])>, keep_maker: bool },
 }
 
 /// For an `Edit` that means the pages as they are when its turn comes.
@@ -878,29 +878,113 @@ fn find(text: &PageText, job: &SearchJob) -> Vec<Found> {
     let query = &job.query;
     let norm = normalise(text.chars.iter().copied(), job.case);
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
-    let mut hits = Vec::new();
+    let mut found = Vec::new();
     let mut i = 0;
     while i + query.len() <= norm.len() {
         let matched = norm[i..i + query.len()].iter().map(|c| c.0).eq(query.iter().copied());
         let bounded = !job.whole
             || ((i == 0 || !is_word(norm[i - 1].0)) && norm.get(i + query.len()).is_none_or(|c| !is_word(c.0)));
         if matched && bounded {
-            let (a, b) = (norm[i].1, norm[i + query.len() - 1].1);
-            let rects = line_rects(&text.boxes[a..=b]);
-            if !rects.is_empty() {
-                hits.push(Found {
-                    rects,
-                    before: snippet(&text.chars[a.saturating_sub(48)..a], 48, true),
-                    matched: snippet(&text.chars[a..=b], 200, false),
-                    after: snippet(&text.chars[b + 1..(b + 49).min(text.chars.len())], 48, false),
-                });
-            }
+            found.push((norm[i].1, norm[i + query.len() - 1].1));
             i += query.len();
         } else {
             i += 1;
         }
     }
+    let wide = spaced(text, &norm, job);
+    if !wide.is_empty() {
+        found.extend(wide);
+        found.sort_unstable();
+        found.dedup_by(|b, a| b.0 <= a.1);
+    }
+    let mut hits = Vec::new();
+    for (a, b) in found {
+        let rects = line_rects(&text.boxes[a..=b]);
+        if !rects.is_empty() {
+            hits.push(Found {
+                rects,
+                before: snippet(&text.chars[a.saturating_sub(48)..a], 48, true),
+                matched: snippet(&text.chars[a..=b], 200, false),
+                after: snippet(&text.chars[b + 1..(b + 49).min(text.chars.len())], 48, false),
+            });
+        }
+    }
     hits
+}
+
+/// How far these two letters are apart along their line, measured by its height. None if they aren't on one line.
+fn apart(a: &[f32; 4], b: &[f32; 4]) -> Option<f32> {
+    let both = |k: usize| a[k + 2].min(b[k + 2]) - a[k].max(b[k]);
+    let size = |k: usize| (a[k + 2] - a[k]).min(b[k + 2] - b[k]);
+    let (wide, high) = (size(0), size(1));
+    if wide <= 0.0 || high <= 0.0 {
+        return None;
+    }
+    // Beside each other, or one below the other as in upright text.
+    if both(1) > 0.5 * high {
+        Some(-both(0) / high)
+    } else if both(0) > 0.5 * wide {
+        Some(-both(1) / wide)
+    } else {
+        None
+    }
+}
+
+/// Words set with wide gaps, "G e h e i m": in the text each letter is a word by itself then, or a few of them are.
+/// They are found by where the letters are: all gaps inside the word are alike and wider than usual, and no letter beside
+/// it is closer. So "an other" isn't "another", and "ab c de" has no "bcd". First and last letter, by their number.
+fn spaced(text: &PageText, norm: &[(char, usize)], job: &SearchJob) -> Vec<(usize, usize)> {
+    // Each letter, and whether a space is before it.
+    let letters = |all: &mut dyn Iterator<Item = (char, usize)>| {
+        let (mut out, mut space) = (Vec::new(), false);
+        for (c, at) in all {
+            if c == ' ' {
+                space = true;
+            } else {
+                out.push((c, at, std::mem::take(&mut space)));
+            }
+        }
+        out
+    };
+    let query = letters(&mut job.query.iter().map(|c| (*c, 0)));
+    let all = letters(&mut norm.iter().copied());
+    let n = query.len();
+    let mut out = Vec::new();
+    if n < 2 {
+        return out;
+    }
+    // Between this letter and the one before it, if both are on the same line.
+    let gap = |k: usize| {
+        let (a, b) = (all.get(k.checked_sub(1)?)?.1, all.get(k)?.1);
+        let line_end = text.chars[a..b].iter().any(|c| matches!(c, '\r' | '\n'));
+        if line_end { None } else { apart(&text.boxes[a], &text.boxes[b]) }
+    };
+    let mut i = 0;
+    while i + n <= all.len() {
+        let here = &all[i..i + n];
+        i += 1;
+        // A space that was asked for has to be there. One that wasn't is what this is about.
+        if !here.iter().zip(&query).all(|(a, q)| a.0 == q.0) || !(1..n).all(|k| here[k].2 || !query[k].2) || !(1..n).any(|k| here[k].2 && !query[k].2) {
+            continue;
+        }
+        let first = i - 1;
+        let Some(mut gaps) = (1..n).filter(|k| !query[*k].2).map(|k| gap(first + k)).collect::<Option<Vec<f32>>>() else { continue };
+        gaps.sort_unstable_by(f32::total_cmp);
+        let usual = gaps[gaps.len() / 2];
+        let (least, most) = (0.4 * usual - 0.03, 1.6 * usual + 0.05);
+        if !(0.06..2.0).contains(&usual) || gaps[0] < least || gaps[gaps.len() - 1] > most {
+            continue;
+        }
+        let beside = [first, first + n].map(|k| gap(k).map(|g| (g, all[if k == first { k - 1 } else { k }].0)));
+        // The gap to another word is only a little wider where only this one is set wide.
+        let goes_on = |g: f32| job.whole && g <= 1.3 * usual + 0.03;
+        if beside.iter().flatten().any(|(g, c)| (*g < least || goes_on(*g)) && (c.is_alphanumeric() || *c == '_')) {
+            continue;
+        }
+        out.push((here[0].1, here[n - 1].1));
+        i = first + n;
+    }
+    out
 }
 
 /// An existing annotation Shorui knows how to remove: where it is, and its note text if any.
@@ -1418,7 +1502,9 @@ impl Worker {
         let want_ocr = self.gens.ocr.load(Ordering::Relaxed);
         let Some((letters, checked)) = self.docs.get(&job.id).and_then(|d| d.letters.get(&job.next)) else { return false };
         let query: String = job.query.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
-        (*checked || !want_ocr) && !letters.contains(&query)
+        let close = |s: &str| s.chars().filter(|c| *c != ' ').collect::<String>();
+        // Letters with wide gaps have spaces between them: see `spaced`.
+        (*checked || !want_ocr) && !letters.contains(&query) && !close(letters).contains(&close(&query))
     }
 
     /// The text of a page opened only for a search doesn't push out the pages someone is looking at.
@@ -2155,7 +2241,7 @@ impl Worker {
                     Err(e) => ("", Err(e)),
                 }
             }
-            Edit::Redact { marks } => match self.redact(id, seen, marks) {
+            Edit::Redact { marks, keep_maker } => match self.redact(id, seen, marks, keep_maker) {
                 Ok((step, changed, pictures)) => {
                     said = (pictures > 0).then(|| words::sentences(&[tr("Redacted."), &count("{n} pages became pictures, because what is marked couldn't be cut out of them alone. Their text can't be selected any more.", pictures, &[])]));
                     (key("Redacted."), Ok((step, changed)))
@@ -3293,6 +3379,44 @@ pub mod tests {
         assert_eq!(hits("日本\r\nabc", "日本 abc", false), 1);
     }
 
+    /// Somebody who redacts relies on it: letters with wide gaps are the word too, and words beside each other aren't.
+    #[test]
+    fn find_knows_words_with_wide_gaps() {
+        // Letters 10 high and 6 wide. `_` moves on by 1.4, a space by 2.6, as in most fonts. PDFium says a space for both.
+        let page = |text: &str| {
+            let (mut x, mut chars, mut boxes) = (0.0, Vec::new(), Vec::new());
+            for c in text.chars() {
+                let wide = match c { '_' => 1.4, ' ' => 2.6, _ => 6.0 };
+                if !matches!((c, chars.last()), ('_' | ' ', Some(' '))) {
+                    chars.push(if c == '_' { ' ' } else { c });
+                    boxes.push(if c == '\r' || c == '\n' { [0.0; 4] } else { [x, 0.0, x + wide, 10.0] });
+                }
+                x += wide;
+            }
+            PageText { chars, boxes, ..page_of("") }
+        };
+        let hits = |text: &str, query: &str, whole: bool| {
+            let query = normalise(query.chars(), false).into_iter().map(|c| c.0).collect();
+            find(&page(text), &SearchJob { id: 0, query, stamp: 0, next: 0, case: false, whole, waiting: false }).iter().map(|f| f.matched.clone()).collect::<Vec<_>>()
+        };
+        let wide = "k_e_e_p_ _G_e_h_e_i_m_ _n_o_w";
+        assert_eq!(hits(wide, "geheim", false), ["G e h e i m"]);
+        assert_eq!(hits(wide, "geheim", true), ["G e h e i m"]);
+        assert_eq!(hits(wide, "Geheim now", true), ["G e h e i m n o w"]);
+        assert_eq!(hits(wide, "eheim", false).len(), 1);
+        assert_eq!(hits(wide, "eheim", true).len(), 0);
+        // Not over the gap between two words.
+        assert_eq!(hits(wide, "pgeheim", false).len(), 0);
+        // Set with real spaces, a wide word among others, beside the same word as usual, and names of two letters.
+        assert_eq!(hits("a G e h e i m b", "geheim", false).len(), 1);
+        assert_eq!(hits("the G_e_h_e_i_m of geheim", "geheim", true), ["G e h e i m", "geheim"]);
+        assert_eq!(hits("は 田 中 です", "田中", false).len(), 1);
+        // Words beside each other stay words.
+        for (text, query) in [("an other", "another"), ("ab c de", "bcd"), ("ab cd", "bc"), ("I am here", "iam"), ("go to a town", "toat"), ("日本 語", "日本語"), ("a\r\nb\r\nc", "abc")] {
+            assert_eq!(hits(text, query, false).len(), 0, "{text}");
+        }
+    }
+
     pub static EXTRACTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
     /// Every page is read once, however often it is searched, until the pages change.
@@ -3329,6 +3453,17 @@ pub mod tests {
         d.ask(Req::OcrEngine(Kind::Neural(0)));
         d.ask(Req::OcrEngine(Kind::Windows));
         assert_eq!(search("not there", false), (vec![], 99));
+    }
+
+    /// Also on a page that was read before, which is only opened again if it can have the word.
+    #[test]
+    fn find_knows_wide_words_the_second_time_too() {
+        let d = Desk::open(&testing::file("wide.pdf", &[Page::Text("Okapi"), Page::Text("Big Z e b r a here")], false, 0));
+        for _ in 0..2 {
+            d.ask(Req::Search { id: d.id, query: "Zebra".into(), stamp: u64::MAX, case: false, whole: false });
+            let all = d.until(|r| matches!(r, Resp::SearchDone { .. }));
+            assert_eq!(all.iter().filter_map(|r| if let Resp::Hits { page, hits, .. } = r { Some((*page, hits.len())) } else { None }).collect::<Vec<_>>(), [(1, 1)]);
+        }
     }
 
     /// Pages of text all stay open, and only the last few scans.
