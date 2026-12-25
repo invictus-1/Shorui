@@ -790,6 +790,29 @@ fn who_made_it_is_left_out_unless_it_is_to_stay() {
     assert_eq!(xml_title("<dc:title><rdf:Alt><rdf:li/></rdf:Alt></dc:title>"), None);
 }
 
+/// Notes say who wrote them, and answers to them say it again. The text people wrote stays, and so do the names of fields.
+#[test]
+fn who_wrote_a_note_is_left_out_with_who_made_the_file() {
+    let more = [
+        thing("<</Type/Annot/Subtype/Text/Rect[40 300 60 320]/T(Quagga User)/Contents(Okapi: ask Quagga User, not Quagga Users)/RC(<p>Okapi: ask Quagga User</p>)/Popup 7 0 R>>"),
+        thing("<</Type/Annot/Subtype/Popup/Rect[100 300 200 400]/T(Quagga User)/Parent 6 0 R>>"),
+        thing("<</Type/Annot/Subtype/Text/Rect[40 300 60 320]/IRT 6 0 R/T 11 0 R/State(Accepted)/StateModel(Review)/Contents(Accepted set by Quagga Boss)>>"),
+        thing("<</Type/Annot/Subtype/Highlight/Rect[40 200 90 220]/QuadPoints[40 220 90 220 40 200 90 200]/T<FEFF041604380440043004440430>/Contents<FEFF041604380440043004440430002C0020006F006B>/AAPL:AKExtras<</X(Quagga Apple)>>>>"),
+        thing("<</Type/Annot/Subtype/Widget/FT/Tx/T(Gnu field)/Rect[40 100 200 120]/F 4>>"),
+        thing("(Quagga Boss)"),
+    ];
+    for keep_maker in [false, true] {
+        let page = "/Annots[6 0 R 7 0 R 8 0 R 9 0 R 10 0 R<</Type/Annot/Subtype/Text/Rect[300 300 320 320]/T(Quagga Inline)/Contents(Gnu inline)>>]";
+        let d = open("cut-writers.pdf", &drawn(&["BT /F 20 Tf 40 500 Td (Zebra stays) Tj ET"], "", page, "/AcroForm<</Fields[10 0 R]>>", &more));
+        assert!(!pictures(&d.edit(Edit::Redact { marks: vec![(0, [38.0, 80.0, 98.0, 106.0])], keep_maker })));
+        let gone = ["Quagga User,", "Quagga Boss", "Quagga Inline", "Quagga Apple", "Жирафа"];
+        let stays = ["Okapi: ask", "Quagga Users", "Gnu field", "Gnu inline", "Accepted", ", ok", "stays"];
+        if keep_maker { proof(&d, "cut-writers-kept.pdf", &["Zebra"], &[&gone[..], &stays].concat()) } else { proof(&d, "cut-writers-saved.pdf", &[&gone[..], &["Zebra"]].concat(), &stays) };
+        drop(d);
+    }
+    assert_eq!([without("An answer, An", "An"), without("山田さん", "山田"), without("Ann An", "An")], [" answer, ", "さん", "Ann "]);
+}
+
 /// Cairo writes a word its font can't show as boxes, and the word itself after them, around nothing.
 #[test]
 fn words_around_nothing_go_with_the_drawing() {

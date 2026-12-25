@@ -670,6 +670,10 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
         #[cfg(windows)]
         "kindle" => {
             let e = lib.find(id).ok_or(tr("This book isn't on the shelf any more."))?;
+            // It would get the words that were just marked or cut.
+            if crate::unsaved::held(&e.path) {
+                return Err(tr(crate::unsaved::WHY).into());
+            }
             let to = super::kindle::find().into_iter().next().ok_or(tr(NO_KINDLE))?;
             s.send(&e, &to).inspect_err(no_copy)
         }
@@ -809,6 +813,10 @@ mod tests {
         assert_eq!(api(&s, "convert", &json!({"ids": ids})).unwrap()["changed"], true);
         assert_eq!(api(&s, "convert", &json!({"ids": [&ids[0]]})).unwrap(), Value::Null);
         assert_eq!(api(&s, "convert", &json!({"ids": ids, "anyway": true})).unwrap(), Value::Null);
+        // One that is open in a tab with something not saved yet stays here, whether a Kindle is there or not.
+        let mut signs = crate::unsaved::Signs::default();
+        signs.set([s.library.find(&ids[0]).unwrap().path.as_path()].into_iter());
+        assert_eq!(api(&s, "kindle", &json!({"id": ids[0]})).unwrap_err(), tr(crate::unsaved::WHY));
         let _ = std::fs::remove_dir_all(dir);
     }
 

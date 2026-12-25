@@ -1657,6 +1657,7 @@ impl Work<'_> {
     /// Leaves out who made the file and with what. Of its details only those stay that are known to say something else:
     /// some programs add a company, or who saved it last. The second copy of them, in XML, goes whole, with its history.
     fn makers(&mut self) {
+        self.writers();
         const STAYS: [&[u8]; 6] = [b"Title", b"Subject", b"Keywords", b"CreationDate", b"ModDate", b"Trapped"];
         let mut info = self.f.dict(&self.f.trailer, "Info").cloned().unwrap_or(Dict(Vec::new()));
         info.0.retain(|(k, _)| STAYS.contains(&k.as_slice()));
@@ -1664,8 +1665,7 @@ impl Work<'_> {
             && let Some(xml) = self.f.dict(&self.f.trailer, "Root").and_then(|d| self.f.get(d, "Metadata")).and_then(|o| self.f.plain(o))
             && let Some(title) = xml_title(&String::from_utf8_lossy(&xml))
         {
-            let wide = if title.is_ascii() { title.into_bytes() } else { [0xFEFF].into_iter().chain(title.encode_utf16()).flat_map(u16::to_be_bytes).collect() };
-            info.set("Title", Obj::Str(wide));
+            info.set("Title", Obj::Str(wide(&title)));
         }
         let info = self.f.add(Obj::Dict(info));
         self.f.trailer.set("Info", Obj::Ref(info));
@@ -1682,6 +1682,62 @@ impl Work<'_> {
             }
         }
         self.f.all.values_mut().for_each(|o| strike(o, &about));
+    }
+
+    /// Leaves out who wrote the notes, also where other notes repeat it: Acrobat answers with "Accepted set by" and the
+    /// name. What stands on the page itself stays, for it is there to be marked.
+    fn writers(&mut self) {
+        // The name of a form's field is kept in the same place, and is needed.
+        let note = |d: &Dict| d.get("Rect").is_some() && d.get("Subtype").is_some() && !d.is("Subtype", "Widget");
+        fn each(o: &mut Obj, to: &mut dyn FnMut(&mut Dict)) {
+            match o {
+                Obj::Arr(a) => a.iter_mut().for_each(|o| each(o, to)),
+                Obj::Dict(d) | Obj::Stream(d, _) => {
+                    to(d);
+                    d.0.iter_mut().for_each(|(_, o)| each(o, to));
+                }
+                _ => {}
+            }
+        }
+        // Texts can be objects of their own.
+        let texts: HashMap<u32, String> = self.f.all.iter().filter_map(|(n, o)| if let Obj::Str(s) = o { Some((*n, text(s))) } else { None }).collect();
+        let said = |o: Option<&Obj>| match o {
+            Some(Obj::Str(s)) => text(s),
+            Some(Obj::Ref(n)) => texts.get(n).cloned().unwrap_or_default(),
+            _ => String::new(),
+        };
+        let mut names = Vec::new();
+        self.f.all.values_mut().for_each(|o| each(o, &mut |d| {
+            if note(d) {
+                names.push(said(d.get("T")).trim().to_string());
+                // Apple's programs keep a second copy of the note there.
+                d.strip(&["T", "AAPL:AKExtras"]);
+            }
+        }));
+        names.retain(|n| !n.is_empty());
+        names.sort_by_key(|n| std::cmp::Reverse(n.len()));
+        names.dedup();
+        self.f.all.values_mut().for_each(|o| each(o, &mut |d| {
+            if !note(d) || d.is("Subtype", "FreeText") {
+                return;
+            }
+            if d.get("StateModel").is_some() {
+                d.strip(&["Contents", "RC", "Subj"]);
+            }
+            for key in ["Contents", "Subj"] {
+                let was = said(d.get(key));
+                let now = names.iter().fold(was.clone(), |s, n| without(&s, n));
+                if now != was {
+                    d.set(key, Obj::Str(wide(&now)));
+                    d.strip(&["RC"]);
+                }
+            }
+            // The same text once more, with its look. As an object of its own it can't be searched here.
+            let rich = said(d.get("RC")).replace("&amp;", "&");
+            if names.iter().any(|n| without(&rich, n) != rich) || !names.is_empty() && rich.is_empty() {
+                d.strip(&["RC"]);
+            }
+        }));
     }
 
     /// What nobody sees can say the same words anywhere in the file: where a link goes, the name of the place it jumps
@@ -1824,6 +1880,27 @@ impl Said {
             self.0.iter().any(|(_, s)| t.contains(s.as_str()))
         })
     }
+}
+
+/// A text as a PDF keeps it.
+fn wide(s: &str) -> Vec<u8> {
+    if s.is_ascii() { s.as_bytes().to_vec() } else { [0xFEFF].into_iter().chain(s.encode_utf16()).flat_map(u16::to_be_bytes).collect() }
+}
+
+/// Without this name, where it stands by itself: "An" isn't taken out of "Answer".
+fn without(s: &str, name: &str) -> String {
+    let part = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() && c < '\u{2E80}');
+    let (mut out, mut rest) = (String::with_capacity(s.len()), s);
+    while let Some(at) = rest.find(name) {
+        let (before, after) = (&rest[..at], &rest[at + name.len()..]);
+        let last = before.chars().next_back().or(out.chars().next_back());
+        out += before;
+        if part(last) && part(name.chars().next()) || part(after.chars().next()) && part(name.chars().next_back()) {
+            out += name;
+        }
+        rest = after;
+    }
+    out + rest
 }
 
 /// Only letters and numbers, small.

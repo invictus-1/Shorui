@@ -25,6 +25,7 @@ mod taskbar;
 #[cfg(test)]
 mod testing;
 mod theme;
+mod unsaved;
 mod updates;
 mod window;
 mod words;

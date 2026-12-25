@@ -17,6 +17,7 @@ use egui::{
 use crate::{
     books::{self, Books, Wish},
     convert::{self, window::Window as Converter},
+    unsaved::Signs,
     crop::{self, Crop, Scope},
     draw::{self, Do, Drawing, Hand, Tool},
     fill_in::{self, Forms},
@@ -1321,6 +1322,8 @@ pub struct App {
     aloud: Aloud,
     taskbar: crate::taskbar::Taskbar,
     converter: Converter,
+    /// Tells every open Shorui which files have changes that are only here.
+    signs: Signs,
 }
 
 /// Where `ForWindows` copies from, and what became of it.
@@ -1479,6 +1482,7 @@ impl App {
             aloud: Aloud::default(),
             taskbar: Default::default(),
             converter: Converter::start_with(),
+            signs: Signs::default(),
         };
         // Books was in front last time, and nothing else was asked for.
         app.books_open = app.selftest.is_none() && app.settings.books && (launch.restored || launch.files.is_empty());
@@ -5062,7 +5066,7 @@ impl App {
                 ui.add_space(SPACE_3);
                 if redact {
                     ui.checkbox(&mut maker, RichText::new(tr("Leave out who made the file")).font(theme::body()));
-                    ui.label(RichText::new(tr("The author's name and the programs' names go, the title stays. The PDF printer of Windows writes your Windows user name there.")).font(theme::body()).color(INK_MUTED));
+                    ui.label(RichText::new(tr("The names of the author, of the programs and of who wrote the notes go, the title stays. The PDF printer of Windows writes your Windows user name there.")).font(theme::body()).color(INK_MUTED));
                     ui.add_space(SPACE_3);
                 }
                 ui.horizontal_wrapped(|ui| {
@@ -5887,7 +5891,7 @@ impl eframe::App for App {
         self.flush_thumbs();
         self.poll_update(&ctx, now);
         self.poll_download(now);
-        self.converter.unsaved = self.docs.iter().filter(|d| d.unsaved() || d.only_marked()).map(|d| d.path.clone()).collect();
+        self.signs.set(self.docs.iter().filter(|d| d.unsaved() || d.only_marked()).map(|d| d.path.as_path()));
         if let Some(text) = self.converter.poll(&ctx) {
             self.say(text, false, now);
         }
@@ -6905,11 +6909,12 @@ mod tests {
         assert_eq!(now(&b), (false, false, true));
         b.asks();
         // A pull marks, and draws nothing.
-        assert!(b.app.converter.unsaved.is_empty());
+        let held = |b: &Bench| crate::unsaved::held(&b.app.docs[0].path);
+        assert!(!held(&b));
         b.pull(pos2(620.0, 350.0), pos2(720.0, 500.0));
         assert!(b.asks().is_empty() && b.app.docs[0].only_marked());
         b.step(Vec::new());
-        assert_eq!(b.app.converter.unsaved, [b.app.docs[0].path.clone()]);
+        assert!(held(&b));
         b.act(Action::Crop(None));
         assert_eq!(now(&b), (false, true, false));
         b.act(Action::Redact);
