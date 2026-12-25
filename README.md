@@ -98,6 +98,7 @@ The Android app is in `android`, and `android\build.ps1` builds it. What it need
 - Night reading (N) draws pages light on dark, keeping their colours. Photographs stay as they are.
 - Reading aloud (Ctrl+Shift+U) with the voices Windows has, from the selected text or the page you're looking at. The sentence is marked and the page follows. Pause, go a sentence on or back, and choose speed and voice. PDFs and books, not comics.
 - Presentation mode (F5): full screen, one page at a time; arrows, Space, a click or the wheel move on, Esc leaves.
+- A Japanese dictionary: select a word, right-click it and choose Look up. A card shows how it's read, what kind of word it is and what it means in English, also for forms like 食べた. Download it once in Settings (13 MB); after that it works offline (see below).
 - Scanned PDFs: pages with no text are read with OCR, so find, select, copy and annotations work on them too. An optional neural engine reads poor scans much better (see below).
 - Password-protected PDFs. Drop files on the window to open them.
 - PDFs opened from Explorer become tabs in the window that is already open. Starting Shorui without a file opens another window, for reading side by side.
@@ -145,7 +146,7 @@ The Android app is in `android`, and `android\build.ps1` builds it. What it need
 - Undo and redo for every page edit, annotation, form entry and redaction.
 - Save, save as, and print. Saving writes a complete copy first and then swaps it in, so a crash or power cut never leaves half a PDF. If another program changed the file meanwhile, Shorui tells you instead of overwriting it. Quitting with unsaved changes offers to save them all.
 
-**Settings** (the gear button, or Ctrl+,): zoom on open, session restore, thumbnails, the OCR engine, highlight colour, updates, problems and an about page. `shorui.exe --settings` opens it directly.
+**Settings** (the gear button, or Ctrl+,): zoom on open, session restore, thumbnails, the OCR engine, the Japanese dictionary, highlight colour, updates, problems and an about page. `shorui.exe --settings` opens it directly.
 
 ## Shortcuts
 
@@ -188,6 +189,7 @@ Shorui has no account and no telemetry. It makes two kinds of network request, b
 
 - The update check: one call to GitHub's public API for this repository's latest release. It runs when you press "Check for updates" and, unless you turn it off in Settings, at most twice a day when the app starts. If a newer version exists, a pop-up offers **Update now**, which downloads its installer, checks its SHA-256 and its signature, and runs it once your changes are saved, or **Later**, which puts it off until the next day. A version found is remembered, so the offer comes back on later starts until it is installed; until then a dot on the Settings button shows it is waiting.
 - The neural OCR engine, only if you choose it in Settings: a one-time download of its files from this repository's releases.
+- The Japanese dictionary, only if you choose it in Settings: a one-time download, from the same place. The words you look up stay on this PC.
 
 Your documents and the text read from them never leave your PC.
 
@@ -217,6 +219,12 @@ There are two engines, chosen under Settings, Scanned pages:
 - **Neural**: PaddleOCR's PP-OCRv5 "mobile" detection and recognition models, run by ONNX Runtime. It finds each line of text, reads it straight even when the page is skewed, and gives every character its own box, so selections are exact. It runs on the graphics card through DirectML when there is a DirectX 12 one, and on the processor otherwise. Language packs: Latin (English and about 30 European languages), Chinese and Japanese (which also reads English), Korean (also English) and Cyrillic (Russian, Ukrainian, Bulgarian, Serbian and others, also English). A large pack for Chinese and Japanese reads poor scans better, and needs about 3 GB of memory while it runs on the processor.
 
 The neural engine is not part of the installer. Choosing it downloads it once from this repository's releases [`ocr-models-1`](https://github.com/invictus-1/Shorui/releases/tag/ocr-models-1) and [`ocr-models-2`](https://github.com/invictus-1/Shorui/releases/tag/ocr-models-2): 20 MB for the shared runtime, and 7 MB for Latin, 14 MB for Chinese and Japanese, 8 MB for Korean, 8 MB for Cyrillic, 149 MB for the large pack. What is there already isn't fetched again. Each download is checked against a SHA-256 hash built into Shorui and thrown away if it doesn't match. ONNX Runtime's telemetry is switched off. "Remove the downloaded engines" in Settings checks each installed file against the release inventory. Files still in use (the engine was running) go the next time Shorui opens. Unrecognized files stay.
+
+### The Japanese dictionary
+
+Look up finds the longest word at the beginning of what is selected, since Japanese has no spaces, and takes endings off by rule: 食べませんでした leads to 食べる, 高くない to 高い. A result counts only if its kind of word can have that ending. Up to six entries are shown, common words first.
+
+The words come from [JMdict/EDICT](https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project). This package uses the JMdict/EDICT dictionary files. These files are the property of the [Electronic Dictionary Research and Development Group](https://www.edrdg.org/), and are used in conformance with the Group's [licence](https://www.edrdg.org/edrdg/licence.html) (Creative Commons Attribution-ShareAlike 4.0). `tools/dictionary-pack.py` turns the list into the compact file Shorui downloads from the release `ocr-models-2`: 13 MB, which take about as much memory once a word has been looked up. It is checked, kept and removed like the packs for the neural engine.
 
 Measured on a test set of five deliberately bad scans (JPEG, noise, blur, up to 2° of skew, 105 to 150 dpi), share of characters read correctly:
 
@@ -266,7 +274,7 @@ Run after the installer's script, it makes `dist\Shorui-Portable-<version>.zip`:
 - Undo keeps cheap inverse steps where it can (rotate, crop, move, add a blank page, add annotation). The others (delete, insert, fill in, redact) keep a copy of the document, but parts that are the same in several copies are kept once.
 - Printing draws each page straight onto the printer's device context, so output is vector, not a scaled bitmap.
 
-`src/app.rs` is the UI and view state, `src/crop.rs` the frame for cropping, `src/draw.rs` and `src/marks.rs` the drawing, `src/fill_in.rs` and `src/render_forms.rs` the forms, `src/redact_page.rs`, `src/redact.rs` and `src/pdf_file.rs` the redaction, `src/snapshots.rs` what undo keeps. `src/settings.rs` holds preferences, `src/updates.rs` the update check, `src/single.rs` the hand-over of files to the open window, `src/unsaved.rs` the sign for files with changes, `src/print.rs` the printing, `src/place.rs` where everything is kept, `src/taskbar.rs` the list on the taskbar icon, `src/aloud.rs` the reading aloud, `src/night.rs` the night colours, `src/ocr.rs` the OCR thread, the Windows engine and the cache, `src/neural.rs` the neural engine and its download. `problems/` keeps the list of what went wrong. `src/books/` reads books and serves them to the page in `ui/`, which is the shelf and the reader. `src/theme.rs` holds the design tokens from the Shorui design system.
+`src/app.rs` is the UI and view state, `src/crop.rs` the frame for cropping, `src/draw.rs` and `src/marks.rs` the drawing, `src/fill_in.rs` and `src/render_forms.rs` the forms, `src/redact_page.rs`, `src/redact.rs` and `src/pdf_file.rs` the redaction, `src/snapshots.rs` what undo keeps. `src/settings.rs` holds preferences, `src/updates.rs` the update check, `src/single.rs` the hand-over of files to the open window, `src/unsaved.rs` the sign for files with changes, `src/print.rs` the printing, `src/place.rs` where everything is kept, `src/taskbar.rs` the list on the taskbar icon, `src/aloud.rs` the reading aloud, `src/night.rs` the night colours, `src/ocr.rs` the OCR thread, the Windows engine and the cache, `src/neural.rs` the neural engine and the downloads, `src/dictionary.rs` and `src/app/lookup.rs` the Japanese dictionary. `problems/` keeps the list of what went wrong. `src/books/` reads books and serves them to the page in `ui/`, which is the shelf and the reader. `src/theme.rs` holds the design tokens from the Shorui design system.
 
 ## Measuring
 

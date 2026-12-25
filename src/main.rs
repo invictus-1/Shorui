@@ -7,6 +7,7 @@ mod columns;
 mod books;
 mod convert;
 mod crop;
+mod dictionary;
 mod draw;
 mod fill_in;
 mod menu;

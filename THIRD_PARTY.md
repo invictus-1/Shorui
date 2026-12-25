@@ -17,3 +17,11 @@ The optional neural OCR engine is downloaded only when you choose it, from the r
 | **ONNX Runtime** (Microsoft) | MIT |
 | **DirectML** (Microsoft) | DirectML licence terms |
 | **PP-OCRv5** models by [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR), converted to ONNX | Apache-2.0 |
+
+The optional Japanese dictionary is downloaded only when you choose it, from the release [ocr-models-2](https://github.com/invictus-1/Shorui/releases/tag/ocr-models-2). Its notice is in the download:
+
+| Component | Licence |
+| --- | --- |
+| **[JMdict/EDICT](https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project)**, put into a compact form by `tools/dictionary-pack.py` | CC BY-SA 4.0 |
+
+This package uses the JMdict/EDICT dictionary files. These files are the property of the [Electronic Dictionary Research and Development Group](https://www.edrdg.org/), and are used in conformance with the Group's [licence](https://www.edrdg.org/edrdg/licence.html). The compact form is under the same licence, [Creative Commons Attribution-ShareAlike 4.0](https://creativecommons.org/licenses/by-sa/4.0/).

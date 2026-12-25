@@ -104,6 +104,14 @@ pub const LARGE: Pack = Pack {
     bytes: 155632309,
     release: SECOND,
 };
+/// The Japanese dictionary, made by `tools/dictionary-pack.py`. It has a folder of its own (`dictionary.rs`).
+const DICTIONARY: Pack = Pack {
+    file: "shorui-dictionary-ja-1.zip",
+    sha256: "81263eaf026933f517904e0cb24678f483d2cb64e81fc8383c51e2c18fbe2f89",
+    bytes: 12824789,
+    release: SECOND,
+};
+pub const DICTIONARY_FILE: &str = "jmdict.bin";
 const FIRST: &str = "ocr-models-1";
 const SECOND: &str = "ocr-models-2";
 
@@ -238,9 +246,28 @@ pub fn download_size(kind: Kind) -> u64 {
     packs(kind).into_iter().filter(|p| !pack_whole(&dir(), p)).map(|p| p.bytes).sum()
 }
 
+pub fn has_dictionary(dir: &Path) -> bool {
+    pack_whole(dir, &DICTIONARY)
+}
+
+/// Bytes to download for it.
+pub fn dictionary_size() -> u64 {
+    DICTIONARY.bytes
+}
+
+pub fn dictionary_sum() -> &'static str {
+    crate::cache_guard::MODELS.iter().find(|m| m.0 == DICTIONARY.file && m.1 == DICTIONARY_FILE).map_or("", |m| m.3)
+}
+
+#[cfg(test)]
+pub fn dictionary_file_size() -> u64 {
+    crate::cache_guard::MODELS.iter().find(|m| m.1 == DICTIONARY_FILE).unwrap().2
+}
+
 pub enum Progress {
     Bytes { done: u64, total: u64 },
     Done(Kind),
+    Dictionary,
     Failed(String),
 }
 
@@ -329,6 +356,70 @@ pub fn install(kind: Kind, tx: std::sync::mpsc::Sender<Progress>, ctx: egui::Con
     });
 }
 
+/// The same for the dictionary. A damaged one there gives way to it.
+pub fn install_dictionary(dir: PathBuf, tx: std::sync::mpsc::Sender<Progress>, ctx: egui::Context) {
+    std::thread::spawn(move || {
+        let result = dictionary_into(&dir, std::env::var("SHORUI_OCR_URL").ok().as_deref(), &tx, &ctx);
+        let _ = tx.send(result.map_or_else(Progress::Failed, |()| Progress::Dictionary));
+        ctx.request_repaint();
+    });
+}
+
+fn dictionary_into(dir: &Path, from: Option<&str>, tx: &std::sync::mpsc::Sender<Progress>, ctx: &egui::Context) -> Result<(), String> {
+    crate::cache_guard::clear_damaged(dir, DICTIONARY.file);
+    fetch(dir, from, vec![&DICTIONARY], [Problem::DictionaryDownload, Problem::DictionaryDamaged, Problem::DictionarySave], tx, ctx).map_err(|why| {
+        // These name the other folder.
+        if crate::words::is(&why, "There is a different file in the OCR folder. Check it before trying again.") {
+            tr("There is a different file in the dictionary folder. Check it before trying again.").into()
+        } else if crate::words::is(&why, "Close Shorui and open it again to finish removing the previous engine.") {
+            tr("Close Shorui and open it again to finish removing the dictionary.").into()
+        } else {
+            why
+        }
+    })
+}
+
+#[test]
+fn a_dictionary_that_cant_be_had_leaves_nothing() {
+    let dir = crate::testing::folder().join("dictionary-fails");
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let empty = crate::testing::folder().join("no-packs");
+    let from = format!("file:///{}/", empty.display().to_string().replace('\\', "/"));
+    assert!(dictionary_into(&dir, Some(&from), &tx, &egui::Context::default()).is_err());
+    // Another file under its name, as long as ours: that is refused as a download.
+    std::fs::create_dir_all(&empty).unwrap();
+    std::fs::write(empty.join(DICTIONARY.file), vec![0; DICTIONARY.bytes as usize]).unwrap();
+    let why = dictionary_into(&dir, Some(&from), &tx, &egui::Context::default()).unwrap_err();
+    assert!(why.contains("checksum"), "{why}");
+    assert!(!has_dictionary(&dir) && !dir.join(DICTIONARY_FILE).exists());
+}
+
+/// With the real pack, in the folder SHORUI_PACKS, and what is in it, in SHORUI_DICTIONARY: fetched over a damaged one, used, and taken away.
+#[test]
+#[ignore = "needs the pack"]
+fn the_dictionary_comes_and_goes() {
+    let from = format!("file:///{}/", std::env::var("SHORUI_PACKS").unwrap().replace('\\', "/"));
+    let dir = crate::testing::folder().join("dictionary-real");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(DICTIONARY_FILE), vec![7; dictionary_file_size() as usize]).unwrap();
+    let real = PathBuf::from(std::env::var("SHORUI_DICTIONARY").unwrap());
+    std::fs::copy(real.join("JMDICT-LICENCE.txt"), dir.join("JMDICT-LICENCE.txt")).unwrap();
+    std::fs::write(dir.join(format!("{}.ok", DICTIONARY.file)), DICTIONARY.sha256).unwrap();
+    let shelf = crate::dictionary::Shelf::new(dir.clone(), None);
+    assert!(shelf.look("食べた").is_err() && shelf.damaged());
+    let (tx, _rx) = std::sync::mpsc::channel();
+    dictionary_into(&dir, Some(&from), &tx, &egui::Context::default()).unwrap();
+    shelf.renew();
+    assert_eq!(shelf.look("食べた").unwrap().entries[0].heading(), "食べる");
+    // Once more: it is there, so nothing is fetched.
+    dictionary_into(&dir, Some("file:///nowhere/"), &tx, &egui::Context::default()).unwrap();
+    assert!(remove_dictionary(&dir));
+    shelf.renew();
+    assert!(!shelf.ready() && !shelf.damaged() && shelf.look("食べた").is_err());
+    let left: Vec<_> = std::fs::read_dir(&dir).map(|d| d.flatten().map(|f| f.file_name()).collect()).unwrap_or_default();
+    assert!(!left.iter().any(|f| f.to_string_lossy().contains("jmdict") || f.to_string_lossy().contains("LICENCE")), "{left:?}");
+}
+
 /// What there is to say when curl ended with this. 22: the server answered, but with an error, as when a file isn't there.
 fn why_not(code: Option<i32>) -> &'static str {
     if code == Some(22) { tr("The server doesn't have this file right now. Try again later.") } else { tr("The download failed. Check the connection and try again.") }
@@ -342,7 +433,13 @@ fn a_file_the_server_lacks_is_not_the_connection() {
 
 /// `from`: another address than the releases, for tests.
 fn install_into(dir: &Path, from: Option<&str>, kind: Kind, tx: &std::sync::mpsc::Sender<Progress>, ctx: &egui::Context) -> Result<(), String> {
-    let unsaved = |e: &std::io::Error| note(Problem::ReaderSave, e);
+    fetch(dir, from, packs(kind), [Problem::ReaderDownload, Problem::ReaderDamaged, Problem::ReaderSave], tx, ctx)
+}
+
+/// `problems`: what is noted when the download stops, is damaged, or can't be saved.
+fn fetch(dir: &Path, from: Option<&str>, packs: Vec<&'static Pack>, problems: [Problem; 3], tx: &std::sync::mpsc::Sender<Progress>, ctx: &egui::Context) -> Result<(), String> {
+    let [stopped, damaged, unsaved] = problems;
+    let unsaved = |e: &std::io::Error| note(unsaved, e);
     std::fs::create_dir_all(dir)
         .inspect_err(unsaved)
         .map_err(|e| fill("Can't create {folder}. {why}", &[("folder", &dir.display()), ("why", &e)]))?;
@@ -352,7 +449,7 @@ fn install_into(dir: &Path, from: Option<&str>, kind: Kind, tx: &std::sync::mpsc
     if !matches!(dir.join("shorui-ocr.pending").try_exists(), Ok(false)) {
         return Err(tr("Close Shorui and open it again to finish removing the previous engine.").into());
     }
-    let missing: Vec<&Pack> = packs(kind).into_iter().filter(|p| !pack_whole(dir, p)).collect();
+    let missing: Vec<&Pack> = packs.into_iter().filter(|p| !pack_whole(dir, p)).collect();
     let total: u64 = missing.iter().map(|p| p.bytes).sum();
     let mut before = 0;
     for p in missing {
@@ -383,11 +480,11 @@ fn install_into(dir: &Path, from: Option<&str>, kind: Kind, tx: &std::sync::mpsc
         drop(pipe);
         let end = child.wait();
         if !end.as_ref().is_ok_and(|s| s.success()) || !result {
-            note(Problem::ReaderDownload, Detail::None);
+            note(stopped, Detail::None);
             return Err(why_not(end.ok().and_then(|s| s.code())).into());
         }
         if bytes.len() as u64 != p.bytes || format!("{:x}", Sha256::digest(&bytes)) != p.sha256 {
-            note(Problem::ReaderDamaged, Detail::None);
+            note(damaged, Detail::None);
             return Err(tr("The download didn't match its checksum.").into());
         }
         let zip = crate::books::zip::Zip::of(std::io::Cursor::new(bytes)).ok_or(tr("Can't read the download."))?;
@@ -484,9 +581,18 @@ pub fn remove() -> bool {
     crate::cache_guard::engines(&dir(), true)
 }
 
+/// The same for the dictionary.
+pub fn remove_dictionary(dir: &Path) -> bool {
+    crate::cache_guard::engines(dir, true)
+}
+
 pub fn finish_removal() {
-    let folder = dir();
-    let Ok(_held) = crate::cache_guard::hold_chain(&folder) else {
+    finish_removal_in(&dir());
+    finish_removal_in(crate::dictionary::shelf().dir());
+}
+
+fn finish_removal_in(folder: &Path) {
+    let Ok(_held) = crate::cache_guard::hold_chain(folder) else {
         return;
     };
     let flag = folder.join("shorui-ocr.pending");
@@ -498,7 +604,7 @@ pub fn finish_removal() {
         .is_ok_and(|m| m.is_file() && m.file_attributes() & 0x400 == 0 && m.len() < 100)
         && std::fs::read(flag).is_ok_and(|b| crate::cache_guard::pending_note(&b))
     {
-        remove();
+        crate::cache_guard::engines(folder, true);
     }
 }
 

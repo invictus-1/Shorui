@@ -155,7 +155,7 @@ pub fn ordinary_folder(path: &Path) -> bool {
 }
 
 pub fn data_folders(data: &Path) -> bool {
-    ordinary_folder(data) && [LIST, NOTES, "ocr-cache", "ocr", "webview"].iter().all(|d| ordinary_folder(&data.join(d)))
+    ordinary_folder(data) && [LIST, NOTES, "ocr-cache", "ocr", "dictionary", "webview"].iter().all(|d| ordinary_folder(&data.join(d)))
 }
 
 #[test]
@@ -231,7 +231,7 @@ fn forget_problems(data: &Path, _admin: bool) -> bool {
 }
 
 /// Takes away what Shorui kept in `data` (`%LOCALAPPDATA%\Shorui`): the list of problems, text read from scans,
-/// the neural engine, and what WebView2 kept. In either mode stop before entering a redirected folder. Says what had to stay, or nothing.
+/// the neural engine, the dictionary, and what WebView2 kept. In either mode stop before entering a redirected folder. Says what had to stay, or nothing.
 pub fn forget(data: &Path, admin: bool) -> String {
     if fs::symlink_metadata(data).is_err() {
         return String::new();
@@ -241,7 +241,7 @@ pub fn forget(data: &Path, admin: bool) -> String {
     }
     let mut kept = Vec::new();
     if !forget_problems(data,admin) { kept.push(tr("problem records||in a list of what stayed")); }
-    for name in ["ocr-cache","ocr","webview"] {
+    for name in ["ocr-cache","ocr","dictionary","webview"] {
         let folder = data.join(name);
         if matches!(fs::symlink_metadata(&folder), Err(e) if e.kind()==std::io::ErrorKind::NotFound) { continue; }
         if ordinary_folder(&folder) && name=="ocr-cache" {
@@ -249,7 +249,7 @@ pub fn forget(data: &Path, admin: bool) -> String {
                 let _ = crate::cache_guard::remove_scan(&entry.path());
             }
         }
-        if ordinary_folder(&folder) && name=="ocr" {
+        if ordinary_folder(&folder) && matches!(name, "ocr"|"dictionary") {
             let _ = crate::cache_guard::engines(&folder,false);
         }
         // No inventory for WebView data. Only empty folders can go.
@@ -274,7 +274,7 @@ mod tests {
     use std::{path::PathBuf, process::Command};
 
     const OURS: [&str; 5] = ["Problems/problems.txt", "Problems/problems.tmp", "Problems/open.txt", "Problem notes/leader", "Problem notes/note-12-20-0.txt"];
-    const REST: [&str; 3] = ["ocr-cache/a.bin", "ocr/b.dll", "webview/x/c"];
+    const REST: [&str; 4] = ["ocr-cache/a.bin", "ocr/b.dll", "dictionary/d.bin", "webview/x/c"];
 
     fn fill(data: &Path) {
         for f in OURS.iter().chain(&REST) {
@@ -306,7 +306,7 @@ mod tests {
         for admin in [false, true] {
             fill(&data);
             let kept = forget(&data, admin);
-            assert!(["ocr-cache","ocr","webview"].iter().all(|d| kept.contains(d)));
+            assert!(["ocr-cache","ocr","dictionary","webview"].iter().all(|d| kept.contains(d)));
             assert_eq!(there(&data, &REST),REST.len());
         }
         fill(&data);
@@ -347,7 +347,7 @@ mod tests {
             let data = root.join(format!("check-{admin}"));
             fill(&other);
             fs::create_dir_all(&data).unwrap();
-            for f in [LIST, NOTES, "ocr-cache", "ocr", "webview"] {
+            for f in [LIST, NOTES, "ocr-cache", "ocr", "dictionary", "webview"] {
                 link(&data.join(f), &other.join(f));
             }
             assert!(forget(&data, admin).contains("through a link"));

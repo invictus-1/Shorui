@@ -395,6 +395,8 @@ pub fn serve(s: &Shared, req: &Ask) -> Answer {
                 #[cfg(windows)]
                 "aloud.js" => ("text/javascript; charset=utf-8", include_bytes!("../../ui/aloud.js")),
                 #[cfg(windows)]
+                "lookup.js" => ("text/javascript; charset=utf-8", include_bytes!("../../ui/lookup.js")),
+                #[cfg(windows)]
                 "write.js" => ("text/javascript; charset=utf-8", include_bytes!("../../ui/write.js")),
                 #[cfg(windows)]
                 "view.js" => ("text/javascript; charset=utf-8", include_bytes!("../../ui/view.js")),
@@ -696,6 +698,11 @@ fn api(s: &Shared, what: &str, v: &Value) -> Result<Value, String> {
             s.wish(Wish::Link(url.into()));
             Ok(Value::Null)
         }
+        #[cfg(windows)]
+        "lookup" => Ok(match crate::dictionary::wanted(v["text"].as_str().unwrap_or("").chars().take(200)) {
+            Some(text) => crate::dictionary::shelf().answer(&text),
+            None => json!({"word": "", "entries": []}),
+        }),
         #[cfg(target_os = "android")]
         "loose" => {
             s.loose.store(true, Relaxed);
@@ -739,6 +746,19 @@ mod tests {
         let mut wide: Vec<u8> = "<link rel=preconnect>".encode_utf16().flat_map(u16::to_le_bytes).collect();
         no_lookups(&mut wide);
         assert!(String::from_utf16_lossy(&wide.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()).contains("xreconnect"));
+    }
+
+    /// A selected word gets its answer from the dictionary's folder, which has none in a test. Other text gets none.
+    #[test]
+    fn a_word_is_looked_up() {
+        let s = Shared::new(crate::testing::folder().join("words"), |_| ());
+        let ask = |text: &str| {
+            let body = json!({ "text": text }).to_string();
+            let a = serve(&s, &Ask { path: "/api/lookup", query: None, api: Some(body.as_bytes()) });
+            (a.code, serde_json::from_slice::<Value>(&a.bytes).unwrap())
+        };
+        assert_eq!(ask("word"), (200, json!({"word": "", "entries": []})));
+        assert_eq!(ask("食べた"), (200, json!({"why": tr("The Japanese dictionary isn't downloaded yet. You can get it in Settings.")})));
     }
 
     /// The page knows these by a code, in whatever language they are said.

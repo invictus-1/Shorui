@@ -72,7 +72,8 @@ Done, not released yet: reading aloud with the Windows voices, night reading tha
 
 Shipped in 1.0.0: the bookshelf and reader. In 1.1.0: the Android app, and copying books to an e-ink Kindle.
 
-- A dictionary for the word you select, Japanese first.
+- The Japanese dictionary for Android too. It is done for Windows, in PDFs and books, not released yet: `src/dictionary.rs`, with the pack from `tools/dictionary-pack.py` (another list: run it again, then put its three lines in `src/neural.rs` and `src/cache_guard.rs`, under a new file name).
+- Dictionaries for other languages.
 - CBR and CB7 comics on Android. They are done for Windows, not released yet.
 
 ## Platform

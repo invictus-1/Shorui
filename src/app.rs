@@ -92,6 +92,7 @@ const MARKED: &str = key("What you marked is still in the file. Choose Redact or
 const LOCKED: Option<&str> = Some(key("Nothing can be written to this portable Shorui's folder, so settings and places in books are not kept."));
 
 mod aloud_bar;
+mod lookup;
 mod outline;
 use aloud_bar::{Aloud, Ask};
 
@@ -847,6 +848,11 @@ fn page_menu(d: &DocView, resp: &egui::Response, settings: &Settings, drawing: b
             if m.item_if(find.is_some(), tr("Find this text"), "") {
                 actions.extend(find.map(Action::FindText));
             }
+            if let Some(word) = lookup::word(d)
+                && m.item(tr("Look up"), "")
+            {
+                actions.push(Action::Lookup(lookup::Ask::Word(word)));
+            }
             if m.item(tr("Read aloud from here"), "") {
                 // Another text may be read right now.
                 actions.extend([Action::Aloud(Ask::Stop), Action::Aloud(Ask::Start)]);
@@ -1032,6 +1038,8 @@ enum Action {
     OpenDialog,
     /// Reading aloud.
     Aloud(Ask),
+    /// The Japanese dictionary.
+    Lookup(lookup::Ask),
     Open(PathBuf),
     OpenFiles(Vec<PathBuf>),
     /// Show the converter with these files in it.
@@ -1320,6 +1328,7 @@ pub struct App {
     /// A book fills the screen.
     full: bool,
     aloud: Aloud,
+    lookup: lookup::Lookup,
     taskbar: crate::taskbar::Taskbar,
     converter: Converter,
     /// Tells every open Shorui which files have changes that are only here.
@@ -1480,6 +1489,7 @@ impl App {
             book_title: String::new(),
             full: false,
             aloud: Aloud::default(),
+            lookup: Default::default(),
             taskbar: Default::default(),
             converter: Converter::start_with(),
             signs: Signs::default(),
@@ -1895,6 +1905,7 @@ impl App {
                     "open" => Some(Action::OpenDialog),
                     "settings" => Some(Action::Settings),
                     "pdfs" => Some(Action::Books(false)),
+                    "dictionary" => Some(Action::Lookup(lookup::Ask::Settings)),
                     "convert" => Some(Action::Convert(Vec::new())),
                     "tab" if !self.docs.is_empty() => Some(Action::Books(false)),
                     _ => None,
@@ -2051,6 +2062,7 @@ impl App {
                     self.ocr_download = None;
                     self.ocr_error = Some(e);
                 }
+                neural::Progress::Dictionary => {}
             }
         }
     }
@@ -2370,6 +2382,7 @@ impl App {
         if modal {
             return;
         }
+        let typing = self.lookup_keys(ctx) || typing;
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         if self.present.is_none() && ctx.input_mut(|i| i.consume_key(ctrl_shift, Key::B)) {
             actions.push(Action::Books(!self.books_open));
@@ -2641,6 +2654,7 @@ impl App {
                     self.say(if self.settings.editing { tr("Editing is on. Pages can be changed.") } else { tr("Editing is off.") }, false, now);
                 }
                 Action::Aloud(a) => self.aloud_ask(ctx, a),
+                Action::Lookup(a) => self.lookup_ask(ctx, a),
                 Action::OpenDialog => {
                     let mut kinds = vec!["pdf"];
                     kinds.extend(books::KINDS);
@@ -4702,6 +4716,8 @@ impl App {
                 }
             }
 
+            self.lookup_settings(ui, ctx);
+
             section(ui, tr("Highlight colour"));
             ui.horizontal_wrapped(|ui| {
                 for (i, (name, rgb)) in settings::HIGHLIGHTS.iter().enumerate() {
@@ -5270,7 +5286,7 @@ impl App {
 
     /// One picture of each bar and question over the first page, to look at in every language.
     fn picture_bars(&mut self, ctx: &egui::Context) {
-        const ALL: [&str; 10] = ["drawing", "writing", "redact", "redact-question", "aloud", "crop", "form", "field", "scan-copy", "engines"];
+        const ALL: [&str; 12] = ["drawing", "writing", "redact", "redact-question", "aloud", "crop", "form", "field", "scan-copy", "engines", "look-up", "dictionary"];
         // Another width than the usual one, down to the narrowest there is.
         let wide = std::env::var("SHORUI_SELFTEST_BARS").ok().and_then(|w| w.parse::<f32>().ok()).filter(|w| *w >= 560.0);
         if let Some(w) = wide.filter(|w| (ctx.content_rect().width() - w).abs() > 2.0) {
@@ -5279,6 +5295,9 @@ impl App {
         }
         ctx.request_repaint();
         let Some(boxes) = self.docs.get(self.active).filter(|d| !d.loading && d.complete).and_then(|d| Some(d.texts.get(&0)?.boxes.clone())) else { return };
+        if self.lookup.waiting() {
+            return;
+        }
         let Some(t) = &mut self.selftest else { return };
         t.frames += 1;
         let (k, frame) = (t.phase as usize, t.frames);
@@ -5318,7 +5337,12 @@ impl App {
                 self.scan_copy = Some((self.docs[self.active].id, scans::Step::Reading(1)));
                 Vec::new()
             }
-            _ => vec![Action::Settings],
+            9 => vec![Action::Settings],
+            10 => {
+                (self.settings_open, self.scan_copy) = (false, None);
+                vec![Action::Lookup(lookup::Ask::Word("食べました".into()))]
+            }
+            _ => vec![Action::Lookup(lookup::Ask::Settings)],
         };
         self.apply(ctx, actions);
         if let (2, Some(r)) = (k, self.docs[self.active].redact.as_mut()) {
@@ -5891,11 +5915,13 @@ impl eframe::App for App {
         self.flush_thumbs();
         self.poll_update(&ctx, now);
         self.poll_download(now);
+        self.lookup_poll(now);
         self.signs.set(self.docs.iter().filter(|d| d.unsaved() || d.only_marked()).map(|d| d.path.as_path()));
         if let Some(text) = self.converter.poll(&ctx) {
             self.say(text, false, now);
         }
         self.converter.ui(&ctx);
+        self.lookup_card(&ctx, &mut actions);
         self.settings_window(&ctx);
         self.modals(&ctx);
         self.update_popup(&ctx);
@@ -5938,6 +5964,7 @@ mod tests {
 
     mod draw;
     mod aloud;
+    mod lookup;
     mod outline;
 
     /// Shorui without a window or an engine: the test is both.

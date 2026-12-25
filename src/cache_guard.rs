@@ -247,6 +247,19 @@ pub const MODELS: &[(&str, &str, u64, &str)] = &[
         74011,
         "17665d27ed39f0deb82007859992d626d3105d0ee4578c120b7c72138dc04d05",
     ),
+    // Printed by `tools/dictionary-pack.py`. It lies in a folder of its own.
+    (
+        "shorui-dictionary-ja-1.zip",
+        "JMDICT-LICENCE.txt",
+        850,
+        "c8243f36f225fbbc66edd1f20776485b2f1c92944272e9f05c9ff5957174e792",
+    ),
+    (
+        "shorui-dictionary-ja-1.zip",
+        "jmdict.bin",
+        12830396,
+        "b54ede96534ed402b2465d9198b28c97063a83d718571b8ad95793de98ccb491",
+    ),
 ];
 
 const MARKS: &[(&str, &str)] = &[
@@ -273,6 +286,10 @@ const MARKS: &[(&str, &str)] = &[
     (
         "shorui-ocr-large-1.zip.ok",
         "6e99b0dfd69a30c7c13a78f05b292ce2bdf9e95bb65074184594ab343d9eb5ca",
+    ),
+    (
+        "shorui-dictionary-ja-1.zip.ok",
+        "81263eaf026933f517904e0cb24678f483d2cb64e81fc8383c51e2c18fbe2f89",
     ),
     ("shorui-ocr.pending", "Shorui verified OCR removal v1"),
 ];
@@ -373,6 +390,33 @@ fn discard(dir: &Path, name: &str) -> Result<(), Kept> {
     }
     // It is ours (checked above), so whatever stops it now (error 5 for a loaded DLL) is a try for later.
     .map_err(|_| Kept::Busy)
+}
+
+/// Takes away the files of this pack that aren't any more what was put there, so it can be put there again. Only in a
+/// folder with the pack's mark, by their names, and none that is larger than it was: a file that changed on the disk
+/// under its mark was ours. (Asked for by a click on "Download".)
+#[allow(dead_code)]
+pub fn clear_damaged(dir: &Path, pack: &str) {
+    use sha2::{Digest, Sha256};
+    let mark = format!("{pack}.ok");
+    let Ok(_held) = hold_chain(dir) else { return };
+    let marked = MARKS.iter().find(|m| m.0 == mark).is_some_and(|m| fs::read(dir.join(&mark)).is_ok_and(|b| b == m.1.as_bytes()));
+    for (_, name, len, hash) in MODELS.iter().filter(|m| marked && m.0 == pack) {
+        let Ok(f) = fs::File::options().access_mode(0x80010000).share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(dir.join(name)) else { continue };
+        if !f.metadata().is_ok_and(|m| m.is_file() && m.file_attributes() & 0x400 == 0 && m.len() <= *len) {
+            continue;
+        }
+        let mut data = Vec::new();
+        // One that can't be read to its end is damaged, too.
+        if (&f).take(*len + 1).read_to_end(&mut data).is_ok() && format!("{:x}", Sha256::digest(&data)) == *hash {
+            continue;
+        }
+        let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: the parent chain, exclusive file and disposition remain live throughout.
+        let _ = unsafe {
+            SetFileInformationByHandle(HANDLE(f.as_raw_handle()), FileDispositionInfo, (&info as *const FILE_DISPOSITION_INFO).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32)
+        };
+    }
 }
 
 /// Only retry locked candidates on the next app start. Never trust the old empty 'remove' flag.

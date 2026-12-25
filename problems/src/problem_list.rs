@@ -13,10 +13,10 @@ pub const APP: &str = "Shorui";
 /// the folders in `SOURCES`. Those in `TELLING` never get that far.
 #[rustfmt::skip]
 pub const FILES: &[&str] = &[
-    "aloud.rs", "aloud_bar.rs", "app.rs", "book.rs", "cache_guard.rs", "columns.rs", "comic.rs", "crop.rs", "css.rs", "doc.rs", "docx.rs",
-    "draw.rs", "edit.rs", "epub.rs", "files.rs", "fill_in.rs", "flow.rs", "forms_tests.rs", "from_book.rs", "from_office.rs", "from_text.rs",
-    "html.rs", "kindle.rs", "kinds.rs", "layout.rs", "letters.rs", "lib.rs", "library.rs", "main.rs", "markdown.rs", "marks.rs", "menu.rs",
-    "mobi.rs", "mod.rs", "neural.rs", "night.rs", "ocr.rs", "odf.rs", "ole.rs", "outline.rs", "packed.rs", "parts.rs", "pdf.rs", "pdf_file.rs",
+    "aloud.rs", "aloud_bar.rs", "app.rs", "book.rs", "cache_guard.rs", "columns.rs", "comic.rs", "crop.rs", "css.rs", "dictionary.rs", "doc.rs", "docx.rs",
+    "draw.rs", "edit.rs", "endings.rs", "epub.rs", "files.rs", "fill_in.rs", "flow.rs", "forms_tests.rs", "from_book.rs", "from_office.rs", "from_text.rs",
+    "html.rs", "kindle.rs", "kinds.rs", "layout.rs", "letters.rs", "lib.rs", "library.rs", "lookup.rs", "main.rs", "markdown.rs", "marks.rs", "menu.rs",
+    "mobi.rs", "mod.rs", "neural.rs", "night.rs", "ocr.rs", "odf.rs", "ole.rs", "outline.rs", "pack.rs", "packed.rs", "parts.rs", "pdf.rs", "pdf_file.rs",
     "place.rs", "pptx.rs", "print.rs", "problem_list.rs", "problem_page.rs", "problem_share.rs", "problems.rs", "problems_test.rs", "read.rs",
     "redact.rs", "redact_page.rs", "redact_tests.rs", "render.rs", "render_forms.rs", "render_pages.rs", "render_redact.rs", "render_scans.rs",
     "render_scans_tests.rs", "rtf.rs", "scan_copy.rs", "serve.rs", "settings.rs", "shutdown.rs", "simple.rs", "single.rs", "snapshots.rs",
@@ -30,9 +30,9 @@ pub const SOURCES: &[&str] = &["src", "../src"];
 /// without its place, and none of them calls `note` (a test sees to that).
 #[rustfmt::skip]
 pub const TELLING: &[&str] = &[
-    "book.rs", "cache_guard.rs", "columns.rs", "comic.rs", "css.rs", "doc.rs", "docx.rs", "edit.rs", "epub.rs", "flow.rs", "forms_tests.rs",
-    "from_book.rs", "from_office.rs", "from_text.rs", "html.rs", "kindle.rs", "kinds.rs", "layout.rs", "letters.rs", "markdown.rs", "marks.rs",
-    "mobi.rs", "night.rs", "ocr.rs", "odf.rs", "ole.rs", "packed.rs", "parts.rs", "pdf.rs", "pdf_file.rs", "pptx.rs", "print.rs", "read.rs",
+    "book.rs", "cache_guard.rs", "columns.rs", "comic.rs", "css.rs", "dictionary.rs", "doc.rs", "docx.rs", "edit.rs", "endings.rs", "epub.rs", "flow.rs", "forms_tests.rs",
+    "from_book.rs", "from_office.rs", "from_text.rs", "html.rs", "kindle.rs", "kinds.rs", "layout.rs", "letters.rs", "lookup.rs", "markdown.rs", "marks.rs",
+    "mobi.rs", "night.rs", "ocr.rs", "odf.rs", "ole.rs", "pack.rs", "packed.rs", "parts.rs", "pdf.rs", "pdf_file.rs", "pptx.rs", "print.rs", "read.rs",
     "redact.rs", "redact_tests.rs", "render.rs", "render_forms.rs", "render_pages.rs", "render_redact.rs", "render_scans.rs",
     "render_scans_tests.rs", "rtf.rs", "scan_copy.rs", "simple.rs", "snapshots.rs", "soup.rs", "text.rs", "to_book.rs", "to_office.rs",
     "to_pdf.rs", "to_text.rs", "work.rs", "xls.rs", "xlsx.rs", "xml.rs", "zip.rs",
@@ -70,6 +70,10 @@ problems! {
     ReaderDownload = 30, "Getting the extra text recognition", "The download stopped before it was complete.", "Check the internet connection and try again.";
     ReaderDamaged = 31, "Getting the extra text recognition", "The download arrived damaged, so it wasn't used.", "Try again.";
     ReaderSave = 32, "Getting the extra text recognition", "It couldn't be saved.", "Check that the disk isn't full.";
+
+    DictionaryDownload = 33, "Getting the dictionary", "The download stopped before it was complete.", "Check the internet connection and try again.";
+    DictionaryDamaged = 34, "Getting the dictionary", "The download arrived damaged, so it wasn't used.", "Try again.";
+    DictionarySave = 35, "Getting the dictionary", "It couldn't be saved.", "Check that the disk isn't full.";
 
     Reach = 40, "Looking for updates", "GitHub couldn't be reached.", "Check the internet connection, then try again.";
     Limit = 41, "Looking for updates", "GitHub is limiting this connection for now.", "Try again in an hour.";

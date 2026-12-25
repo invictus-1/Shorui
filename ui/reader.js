@@ -2,6 +2,7 @@
 
 import { menu, api, askName, closePopup, decimal, droid, el, hush, icon, iconButton, bookUrl, pageName, percent, popup, refusal, say, sentences, t, tell, tn, trouble, withKey } from './lib.js';
 import * as aloud from './aloud.js';
+import { japanese, lookUp } from './lookup.js';
 import { Frame, Sheets, inside } from './pdf.js';
 import { canSpeak, chapterDoc, COLORS, Flow, FONTS, INKS, INK_NAMES, inkOf, KINDS, Pages, PAPERS, plain, simple, textOf, written } from './view.js';
 import { BLOCKS, colours as around, editor, paragraph } from './write.js';
@@ -1444,7 +1445,7 @@ async function pdfMenu(x, y, sel) {
   if (book !== b) return;
   const mark = (name, how, color) => ({ name, do: () => editPdf({ do: how, from: sel.from, to: sel.to, color: rgb(color), seen: at.seen }) });
   menu(x, y, [
-    ...(sel ? [{ name: t('Copy'), key: 'Ctrl+C', do: copySelection }, mark(t('Highlight||verb'), 'highlight', COLORS[localColor]), mark(t('Underline'), 'underline', PENS.red), mark(t('Strike out'), 'strike', PENS.red), !droid && { name: t('Read aloud from here'), do: () => readAloud(true) }, '-'] : []),
+    ...(sel ? [{ name: t('Copy'), key: 'Ctrl+C', do: copySelection }, mark(t('Highlight||verb'), 'highlight', COLORS[localColor]), mark(t('Underline'), 'underline', PENS.red), mark(t('Strike out'), 'strike', PENS.red), !droid && japanese(sel.text) && { name: t('Look up'), do: () => lookUp(x, y, sel.text) }, !droid && { name: t('Read aloud from here'), do: () => readAloud(true) }, '-'] : []),
     { name: t('Add a note here'), do: () => writeNote(at, x, y) },
     { name: t('Pen'), do: () => pen(true) },
     { name: t('Bookmark'), on: !!bookmarkHere(), do: toggleBookmark, key: 'Ctrl+D' },
@@ -1468,7 +1469,7 @@ function context(x, y) {
   if (book.kind === 'pdf') return pdfMenu(x, y, sel);
   const go = (name, f, key) => ({ name, do: f, key });
   menu(x, y, [
-    ...(sel ? [go(t('Copy'), () => { copy(sel.text); view.unselect(); }, 'Ctrl+C'), go(t('Highlight||verb'), () => highlight(sel, localColor)), go(t('Add a note'), () => marked(highlight(sel, localColor), { x, y })), flow && !droid && go(t('Read aloud from here'), () => readAloud(true)), '-'] : []),
+    ...(sel ? [go(t('Copy'), () => { copy(sel.text); view.unselect(); }, 'Ctrl+C'), go(t('Highlight||verb'), () => highlight(sel, localColor)), go(t('Add a note'), () => marked(highlight(sel, localColor), { x, y })), !droid && japanese(sel.text) && go(t('Look up'), () => lookUp(x, y, sel.text)), flow && !droid && go(t('Read aloud from here'), () => readAloud(true)), '-'] : []),
     { name: t('Bookmark'), on: !!bookmarkHere(), do: toggleBookmark, key: 'Ctrl+D' },
     go(t('Contents'), () => showPanel('contents'), 'Ctrl+B'),
     flow && go(t('Find'), () => showPanel('search'), 'Ctrl+F'),
