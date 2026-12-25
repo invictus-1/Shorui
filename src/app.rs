@@ -5203,6 +5203,43 @@ impl App {
         painter.galley(rect.min + vec2(SPACE_4, SPACE_2), galley, INK);
     }
 
+    /// One picture of each bar and question over the first page, to look at in every language.
+    fn picture_bars(&mut self, ctx: &egui::Context) {
+        const ALL: [&str; 6] = ["drawing", "writing", "redact", "redact-question", "aloud", "crop"];
+        ctx.request_repaint();
+        let Some(boxes) = self.docs.get(self.active).filter(|d| !d.loading && d.complete).and_then(|d| Some(d.texts.get(&0)?.boxes.clone())) else { return };
+        let Some(t) = &mut self.selftest else { return };
+        t.frames += 1;
+        let (k, frame) = (t.phase as usize, t.frames);
+        let Some(name) = ALL.get(k) else { std::process::exit(0) };
+        if frame == 12 {
+            let (to, shots) = (t.dir.join(format!("{name}.bmp")), t.shots.clone());
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
+                let _ = write_bmp(&to, &img);
+                shots.fetch_add(1, Ordering::Relaxed);
+            })));
+        } else if frame > 12 && t.shots.load(Ordering::Relaxed) as usize > k {
+            (t.phase, t.frames) = (t.phase + 1, 0);
+        }
+        if frame != 1 {
+            return;
+        }
+        self.settings.editing = true;
+        self.confirm = None;
+        let actions = match k {
+            0 => vec![Action::Draw(Do::Tool(Tool::Shape(render::marks::Shape::Rectangle)))],
+            1 => vec![Action::Draw(Do::Tool(Tool::Text))],
+            2 => vec![Action::Redact],
+            3 => vec![Action::RedactNow],
+            4 => vec![Action::RedactEnd, Action::Aloud(Ask::Start)],
+            _ => vec![Action::Aloud(Ask::Stop), Action::Crop(None)],
+        };
+        self.apply(ctx, actions);
+        if let (2, Some(r)) = (k, self.docs[self.active].redact.as_mut()) {
+            r.marks = line_rects(&boxes[..boxes.len().min(60)]).into_iter().map(|r| (0, r)).collect();
+        }
+    }
+
     fn run_selftest(&mut self, ctx: &egui::Context, ui_time: Duration) {
         let Some(t) = &mut self.selftest else { return };
         if std::env::var_os("SHORUI_SELFTEST_HOME").is_some() {
@@ -5226,6 +5263,9 @@ impl App {
                 _ => {}
             }
             return;
+        }
+        if std::env::var_os("SHORUI_SELFTEST_BARS").is_some() {
+            return self.picture_bars(ctx);
         }
         let Some(d) = self.docs.get_mut(self.active) else { return };
         if let Some(word) = std::env::var_os("SHORUI_SELFTEST_OCR") {

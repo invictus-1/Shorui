@@ -268,6 +268,7 @@ The PDF test copies text, so whatever is on your clipboard is replaced, and it p
 Set `SHORUI_SELFTEST` to an output folder and pass a PDF. The app runs a scripted open, zoom, search, copy and edit, night reading and presentation mode, writes `log.txt` with timings and screenshots as `.bmp`, then exits. The edit step saves a copy as `edited.pdf` in that folder; the original is not changed. Set `SHORUI_CONFIG_DIR` to a scratch folder as well, so the run leaves your settings, recent files and OCR cache alone.
 
 - `SHORUI_SELFTEST_OCR=<word>` with a scanned PDF instead: reads every page, searches for the word, and writes each page's text to `ocr-text.txt`. `SHORUI_OCR_ENGINE=windows|latin|cjk` picks the engine. `SHORUI_SELFTEST_INSTALL=latin|cjk` first installs a neural engine through the real download path, and `SHORUI_OCR_URL` points that download somewhere else (a `file:///` folder works). `SHORUI_OCR_CPU=1` keeps the neural engine off the graphics card.
+- `SHORUI_SELFTEST_BARS=1`: a picture of each bar (drawing, writing, redacting and its question, reading aloud, cropping), then it exits. For looking at every language.
 - `SHORUI_SELFTEST_HOME=1` with no PDF: screenshots the start screen with the recent files in `SHORUI_CONFIG_DIR`.
 
 ## Icon
