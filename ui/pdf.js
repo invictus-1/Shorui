@@ -401,6 +401,30 @@ export class Sheets {
     return { x: h.left + p.x - this.host.scrollLeft + ((b[0] + b[2]) / 2) * p.s, y: Math.max(h.top + 60, h.top + p.y - this.host.scrollTop + b[1] * p.s) };
   }
 
+  get main() { return this.pages; }
+
+  /** The sentence that is read aloud: the page, and which of its letters. */
+  speaks(mark) {
+    this.aloud = mark;
+    this.drawAll();
+  }
+
+  /** Where it is, from the top of all pages. Its text is there: it was just read. */
+  linesOf(m) {
+    const p = this.places[m.chapter], t = this.texts.get(m.chapter);
+    return p && t?.boxes ? lines(t.boxes.slice(m.start, m.end)).map((b) => [p.y + b[1] * p.s, p.y + b[3] * p.s]) : [];
+  }
+
+  sees(m) {
+    const all = this.linesOf(m), top = this.host.scrollTop;
+    return !all.length || (all[0][0] >= top && all[all.length - 1][1] <= top + this.host.clientHeight);
+  }
+
+  follow(m) {
+    const first = this.linesOf(m)[0];
+    if (first) this.host.scrollTop = first[0] - this.host.clientHeight * 0.25;
+  }
+
   drawAll() { for (const i of this.live.keys()) this.draw(i); }
 
   /** What lies over a page: the selection with its two ends, a place that was searched for, the pen. */
@@ -411,6 +435,11 @@ export class Sheets {
     const make = (tag, props) => { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k of Object.keys(props)) e.setAttribute(k, props[k]); out.push(e); };
     const rect = (r, cls) => make('rect', { x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1], class: cls });
     if (hit?.page === i) for (const r of hit.rects) rect([r[0] - 1, r[1] - 1, r[2] + 1, r[3] + 1], 'hit');
+    if (this.aloud?.chapter === i) {
+      const { start, end } = this.aloud, t = await this.text(i).catch(() => null);
+      if (!t || l.drawing !== me) return;
+      for (const r of lines(t.boxes.slice(start, end))) rect(r, 'aloud');
+    }
     if (sel && i >= sel.from[0] && i <= sel.to[0]) {
       const t = await this.text(i).catch(() => null);
       if (!t || l.drawing !== me) return;

@@ -21,7 +21,7 @@ fn ordinary(p: &Path) -> bool {
 }
 
 /// The engines text is kept from, as its file says it. An old name stays here for as long as someone may have it.
-const READ_BY: &[&str] = &["windows", "windows2", "latin", "cjk"];
+pub const READ_BY: &[&str] = &["windows", "windows2", "latin", "cjk", "korean", "cyrillic", "large"];
 
 pub fn scan_name(path: &Path) -> bool {
     let Some((id, end)) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.split_once('-')) else {
@@ -81,7 +81,7 @@ pub fn remove_scan(path: &Path) -> bool {
     .is_ok()
 }
 
-// Individual entries in the three authenticated ocr-models-1 archives.
+// Individual entries in the authenticated archives of ocr-models-1 and ocr-models-2 (`tools/ocr-packs.py` prints the second).
 // When a pack changes, add its entries from the release owner's verified inventory and keep the old ones:
 // users who installed the old pack still have those files, and removal must know them.
 pub const MODELS: &[(&str, &str, u64, &str)] = &[
@@ -169,6 +169,84 @@ pub const MODELS: &[(&str, &str, u64, &str)] = &[
         17328152,
         "e7eedec6a6f26dc39dc948276a75ef6d2bee3fff944d874ceed0bbd3b97bff40",
     ),
+    (
+        "shorui-ocr-korean-1.zip",
+        "LICENSE-korean.txt",
+        9723,
+        "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+    ),
+    (
+        "shorui-ocr-korean-1.zip",
+        "MODELS-korean.txt",
+        343,
+        "f7a49150265550d04e4e5a126bd4926fb172e8b4fc8810aa40500c5e6ddfa4fb",
+    ),
+    (
+        "shorui-ocr-korean-1.zip",
+        "rec-korean.onnx",
+        13418787,
+        "92f0b7785e64fc9090106a241cf4c1eb97472824558272751b88a2a4476d3a08",
+    ),
+    (
+        "shorui-ocr-korean-1.zip",
+        "rec-korean.txt",
+        47450,
+        "a7872c929cd25cf615cdfea08579cf800db1943900fe683468df4dcff6f848bb",
+    ),
+    (
+        "shorui-ocr-cyrillic-1.zip",
+        "LICENSE-cyrillic.txt",
+        9723,
+        "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+    ),
+    (
+        "shorui-ocr-cyrillic-1.zip",
+        "MODELS-cyrillic.txt",
+        349,
+        "c47af2f0450cd57842f6ad4eabe0364c0e75e58b60a819d2ba36dacb0daf73ab",
+    ),
+    (
+        "shorui-ocr-cyrillic-1.zip",
+        "rec-cyrillic.onnx",
+        8048799,
+        "5371ee1ddaa7983cc62d0818d99e982b6804638c85e4f960d59a574094e172e5",
+    ),
+    (
+        "shorui-ocr-cyrillic-1.zip",
+        "rec-cyrillic.txt",
+        2780,
+        "2de016b31edd687acfc1bf72170f4feff9f0c4893edac87cef30b2c5a82443ec",
+    ),
+    (
+        "shorui-ocr-large-1.zip",
+        "LICENSE-large.txt",
+        9723,
+        "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+    ),
+    (
+        "shorui-ocr-large-1.zip",
+        "MODELS-large.txt",
+        360,
+        "756ee762500d2382957862f20ed694c299f54f024812d0fe3aa02f6e403e2be0",
+    ),
+    (
+        "shorui-ocr-large-1.zip",
+        "det-large.onnx",
+        88116791,
+        "10803475a591f7dc623e24670fb5752ec94d39a1f8cf069aac1b6f0ce19cfc85",
+    ),
+    (
+        "shorui-ocr-large-1.zip",
+        "rec-large.onnx",
+        84503027,
+        "d9dc333c9c7b042c6dffb8e33d72b6f65c9c1d463d0a3c2f78174fea55e94752",
+    ),
+    (
+        "shorui-ocr-large-1.zip",
+        "rec-large.txt",
+        74011,
+        "17665d27ed39f0deb82007859992d626d3105d0ee4578c120b7c72138dc04d05",
+    ),
 ];
 
 const MARKS: &[(&str, &str)] = &[
@@ -183,6 +261,18 @@ const MARKS: &[(&str, &str)] = &[
     (
         "shorui-ocr-cjk-1.zip.ok",
         "06d5ece3af670c07c8990e80283fe8dba35fbedeea7a46b280f9d4bd6a15f1fd",
+    ),
+    (
+        "shorui-ocr-korean-1.zip.ok",
+        "380b9fd366bb1254e085fc2639952696edfb5f2cc595e988aa4f4669f0c62105",
+    ),
+    (
+        "shorui-ocr-cyrillic-1.zip.ok",
+        "d89801b9e30794501fd4d48af4514c1b972c9e7aaa5de4f37a8c46b5e330531c",
+    ),
+    (
+        "shorui-ocr-large-1.zip.ok",
+        "6e99b0dfd69a30c7c13a78f05b292ce2bdf9e95bb65074184594ab343d9eb5ca",
     ),
     ("shorui-ocr.pending", "Shorui verified OCR removal v1"),
 ];
@@ -316,7 +406,7 @@ fn the_engine_inventory_is_exact() {
     assert!(MODELS.len() >= 14);
     for &(pack, name, len, digest) in MODELS {
         assert_eq!(Path::new(name).components().count(), 1);
-        assert!(len > 0 && len <= 24 << 20 && digest.len() == 64);
+        assert!(len > 0 && len <= 90 << 20 && digest.len() == 64);
         // Once in each pack. A newer pack may have a file of the same name: both stay known.
         assert_eq!(MODELS.iter().filter(|m| m.0 == pack && m.1.eq_ignore_ascii_case(name)).count(), 1);
     }

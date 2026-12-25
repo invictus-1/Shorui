@@ -62,7 +62,7 @@ fn in_place(t: &PageText, r: &Recognised, what: &str) {
 /// The dots of a page.
 fn picture(d: &Desk, page: u32) -> Vec<egui::Color32> {
     let id = d.id;
-    pages::call(move |w| render(w.page(id, page).unwrap(), 400, 600, 0, 0, 400, 600, false).unwrap().pixels).unwrap()
+    pages::call(move |w| render(w.page(id, page).unwrap(), 400, 600, 0, 0, 400, 600, None).unwrap().pixels).unwrap()
 }
 
 #[test]
@@ -395,4 +395,72 @@ fn bad_scans_enlarged() {
         }
     }
     println!("all: {:?}", sums.map(|s| (s / count * 1000.0).round() / 10.0));
+}
+
+/// The most memory this process ever took, in MB: what lay in memory, and what it had asked for.
+fn memory() -> (usize, usize) {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Counters {
+        size: u32,
+        faults: u32,
+        peak_working: usize,
+        working: usize,
+        pools: [usize; 4],
+        pagefile: usize,
+        peak_pagefile: usize,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn K32GetProcessMemoryInfo(process: isize, counters: *mut Counters, size: u32) -> i32;
+    }
+    let mut c = Counters { size: size_of::<Counters>() as u32, ..Default::default() };
+    // SAFETY: the struct is PROCESS_MEMORY_COUNTERS and as large as it says.
+    unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, size_of::<Counters>() as u32) };
+    (c.peak_working >> 20, c.peak_pagefile >> 20)
+}
+
+/// Not a test: how well each language is read. The pages come from `tools/ocr-scans.py` in SHORUI_OCR_SCANS, the engine
+/// is the one of `bad_scans_enlarged`, and SHORUI_OCR_ONLY names the languages, `ru uk` say.
+#[test]
+#[ignore = "measures, and needs an OCR engine"]
+fn languages_read() {
+    let named = std::env::var("SHORUI_OCR_ENGINE").ok().and_then(|k| Kind::from_key(&k)).unwrap_or(Kind::Windows);
+    let mut engine: Box<dyn Engine> = match std::env::var_os("SHORUI_OCR_DIR") {
+        Some(dir) if named.neural() => {
+            let began = std::time::Instant::now();
+            let n = crate::neural::Neural::load(Path::new(&dir), named).unwrap();
+            println!("{} Loaded in {:.0?}.", n.describe(), began.elapsed());
+            Box::new(n)
+        }
+        _ => Box::new(Windows::new().unwrap()),
+    };
+    let only = std::env::var("SHORUI_OCR_ONLY").unwrap_or_default();
+    let _desk = Desk::open(&testing::file("before-languages.pdf", &[Page::Text("open")], false, 0));
+    let mut files: Vec<_> = std::fs::read_dir(std::env::var_os("SHORUI_OCR_SCANS").unwrap()).unwrap().map(|f| f.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "pdf")).collect();
+    files.sort();
+    println!("page | letters right | words found | seconds");
+    for path in files {
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        if !only.is_empty() && !only.split(' ').any(|o| name.split(' ').next() == Some(o)) {
+            continue;
+        }
+        let want = std::fs::read_to_string(path.with_extension("txt")).unwrap();
+        let (id, _) = pages::open(&path, None).unwrap();
+        let (bgra, w, h, scale) = pages::call(move |w| render_for_ocr(&w.page(id, 0).unwrap())).unwrap().unwrap();
+        pages::close(id);
+        let began = std::time::Instant::now();
+        let lines = engine.recognise(&bgra, w, h).unwrap_or_default();
+        let time = began.elapsed();
+        let got: String = crate::columns::arrange(crate::ocr::to_points(lines, scale)).0.iter().collect();
+        let mut words: Vec<&str> = got.split_whitespace().collect();
+        let all: Vec<&str> = want.split_whitespace().collect();
+        let found = all.iter().filter(|w| words.iter().position(|g| g == *w).map(|at| words.swap_remove(at)).is_some()).count();
+        println!("{name:18} | {:5.1} | {:5.1} | {:.2}", right(&want, &got) * 100.0, found as f32 * 100.0 / all.len() as f32, time.as_secs_f32());
+        if std::env::var_os("SHORUI_OCR_SHOW").is_some() {
+            println!("{got}");
+        }
+    }
+    println!("memory at most: {:?} MB", memory());
 }

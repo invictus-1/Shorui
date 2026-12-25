@@ -60,6 +60,9 @@ pub enum Wish {
     /// Open this PDF in a tab.
     #[cfg(windows)]
     Tab(PathBuf),
+    /// Reading aloud (app/aloud_bar.rs).
+    #[cfg(windows)]
+    Aloud(Value),
     /// Tell the page something.
     Event(Value),
     Ready,
@@ -180,7 +183,7 @@ impl Shared {
         // Others with the same name, that came to the shelf before this one.
         let before = self.library.shelf().books.iter().take_while(|b| b.id != e.id).filter(|b| super::kindle::file_name(&b.title, &b.author) == name).count();
         let name = if before == 0 { name } else { format!("{name} ({})", before + 1) };
-        let comic = e.format == "cbz";
+        let comic = matches!(e.format.as_str(), "cbz" | "cbr" | "cb7");
         let edits = self.library.edited(&e.id, "json").filter(|f| !comic && edit::changed(f));
         let lay: &dyn Fn(&mut Book) -> Result<(), String> = &|b| edits.clone().map_or(Ok(()), |f| Edits::lay(f, b).map(|_| ()));
         let pdf = self.library.edited(&e.id, "pdf").filter(|f| f.is_file());
@@ -296,6 +299,8 @@ fn wanted(v: &Value) -> Option<Wish> {
         "full" => Wish::FullScreen(v["on"].as_bool()?),
         "insert" => Wish::Insert(v["at"].as_u64()? as u32),
         "notes" => Wish::SaveNotes(s("name"), s("text")),
+        #[cfg(windows)]
+        "aloud" => Wish::Aloud(v.clone()),
         // Something broke in the page (`trouble` in ui/lib.js). Only where, for the problem log.
         "trouble" => {
             let n = |k: &str, most: u64| v[k].as_u64().filter(|n| *n <= most).unwrap_or(0) as u32;
@@ -387,6 +392,8 @@ pub fn serve(s: &Shared, req: &Ask) -> Answer {
                 "reader.js" => ("text/javascript; charset=utf-8", include_bytes!("../../ui/reader.js")),
                 #[cfg(windows)]
                 "pdf.js" => ("text/javascript; charset=utf-8", include_bytes!("../../ui/pdf.js")),
+                #[cfg(windows)]
+                "aloud.js" => ("text/javascript; charset=utf-8", include_bytes!("../../ui/aloud.js")),
                 #[cfg(windows)]
                 "write.js" => ("text/javascript; charset=utf-8", include_bytes!("../../ui/write.js")),
                 #[cfg(windows)]

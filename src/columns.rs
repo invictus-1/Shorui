@@ -16,6 +16,8 @@ struct Piece {
     x0: f32,
     x1: f32,
     y: f32,
+    /// It begins like a sentence or an entry: with a capital or a number, and isn't all capitals.
+    begins: bool,
 }
 
 type Line = Vec<(char, [f32; 4])>;
@@ -133,9 +135,14 @@ fn pieces(lines: &[Line]) -> Option<Vec<Piece>> {
                     // The middle of all its letters so far.
                     p.y += (y - p.y) / (k - p.from + 1) as f32;
                 }
-                _ => out.push(Piece { line, from: k, to: k, x0, x1, y }),
+                _ => out.push(Piece { line, from: k, to: k, x0, x1, y, begins: false }),
             }
         }
+    }
+    for p in &mut out {
+        let text = || lines[p.line][p.from..=p.to].iter().map(|c| c.0);
+        let first = text().find(|c| c.is_alphanumeric());
+        p.begins = first.is_some_and(|c| c.is_uppercase() || c.is_numeric()) && text().any(char::is_lowercase);
     }
     (out.len() <= MOST).then_some(out)
 }
@@ -230,7 +237,13 @@ fn columns(all: &[Piece], left: &[usize], right: &[usize]) -> bool {
         let counted = |r: &&(f32, f32, Vec<usize>)| r.2.len() >= 2;
         side.iter().any(|r| r.2.len() >= 2) && side.iter().filter(counted).all(text)
     };
-    both.iter().all(ok) && !rows(all, left, right)
+    both.iter().all(ok) && !rows(all, left, right) && !entries(all, left, right)
+}
+
+/// Whether nearly every line on both sides begins anew, as the cells of a table do that hold a line each. In running
+/// text most lines go on in the middle of a sentence, German with its many capitals included.
+fn entries(all: &[Piece], left: &[usize], right: &[usize]) -> bool {
+    [left, right].iter().all(|side| side.iter().filter(|&&i| all[i].begins).count() * 10 >= side.len() * 9)
 }
 
 /// Whether the wide gaps between the lines of both sides are at the same heights, as between the rows of a table
@@ -377,6 +390,19 @@ mod tests {
         }
     }
 
+    /// German writes many words with a capital, and a line may well begin with one.
+    #[test]
+    fn capitals_in_running_text_make_no_table() {
+        let mut sheet = Sheet::new();
+        for n in 0..10 {
+            let first = if n % 5 < 3 { "Laterne" } else { "hing" };
+            sheet = sheet.line(40.0, n as f32, &format!("{first} neben dem alten Tor am Hafen {n}")).line(260.0, n as f32, &format!("{first} unter der hohen Mauer am See {n}"));
+        }
+        let r = arranged(sheet.read(0.0));
+        let text: String = r.0.iter().collect();
+        assert!(text.find("Hafen 9") < text.find("See 0"), "{text}");
+    }
+
     #[test]
     fn three_columns_too() {
         let r = Sheet::new().column("a", 40.0, 0.0, 8).column("b", 250.0, 0.3, 8).column("c", 460.0, 0.0, 3).read(0.0);
@@ -421,7 +447,12 @@ mod tests {
         for n in 0..12 {
             numbered = numbered.line(40.0, n as f32, &n.to_string());
         }
-        for (what, sheet) in [("one column", one), ("prices", prices), ("form", form), ("cells", cells), ("numbered", numbered)] {
+        // A table with a full line in each cell and nothing between its rows.
+        let mut full = Sheet::new();
+        for n in 0..9 {
+            full = full.line(40.0, n as f32, &format!("Lantern {n} hangs beside the old gate")).line(260.0, n as f32, &format!("{} jars of oil for each of the days", 20 + n));
+        }
+        for (what, sheet) in [("one column", one), ("prices", prices), ("form", form), ("cells", cells), ("full cells", full), ("numbered", numbered)] {
             let r = sheet.read(0.0);
             let after = arranged(r.clone());
             assert!(r.0 == after.0 && r.1 == after.1, "{what}: {}", names(&after));

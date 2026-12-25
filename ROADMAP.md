@@ -44,31 +44,28 @@ Still to do:
 
 ## Editing and annotations
 
-- Shapes, arrows and text boxes.
-- Pen colour and width; an eraser.
-- Edit and move existing notes.
-- Fill in PDF forms.
-- Redaction that removes the content, not just covers it.
-- Undo for delete, insert and remove-annotation without a whole-document snapshot.
+Done, not released yet: shapes, arrows, text boxes, an eraser, pen colour and width, moving and changing marks and notes, filling in forms, redaction that removes the content, and undo that keeps shared parts only once.
+
+- Forms that work out sums by themselves. Shorui runs no scripts, so this needs a safe way of its own.
+- Redacting every place of a word at once.
 
 ## Reading
 
 Shipped in 0.5.0: page and zoom remembered for every recent file, a start screen with covers and pinning, reopen closed tab, match case and whole-word search, a results list, presentation mode, and night reading.
 
-- Thumbnails for the outline targets.
-- Text-to-speech using the Windows voices.
-- A recent-files jump list on the taskbar icon.
-- Night reading that leaves photographs alone and only flips text and line art.
+Done, not released yet: reading aloud with the Windows voices, night reading that leaves photographs alone, small pictures in the outline, and recent files on the taskbar icon.
+
+- Reading aloud on Android.
 
 ## Books
 
 Shipped in 1.0.0: the bookshelf and reader. In 1.1.0: the Android app, and copying books to an e-ink Kindle.
 
 - A dictionary for the word you select, Japanese first.
-- CBR and CB7 comics.
+- CBR and CB7 comics on Android. They are done for Windows, not released yet.
 
 ## Platform
 
 - Code signing, so SmartScreen stops warning on the installer.
 - Test against a corpus of large and awkward real-world PDFs.
-- Portable build: one folder, settings beside the exe.
+- A portable build in each release. The script is there: `tools\build-portable.ps1`.

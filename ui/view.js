@@ -104,17 +104,20 @@ export function simple(s, breaks = new Set()) {
 /** The text as it's read, without furigana, and a way back to places. */
 export function plain(text) {
   let s = '', last = null;
-  const parts = [], breaks = new Set();
+  const parts = [], breaks = new Set(), turns = [];
   for (const { n, at } of text.nodes) {
     if (n.parentElement?.closest('rt, rp, script, style')) continue;
     const block = n.parentElement?.closest('p, div, li, dt, dd, td, th, h1, h2, h3, h4, h5, h6, blockquote, section, body');
     if (block !== last) breaks.add(s.length);
+    else if (/^br$/i.test(n.previousSibling?.nodeName)) turns.push(s.length);
     last = block;
     parts.push({ from: s.length, at });
     s += n.data;
   }
   return {
     s,
+    /** Where a paragraph or a new line starts. */
+    starts: [...breaks, ...turns],
     simple: () => simple(s, breaks),
     /** Whether a new paragraph starts inside this piece. */
     broken: (a, b) => { for (let i = a + 1; i < b; i++) if (breaks.has(i)) return true; return false; },
@@ -425,7 +428,8 @@ export class Flow {
       ::selection { background: rgba(124, 58, 237, .45); }
       ${Object.entries(COLORS).map(([n, c]) => `::highlight(m-${n}) { background-color: rgba(${c}, ${paper.dark ? 0.32 : 0.6}); }`).join(' ')}
       ::highlight(m-note) { text-decoration: underline 2px ${paper.link}; }
-      ::highlight(m-found) { background-color: #7c3aed; color: #fff; }`;
+      ::highlight(m-found) { background-color: #7c3aed; color: #fff; }
+      ::highlight(m-aloud) { background-color: rgba(167, 139, 250, .3); text-decoration: underline 2px #a78bfa; }`;
   }
 
   get root() { return this.doc.scrollingElement ?? this.doc.documentElement; }
@@ -622,6 +626,30 @@ export class Flow {
     for (const c of Object.keys(COLORS)) put('m-' + c, this.highlights.filter((h) => h.color === c), 0);
     put('m-note', this.highlights.filter((h) => h.note), 1);
     put('m-found', [this.found], 2);
+    put('m-aloud', [this.aloud], 3);
+  }
+
+  /** The sentence that is read aloud. */
+  speaks(mark) {
+    this.aloud = mark;
+    this.paint();
+  }
+
+  /** Whether a mark begins on the page you see. */
+  sees(m) {
+    const hit = m.chapter === this.chapter && this.text && this.rectAt(m.start);
+    if (!hit) return false;
+    const p = this.pos(hit.r);
+    if (this.settings.mode === 'pages') return Math.floor((p + 2) / this.step) === this.page;
+    return p >= this.scrolled - 2 && p < this.scrolled + (this.axis === 'x' ? this.size.w : this.size.h) - 40;
+  }
+
+  follow(m) { return this.go({ chapter: m.chapter, offset: m.start }); }
+
+  snippetOf(m) {
+    if (m?.chapter !== this.chapter || !this.text) return '';
+    const p = plain(this.text);
+    return p.line(p.index(m.start), Math.min(p.index(m.end - 1) + 1, p.index(m.start) + 300)).trim();
   }
 
   /** Marks for browsers that can't (see canSpeak): coloured boxes over what you see of the page. */

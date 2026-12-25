@@ -31,13 +31,28 @@ use ort::{
 use sha2::{Digest, Sha256};
 use shorui_problems::{Detail, Problem, note, quietly};
 
-use crate::ocr::{Engine, Kind, Lines};
+use crate::{
+    ocr::{Engine, Kind, Lines},
+    render::cjk,
+};
 
 /// Detection input is limited to this many pixels on its longer side.
 const DET_MAX: u32 = 2048;
+/// The same for the large finder. It reads no worse for it, and takes 3 GB of memory on the processor instead of 5.
+const DET_LARGE: u32 = 1536;
 /// Recognition input height, fixed by the model.
 const REC_H: usize = 48;
 const REC_MAX_W: usize = 3200;
+/// The recognisers look at a line every 8 pixels, so in a line of narrow letters some fall between two looks, and in a
+/// long one they lose their way, however good the scan is. Where a letter has less than this many pixels, or the line
+/// has more than `LONGEST`, it is read again: in parts no longer than that, stretched by `WIDER`. What comes out
+/// counts if the recogniser is surer of it. On made-up pages of 8 points that took French from 94 to 100 of 100
+/// letters, Czech from 93 to 99.7 and English with the large models from 44 to 100 (`languages_read` in
+/// render_scans_tests.rs).
+const CROWDED: f32 = 18.0;
+const LONGEST: usize = 1200;
+const WIDER: f32 = 1.5;
+const SURER: f32 = 1.03;
 /// Lines the recogniser is less sure of than this are dropped as noise.
 const MIN_SCORE: f32 = 0.5;
 
@@ -48,6 +63,8 @@ pub struct Pack {
     pub file: &'static str,
     pub sha256: &'static str,
     pub bytes: u64,
+    /// The release it is in. A release once made stays as it is, so what someone has downloaded goes on being right.
+    release: &'static str,
 }
 
 /// ONNX Runtime (DirectML build), DirectML and the detection model. Needed by every language.
@@ -55,18 +72,40 @@ pub const RUNTIME: Pack = Pack {
     file: "shorui-ocr-runtime-1.zip",
     sha256: "e248c6ce0e66e3286d88162e6afceda8045dbaf98e5699ff0119ceb51d9ac59f",
     bytes: 20050561,
+    release: FIRST,
 };
 pub const LATIN: Pack = Pack {
     file: "shorui-ocr-latin-1.zip",
     sha256: "ff4f900ead85b0fe4738fafc2450a29304fd483564d856f1ecfe0f72d6f6721c",
     bytes: 7326903,
+    release: FIRST,
 };
 pub const CJK: Pack = Pack {
     file: "shorui-ocr-cjk-1.zip",
     sha256: "06d5ece3af670c07c8990e80283fe8dba35fbedeea7a46b280f9d4bd6a15f1fd",
     bytes: 14085403,
+    release: FIRST,
 };
-const RELEASE: &str = "ocr-models-1";
+pub const KOREAN: Pack = Pack {
+    file: "shorui-ocr-korean-1.zip",
+    sha256: "380b9fd366bb1254e085fc2639952696edfb5f2cc595e988aa4f4669f0c62105",
+    bytes: 8331564,
+    release: SECOND,
+};
+pub const CYRILLIC: Pack = Pack {
+    file: "shorui-ocr-cyrillic-1.zip",
+    sha256: "d89801b9e30794501fd4d48af4514c1b972c9e7aaa5de4f37a8c46b5e330531c",
+    bytes: 7353160,
+    release: SECOND,
+};
+pub const LARGE: Pack = Pack {
+    file: "shorui-ocr-large-1.zip",
+    sha256: "6e99b0dfd69a30c7c13a78f05b292ce2bdf9e95bb65074184594ab343d9eb5ca",
+    bytes: 155632309,
+    release: SECOND,
+};
+const FIRST: &str = "ocr-models-1";
+const SECOND: &str = "ocr-models-2";
 
 /// A neural engine to choose in Settings. One more is one more entry here, at the end, and its files in
 /// `cache_guard` (`READ_BY`, `MODELS` and `MARKS`): a test says what is missing. ROADMAP.md has where models come from.
@@ -81,6 +120,8 @@ pub struct Reader {
     pack: Pack,
     /// What finds the lines. A pack with a larger one brings it along under another name.
     finder: &'static str,
+    /// How many pixels of the longer side of a page that is shown.
+    sees: u32,
 }
 
 pub const READERS: &[Reader] = &[
@@ -91,6 +132,7 @@ pub const READERS: &[Reader] = &[
         on_processor: key("Neural OCR for Latin-script languages, running on the processor."),
         pack: LATIN,
         finder: "det.onnx",
+        sees: DET_MAX,
     },
     Reader {
         key: "cjk",
@@ -99,6 +141,34 @@ pub const READERS: &[Reader] = &[
         on_processor: key("Neural OCR for Chinese, Japanese and English, running on the processor."),
         pack: CJK,
         finder: "det.onnx",
+        sees: DET_MAX,
+    },
+    Reader {
+        key: "korean",
+        name: key("Neural: Korean"),
+        on_card: key("Neural OCR for Korean and English, running on the graphics card."),
+        on_processor: key("Neural OCR for Korean and English, running on the processor."),
+        pack: KOREAN,
+        finder: "det.onnx",
+        sees: DET_MAX,
+    },
+    Reader {
+        key: "cyrillic",
+        name: key("Neural: Cyrillic"),
+        on_card: key("Neural OCR for Cyrillic-script languages, running on the graphics card."),
+        on_processor: key("Neural OCR for Cyrillic-script languages, running on the processor."),
+        pack: CYRILLIC,
+        finder: "det.onnx",
+        sees: DET_MAX,
+    },
+    Reader {
+        key: "large",
+        name: key("Neural: Large, Chinese & Japanese"),
+        on_card: key("Neural OCR for Chinese, Japanese and English with the large models, running on the graphics card."),
+        on_processor: key("Neural OCR for Chinese, Japanese and English with the large models, running on the processor."),
+        pack: LARGE,
+        finder: "det-large.onnx",
+        sees: DET_LARGE,
     },
 ];
 
@@ -132,10 +202,6 @@ pub fn dir() -> PathBuf {
     crate::ocr::data_dir().join("ocr")
 }
 
-fn pack_ok(p: &Pack) -> bool {
-    pack_whole(&dir(), p)
-}
-
 /// Its mark, and every one of its files there at its size: a file an antivirus took, or one cut short, makes it
 /// download again instead of an engine that can never start. (Sizes only: this is asked while Settings is drawn.)
 fn pack_whole(dir: &Path, p: &Pack) -> bool {
@@ -164,12 +230,12 @@ fn a_pack_with_a_file_missing_is_downloaded_again() {
 }
 
 pub fn installed(kind: Kind) -> bool {
-    packs(kind).into_iter().all(pack_ok)
+    packs(kind).into_iter().all(|p| pack_whole(&dir(), p))
 }
 
 /// Bytes still to download before `kind` can run.
 pub fn download_size(kind: Kind) -> u64 {
-    packs(kind).into_iter().filter(|p| !pack_ok(p)).map(|p| p.bytes).sum()
+    packs(kind).into_iter().filter(|p| !pack_whole(&dir(), p)).map(|p| p.bytes).sum()
 }
 
 pub enum Progress {
@@ -254,7 +320,7 @@ fn a_pack_never_replaces_a_different_file() {
 /// Downloads, checks and unpacks what `kind` still needs, reporting progress as it goes.
 pub fn install(kind: Kind, tx: std::sync::mpsc::Sender<Progress>, ctx: egui::Context) {
     std::thread::spawn(move || {
-        let result = install_now(kind, &tx, &ctx);
+        let result = install_into(&dir(), std::env::var("SHORUI_OCR_URL").ok().as_deref(), kind, &tx, &ctx);
         let _ = tx.send(match result {
             Ok(()) => Progress::Done(kind),
             Err(e) => Progress::Failed(e),
@@ -263,28 +329,28 @@ pub fn install(kind: Kind, tx: std::sync::mpsc::Sender<Progress>, ctx: egui::Con
     });
 }
 
-fn install_now(kind: Kind, tx: &std::sync::mpsc::Sender<Progress>, ctx: &egui::Context) -> Result<(), String> {
-    let dir = dir();
+/// `from`: another address than the releases, for tests.
+fn install_into(dir: &Path, from: Option<&str>, kind: Kind, tx: &std::sync::mpsc::Sender<Progress>, ctx: &egui::Context) -> Result<(), String> {
     let unsaved = |e: &std::io::Error| note(Problem::ReaderSave, e);
-    std::fs::create_dir_all(&dir)
+    std::fs::create_dir_all(dir)
         .inspect_err(unsaved)
         .map_err(|e| fill("Can't create {folder}. {why}", &[("folder", &dir.display()), ("why", &e)]))?;
-    let _held = crate::cache_guard::hold_chain(&dir).map_err(|e| e.to_string())?;
+    let _held = crate::cache_guard::hold_chain(dir).map_err(|e| e.to_string())?;
     // A removal still to be finished: the files it waits for are in use by this very Shorui. The next start
     // finishes it (`finish_removal`), also from a note cut short by a crash.
     if !matches!(dir.join("shorui-ocr.pending").try_exists(), Ok(false)) {
         return Err(tr("Close Shorui and open it again to finish removing the previous engine.").into());
     }
-    let base =
-        std::env::var("SHORUI_OCR_URL").unwrap_or_else(|_| format!("{}/releases/download/{RELEASE}/", crate::settings::REPO_URL));
-    let missing: Vec<&Pack> = packs(kind).into_iter().filter(|p| !pack_ok(p)).collect();
+    let missing: Vec<&Pack> = packs(kind).into_iter().filter(|p| !pack_whole(dir, p)).collect();
     let total: u64 = missing.iter().map(|p| p.bytes).sum();
     let mut before = 0;
     for p in missing {
+        let base = from.map_or_else(|| format!("{}/releases/download/{}/", crate::settings::REPO_URL, p.release), str::to_string);
+        // Given up only when nothing comes for half a minute: a slow line takes its time.
         // Download on this worker into bounded memory. No output pathname to reuse or redirect.
         let mut command = crate::updates::curl("=https,file");
         command
-            .args(["--fail", "--max-time", "900", "--max-filesize", &p.bytes.to_string()])
+            .args(["--fail", "--speed-limit", "1000", "--speed-time", "30", "--max-time", "7200", "--max-filesize", &p.bytes.to_string()])
             .arg(format!("{base}{}", p.file))
             .stdout(Stdio::piped());
         let mut child = quietly(|| command.spawn()).map_err(|e| e.to_string())?;
@@ -315,20 +381,90 @@ fn install_now(kind: Kind, tx: &std::sync::mpsc::Sender<Progress>, ctx: &egui::C
         let zip = crate::books::zip::Zip::of(std::io::Cursor::new(bytes)).ok_or(tr("Can't read the download."))?;
         let mut count = 0;
         for &(pack, name, len, hash) in crate::cache_guard::MODELS.iter().filter(|m| m.0 == p.file) {
-            let data = zip.read(name).ok_or_else(|| fill("Missing file in {pack}.", &[("pack", &pack)]))?;
+            let data = zip.read_large(name, len).ok_or_else(|| fill("Missing file in {pack}.", &[("pack", &pack)]))?;
             if data.len() as u64 != len || format!("{:x}", Sha256::digest(&data)) != hash {
                 return Err(tr("A file in the OCR pack didn't match its checksum.").into());
             }
-            put_once(&dir, name, &data)?;
+            put_once(dir, name, &data)?;
             count += 1;
         }
         if count == 0 {
             return Err(tr("Unknown OCR pack.").into());
         }
-        put_once(&dir, &format!("{}.ok", p.file), p.sha256.as_bytes())?;
+        put_once(dir, &format!("{}.ok", p.file), p.sha256.as_bytes())?;
         before += p.bytes;
     }
     Ok(())
+}
+
+/// No net, half a file, a damaged one, one that isn't there: each is said, and nothing is left behind.
+#[test]
+fn a_download_that_fails_leaves_nothing() {
+    let root = std::env::temp_dir().join(format!("shorui-packs-{}", std::process::id()));
+    let (dir, from) = (root.join("Shorui").join("ocr"), root.join("from"));
+    std::fs::create_dir_all(&from).unwrap();
+    let kind = Kind::from_key("cyrillic").unwrap();
+    // The runtime comes first, so that is the file the server has.
+    let file = from.join(RUNTIME.file);
+    let here = format!("file:///{}/", from.display().to_string().replace('\\', "/"));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let fails = |address: &str, why: &str, what: &str| {
+        let said = install_into(&dir, Some(address), kind, &tx, &egui::Context::default());
+        assert_eq!(said, Err(why.to_string()), "{what}");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "{what}");
+        assert!(rx.try_iter().all(|p| matches!(p, Progress::Bytes { done, total } if done <= total && total == RUNTIME.bytes + CYRILLIC.bytes)), "{what}");
+    };
+    let failed = "The download failed. Check the connection and try again.";
+    let damaged = "The download didn't match its checksum.";
+    fails("https://127.0.0.1:9/", failed, "nobody answers");
+    fails("https://shorui.invalid/", failed, "no such address");
+    fails(&here, failed, "no such file");
+    std::fs::File::create(&file).unwrap().set_len(RUNTIME.bytes / 2).unwrap();
+    fails(&here, damaged, "half of it");
+    std::fs::File::create(&file).unwrap().set_len(RUNTIME.bytes).unwrap();
+    fails(&here, damaged, "as long, but damaged");
+    std::fs::File::create(&file).unwrap().set_len(RUNTIME.bytes + 1).unwrap();
+    fails(&here, failed, "too long");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// Not a test: with the real packs in the folder SHORUI_OCR_PACKS. Someone has the first packs, takes the new ones, and
+/// everything goes on working; then all of it is taken away again.
+#[test]
+#[ignore = "needs the packs"]
+fn new_packs_beside_the_old_ones() {
+    let root = std::env::temp_dir().join(format!("shorui-real-packs-{}", std::process::id()));
+    let (dir, half) = (root.join("Shorui").join("ocr"), root.join("half"));
+    std::fs::create_dir_all(&half).unwrap();
+    let from = std::env::var("SHORUI_OCR_PACKS").unwrap();
+    let here = format!("file:///{}/", from.replace('\\', "/"));
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let put = |key: &str, address: &str| install_into(&dir, Some(address), Kind::from_key(key).unwrap(), &tx, &egui::Context::default());
+    let whole = |key: &str| packs(Kind::from_key(key).unwrap()).into_iter().all(|p| pack_whole(&dir, p));
+    let times = || std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap()).map(|f| (f.file_name(), f.metadata().unwrap().modified().unwrap())).collect::<Vec<_>>();
+    put("latin", &here).unwrap();
+    put("cjk", &here).unwrap();
+    let old = times();
+    for (n, r) in READERS.iter().enumerate().skip(2) {
+        assert!(!whole(r.key));
+        // First a net that breaks off: half the new pack.
+        let data = std::fs::read(Path::new(&from).join(r.pack.file)).unwrap();
+        std::fs::write(half.join(r.pack.file), &data[..data.len() / 2]).unwrap();
+        let before = times();
+        assert!(put(r.key, &format!("file:///{}/", half.display().to_string().replace('\\', "/"))).is_err());
+        assert_eq!(times(), before);
+        // A file that was cut short while it was written the last time.
+        let model = crate::cache_guard::MODELS.iter().find(|m| m.1 == format!("rec-{}.onnx", r.key)).unwrap();
+        let zip = crate::books::zip::Zip::of(std::io::Cursor::new(data)).unwrap();
+        std::fs::write(dir.join(model.1), &zip.read_large(model.1, model.2).unwrap()[..1000]).unwrap();
+        put(r.key, &here).unwrap();
+        assert!(READERS[..=n].iter().all(|r| whole(r.key)), "{}", r.key);
+    }
+    // What was there before wasn't touched, and isn't fetched again.
+    assert!(old.iter().all(|o| times().contains(o)));
+    put("latin", "https://127.0.0.1:9/").unwrap();
+    assert!(crate::cache_guard::engines(&dir, false), "{:?}", times());
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 /// Retain everything outside the trusted per-file inventory.
@@ -435,6 +571,11 @@ impl LineBox {
         (self.cx + self.ux * a - self.uy * b, self.cy + self.uy * a + self.ux * b)
     }
 
+    /// Its length in pixels at the recogniser's height.
+    fn wide(&self) -> f32 {
+        REC_H as f32 * self.half_len / self.half_h
+    }
+
     fn top(&self) -> f32 {
         self.cy - self.half_h
     }
@@ -496,7 +637,7 @@ impl Neural {
 
     fn detect(&mut self, img: &Image) -> Result<Vec<LineBox>, String> {
         let (w, h) = (img.w as f32, img.h as f32);
-        let k = (DET_MAX as f32 / w.max(h)).min(1.0);
+        let k = (self.reader.sees as f32 / w.max(h)).min(1.0);
         let nw = (((w * k) / 32.0).round() as usize * 32).max(32);
         let nh = (((h * k) / 32.0).round() as usize * 32).max(32);
         let (sx, sy) = (w / nw as f32, h / nh as f32);
@@ -520,16 +661,46 @@ impl Neural {
         Ok(boxes_from_map(prob, nw, nh, sx, sy))
     }
 
-    fn recognise_lines(&mut self, img: &Image, boxes: &[LineBox]) -> Result<Vec<Vec<(char, [f32; 4])>>, String> {
+    /// Reads the lines, and the crowded and long ones a second time (see `CROWDED`).
+    fn recognise_lines(&mut self, img: &Image, lines: &[LineBox]) -> Result<Vec<Vec<(char, [f32; 4])>>, String> {
+        let mut out = self.recognise_parts(img, lines, &vec![1.0; lines.len()])?;
+        let crowded = |n: &usize| lines[*n].wide() > LONGEST as f32 || lines[*n].wide() / (out[*n].0.len().max(1) as f32) < CROWDED;
+        let parts: Vec<(usize, LineBox, bool)> =
+            (0..lines.len()).filter(crowded).flat_map(|n| in_parts(img, &lines[n], LONGEST).into_iter().map(move |(b, gap)| (n, b, gap))).collect();
+        let boxes: Vec<LineBox> = parts.iter().map(|p| p.1).collect();
+        // Chinese, Japanese and Korean letters are wide enough as they are.
+        let square = |n: usize| out[n].0.iter().filter(|c| cjk(c.0) || hangul(c.0)).count() * 4 > out[n].0.len();
+        let stretched: Vec<f32> = parts.iter().map(|p| if square(p.0) { 1.0 } else { WIDER }).collect();
+        let mut again: Vec<Option<Text>> = vec![None; lines.len()];
+        for ((n, _, gap), (text, sure)) in parts.into_iter().zip(self.recognise_parts(img, &boxes, &stretched)?) {
+            let line = again[n].get_or_insert_default();
+            join(&mut line.0, text, gap);
+            line.1 += sure;
+        }
+        for (line, more) in out.iter_mut().zip(again) {
+            if let Some(more) = more.filter(|m| m.1 > line.1 * SURER) {
+                *line = more;
+            }
+        }
+        let mut out: Vec<_> = out.into_iter().map(|l| l.0).collect();
+        if self.reader.key == "korean" {
+            out.iter_mut().for_each(space_korean);
+        }
+        Ok(out)
+    }
+
+    /// `wider`: how much each is stretched along its line.
+    fn recognise_parts(&mut self, img: &Image, boxes: &[LineBox], wider: &[f32]) -> Result<Vec<Text>, String> {
         // Each line sampled straight out of the page at the model's height.
         let widths: Vec<usize> = boxes
             .iter()
-            .map(|b| ((REC_H as f32 * b.half_len / b.half_h).ceil() as usize).clamp(8, REC_MAX_W))
+            .zip(wider)
+            .map(|(b, wider)| ((b.wide() * wider).ceil() as usize).clamp(8, REC_MAX_W))
             .collect();
         let mut order: Vec<usize> = (0..boxes.len()).collect();
         order.sort_by_key(|&i| widths[i]);
         let batch_size = if self.gpu { 16 } else { 8 };
-        let mut out = vec![Vec::new(); boxes.len()];
+        let mut out = vec![Text::default(); boxes.len()];
         for chunk in order.chunks(batch_size) {
             let max_w = chunk.iter().map(|&i| widths[i]).max().unwrap_or(8).div_ceil(32) * 32;
             let plane = REC_H * max_w;
@@ -583,10 +754,129 @@ impl Neural {
     }
 }
 
+/// A line taken apart where it is longer than `longest` pixels at the recogniser's height, each part with whether a
+/// space's room was before it. The cuts go through the clearest gap near where one is due.
+fn in_parts(img: &Image, b: &LineBox, longest: usize) -> Vec<(LineBox, bool)> {
+    let width = b.wide().ceil() as usize;
+    let count = width.div_ceil(longest);
+    if count < 2 {
+        return vec![(*b, false)];
+    }
+    // How dark each column of the line is. Its upper and lower edge may touch the lines beside it.
+    let dark: Vec<f32> = (0..width)
+        .map(|x| {
+            let t = (x as f32 + 0.5) / width as f32 * 2.0 - 1.0;
+            (6..REC_H - 6).map(|y| {
+                let (px, py) = b.at(t, (y as f32 + 0.5) / REC_H as f32 * 2.0 - 1.0);
+                255.0 - img.sample(px - 0.5, py - 0.5).iter().sum::<f32>() / 3.0
+            }).sum::<f32>() / (REC_H - 12) as f32
+        })
+        .collect();
+    // Seen a little wider, so a gap between words wins over one between letters, and over grain.
+    const AROUND: usize = 4;
+    let soft: Vec<f32> = (0..width).map(|x| {
+        let near = &dark[x.saturating_sub(AROUND)..(x + AROUND + 1).min(width)];
+        near.iter().sum::<f32>() / near.len() as f32
+    }).collect();
+    let usual = dark.iter().sum::<f32>() / width as f32;
+    let paper = soft.iter().copied().fold(f32::MAX, f32::min);
+    let empty = |x: usize| dark[x] < paper + 0.3 * (usual - paper);
+    let (step, mut cuts) = (width / count, vec![(0, false)]);
+    for n in 1..count {
+        let due = n * step;
+        let reach = step / 4;
+        let at = (due - reach..due + reach).min_by(|x, y| soft[*x].total_cmp(&soft[*y])).unwrap_or(due);
+        let free = (0..at).rev().take_while(|x| empty(*x)).count() + (at..width).take_while(|x| empty(*x)).count();
+        cuts.push((at, free >= REC_H / 8));
+    }
+    let ends = cuts.iter().skip(1).map(|c| c.0).chain([width]);
+    cuts.iter().zip(ends).map(|(&(from, gap), to)| {
+        let (t0, t1) = (from as f32 / width as f32 * 2.0 - 1.0, to as f32 / width as f32 * 2.0 - 1.0);
+        let (cx, cy) = b.at((t0 + t1) / 2.0, 0.0);
+        (LineBox { cx, cy, half_len: b.half_len * (t1 - t0) / 2.0, ..*b }, gap)
+    }).collect()
+}
+
+/// Puts the next part of a line behind what was read of it, with a space where there was one.
+fn join(line: &mut Vec<(char, [f32; 4])>, next: Vec<(char, [f32; 4])>, gap: bool) {
+    let (Some(last), Some(first)) = (line.last(), next.first()) else { return line.extend(next) };
+    if gap && last.0 != ' ' && first.0 != ' ' && !cjk(last.0) && !cjk(first.0) {
+        line.push((' ', [0.0; 4]));
+    }
+    line.extend(next);
+}
+
+fn hangul(c: char) -> bool {
+    ('\u{ac00}'..='\u{d7a3}').contains(&c)
+}
+
+/// The Korean reader leaves out the space after a comma or a full stop. Behind a Korean word there always is one.
+fn space_korean(line: &mut Vec<(char, [f32; 4])>) {
+    for at in (2..line.len()).rev() {
+        if hangul(line[at - 2].0) && matches!(line[at - 1].0, '.' | ',' | '?' | '!') && (hangul(line[at].0) || line[at].0.is_ascii_digit()) {
+            line.insert(at, (' ', [0.0; 4]));
+        }
+    }
+}
+
+#[test]
+fn korean_gets_its_spaces_back() {
+    let spaced = |text: &str| {
+        let mut line = text.chars().map(|c| (c, [1.0; 4])).collect();
+        space_korean(&mut line);
+        line.into_iter().map(|c| c.0).collect::<String>()
+    };
+    assert_eq!(spaced("있었고,배들은 떠났다.1908년에는 1,250원,3.5배. 왜?몰라"), "있었고, 배들은 떠났다. 1908년에는 1,250원, 3.5배. 왜? 몰라");
+    assert_eq!(spaced("서울.kr 3.가 끝."), "서울.kr 3.가 끝.");
+}
+
+/// A long line, level and askew, is cut in its gaps and nowhere else, and the parts together are the line.
+#[test]
+fn long_lines_are_cut_between_words() {
+    // Words are black blocks 40 wide and 20 high, 10 apart, with thin gaps of 2 for letters.
+    let (w, h) = (3000usize, 200usize);
+    for lean in [0.0f32, 0.03] {
+        let mut px = vec![255u8; w * h * 4];
+        let word = |x: usize| (50..2950).contains(&x) && (x - 50) % 50 < 40 && (x - 50) % 50 % 10 < 8;
+        for x in 0..w {
+            let y0 = (60.0 + x as f32 * lean) as usize;
+            for y in y0..y0 + 20 {
+                if word(x) {
+                    px[(y * w + x) * 4..][..3].fill(0);
+                }
+            }
+        }
+        let img = Image { px: &px, w, h };
+        let long = (1.0 + lean * lean).sqrt();
+        let b = LineBox { cx: 1500.0, cy: 70.0 + 1500.0 * lean, ux: 1.0 / long, uy: lean / long, half_len: 1460.0 * long, half_h: 14.0 };
+        assert_eq!(in_parts(&img, &LineBox { half_len: 300.0, ..b }, 1200).len(), 1);
+        let parts = in_parts(&img, &b, 1200);
+        assert_eq!(parts.len(), 5, "{lean}");
+        assert!(!parts[0].1 && parts[1..].iter().all(|p| p.1), "{lean}");
+        for pair in parts.windows(2) {
+            let (end, start) = (pair[0].0.at(1.0, 0.0), pair[1].0.at(-1.0, 0.0));
+            assert!((end.0 - start.0).abs() < 0.1 && (end.1 - start.1).abs() < 0.1);
+            let x = (end.0 - 50.0) % 50.0;
+            assert!((40.0..50.0).contains(&x), "{lean}: cut at {x} of a word");
+        }
+        let (first, last) = (parts[0].0.at(-1.0, 0.0), parts[4].0.at(1.0, 0.0));
+        assert!((first.0 - b.at(-1.0, 0.0).0).abs() < 0.1 && (last.0 - b.at(1.0, 0.0).0).abs() < 0.1);
+    }
+    let text = |s: &str| s.chars().map(|c| (c, [1.0; 4])).collect::<Vec<_>>();
+    for (a, b, gap, want) in [("one", "two", true, "one two"), ("on", "e", false, "one"), ("日本、", "東京", true, "日本、東京"), ("one ", "two", true, "one two"), ("", "two", true, "two")] {
+        let mut line = text(a);
+        join(&mut line, text(b), gap);
+        assert_eq!(line.into_iter().map(|c| c.0).collect::<String>(), want);
+    }
+}
+
+/// What was read of a line, and how sure the recogniser is of each letter, added up.
+type Text = (Vec<(char, [f32; 4])>, f32);
+
 /// Greedy CTC decoding. Returns the line's characters with boxes in image pixels, or
 /// nothing if the recogniser wasn't confident.
 #[allow(clippy::too_many_arguments)]
-fn decode(dict: &[String], seq: &[f32], steps: usize, classes: usize, width: usize, max_w: usize, b: &LineBox) -> Vec<(char, [f32; 4])> {
+fn decode(dict: &[String], seq: &[f32], steps: usize, classes: usize, width: usize, max_w: usize, b: &LineBox) -> Text {
     let step_px = max_w as f32 / steps as f32;
     let used = ((width as f32 / step_px).ceil() as usize).min(steps);
     // Runs of the same class: (class, first step, last step, best probability).
@@ -611,12 +901,9 @@ fn decode(dict: &[String], seq: &[f32], steps: usize, classes: usize, width: usi
         prev = best;
     }
     runs.retain(|r| r.0 <= dict.len());
-    if runs.is_empty() {
-        return Vec::new();
-    }
-    let score = runs.iter().map(|r| r.3).sum::<f32>() / runs.len() as f32;
-    if score < MIN_SCORE {
-        return Vec::new();
+    let sure = runs.iter().map(|r| r.3).sum::<f32>();
+    if runs.is_empty() || sure / (runs.len() as f32) < MIN_SCORE {
+        return Text::default();
     }
     // Each character owns the stretch of line from halfway after the previous one to
     // halfway before the next one. The recogniser sees a character near its middle, so the
@@ -640,7 +927,7 @@ fn decode(dict: &[String], seq: &[f32], steps: usize, classes: usize, width: usi
             out.push((c, [x0, y0, x1, y1]));
         }
     }
-    out
+    (out, sure)
 }
 
 

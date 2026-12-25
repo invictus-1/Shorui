@@ -1,21 +1,27 @@
 #![cfg_attr(not(any(debug_assertions, test)), windows_subsystem = "windows")]
 
+mod aloud;
 mod app;
 mod cache_guard;
 mod columns;
 mod books;
 mod convert;
 mod crop;
+mod draw;
+mod fill_in;
 mod menu;
 mod neural;
 mod ocr;
+mod place;
 mod print;
 mod problem_page;
+mod redact_page;
 mod render;
 mod scan_copy;
 mod settings;
 mod shutdown;
 mod single;
+mod taskbar;
 #[cfg(test)]
 mod testing;
 mod theme;
@@ -133,9 +139,5 @@ fn main() -> eframe::Result {
 
 /// Where the list of problems is, beside what else stays on this PC. The uninstaller knows it too.
 fn problem_folder() -> Option<PathBuf> {
-    // As for the settings: a portable copy, or a test run.
-    match std::env::var_os("SHORUI_CONFIG_DIR") {
-        Some(dir) => Some(PathBuf::from(dir)),
-        None => Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Shorui")),
-    }
+    place::data()
 }

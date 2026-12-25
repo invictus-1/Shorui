@@ -98,13 +98,24 @@ impl FontProvider for Script {
 }
 
 /// Read once, and kept as long as Shorui runs.
-fn windows_font((file, index): Cut) -> Option<FontData> {
+fn windows_file(file: &'static str) -> Option<&'static [u8]> {
     static READ: Mutex<BTreeMap<&str, Option<&'static [u8]>>> = Mutex::new(BTreeMap::new());
     let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
-    let bytes = (*read.entry(file).or_insert_with(|| std::fs::read(fonts_folder().join(file)).ok().map(|b| &*b.leak())))?;
-    let mut font = FontData::from_static(bytes);
+    *read.entry(file).or_insert_with(|| std::fs::read(fonts_folder().join(file)).ok().map(|b| &*b.leak()))
+}
+
+fn windows_font((file, index): Cut) -> Option<FontData> {
+    let mut font = FontData::from_static(windows_file(file)?);
     font.index = index;
     Some(font)
+}
+
+/// The ordinary fonts to look for a character in, in the order the window has them: the file, and the place in it.
+/// For text that goes on a page.
+pub fn fonts_for(c: char) -> impl Iterator<Item = (&'static [u8], u32)> {
+    let theirs = if c.is_ascii() { &[][..] } else { wanted(words::lang(), c) };
+    let all = std::iter::once(("segoeui.ttf", 0)).chain(theirs.iter().map(|cuts| cuts[0])).chain([("seguisym.ttf", 0), ("arial.ttf", 0)]);
+    all.filter_map(|(file, index)| Some((windows_file(file)?, index)))
 }
 
 fn fonts_folder() -> std::path::PathBuf {
@@ -234,6 +245,7 @@ pub enum Icon {
     RotateCw,
     RotateCcw,
     Crop,
+    Redact,
     Trash,
     Search,
     Up,
@@ -253,6 +265,20 @@ pub enum Icon {
     StarFilled,
     Book,
     Convert,
+    Pointer,
+    Eraser,
+    Line,
+    Arrow,
+    Rectangle,
+    Ellipse,
+    Text,
+    Note,
+    Aloud,
+    Play,
+    Pause,
+    /// The sentence before, and the next.
+    Before,
+    After,
 }
 
 /// Draws a 16px outline icon centred on `c` with a 1.5px stroke.
@@ -296,6 +322,33 @@ pub fn paint_icon(p: &Painter, c: Pos2, icon: Icon, color: Color32) {
             poly(&[(3.5, -6.0), (6.5, -3.0), (3.5, 0.0)]);
             seg((-6.5, 4.0), (6.5, 4.0));
             poly(&[(-3.5, 1.0), (-6.5, 4.0), (-3.5, 7.0)]);
+        }
+        Icon::Pointer => poly(&[(-4.0, -6.5), (-4.0, 4.5), (-1.2, 2.0), (0.8, 6.5), (2.8, 5.6), (0.9, 1.3), (4.6, 1.0), (-4.0, -6.5)]),
+        // A slanted block that rubs along a line.
+        Icon::Eraser => {
+            poly(&[(-6.5, 1.5), (1.0, -6.0), (6.0, -1.0), (-0.5, 5.5), (-2.5, 5.5), (-6.5, 1.5)]);
+            seg((-2.7, -2.3), (2.3, 2.7));
+            seg((-2.5, 5.5), (6.5, 5.5));
+        }
+        Icon::Line => seg((-6.0, 6.0), (6.0, -6.0)),
+        Icon::Arrow => {
+            seg((-6.0, 6.0), (6.0, -6.0));
+            poly(&[(-0.5, -6.0), (6.0, -6.0), (6.0, 0.5)]);
+        }
+        Icon::Rectangle => outline((-7.0, -5.0), (7.0, 5.0), 0),
+        Icon::Ellipse => {
+            let points = (0..=28).map(|k| (k as f32 * std::f32::consts::TAU / 28.0).sin_cos()).map(|(y, x)| at(7.0 * x, 5.0 * y));
+            p.line(points.collect(), s);
+        }
+        Icon::Text => {
+            poly(&[(-5.0, -3.5), (-5.0, -6.0), (5.0, -6.0), (5.0, -3.5)]);
+            seg((0.0, -6.0), (0.0, 6.0));
+            seg((-2.0, 6.0), (2.0, 6.0));
+        }
+        // A sheet with a folded corner.
+        Icon::Note => {
+            poly(&[(-6.0, -6.0), (6.0, -6.0), (6.0, 2.0), (2.0, 6.0), (-6.0, 6.0), (-6.0, -6.0)]);
+            poly(&[(6.0, 2.0), (2.0, 2.0), (2.0, 6.0)]);
         }
         Icon::Minus => seg((-5.0, 0.0), (5.0, 0.0)),
         Icon::Plus => {
@@ -344,6 +397,12 @@ pub fn paint_icon(p: &Painter, c: Pos2, icon: Icon, color: Color32) {
         Icon::Crop => {
             poly(&[(-3.5, -7.0), (-3.5, 3.5), (7.0, 3.5)]);
             poly(&[(-7.0, -3.5), (3.5, -3.5), (3.5, 7.0)]);
+        }
+        // Lines of text, one of them covered.
+        Icon::Redact => {
+            seg((-6.5, -5.5), (6.5, -5.5));
+            p.rect_filled(Rect::from_min_max(at(-7.0, -2.5), at(5.0, 2.5)), 1, color);
+            seg((-6.5, 5.5), (3.0, 5.5));
         }
         Icon::Search => {
             p.circle_stroke(at(-1.5, -1.5), 4.5, s);
@@ -454,6 +513,25 @@ pub fn paint_icon(p: &Painter, c: Pos2, icon: Icon, color: Color32) {
             poly(&[(-1.5, 3.0), (-4.0, 0.5), (2.5, -6.0), (5.0, -3.5), (-1.5, 3.0)]);
             poly(&[(-4.0, 0.5), (-5.0, 4.0), (-1.5, 3.0)]);
             seg((-6.5, 6.5), (6.5, 6.5));
+        }
+        Icon::Aloud => {
+            // A loudspeaker with two waves.
+            poly(&[(-7.0, -2.5), (-4.0, -2.5), (0.0, -6.0), (0.0, 6.0), (-4.0, 2.5), (-7.0, 2.5), (-7.0, -2.5)]);
+            poly(&[(2.8, -2.6), (3.8, 0.0), (2.8, 2.6)]);
+            poly(&[(5.0, -5.0), (7.0, 0.0), (5.0, 5.0)]);
+        }
+        Icon::Play => poly(&[(-4.0, -6.0), (6.0, 0.0), (-4.0, 6.0), (-4.0, -6.0)]),
+        Icon::Pause => {
+            seg((-3.0, -5.5), (-3.0, 5.5));
+            seg((3.0, -5.5), (3.0, 5.5));
+        }
+        Icon::Before => {
+            poly(&[(5.0, -5.5), (-3.0, 0.0), (5.0, 5.5), (5.0, -5.5)]);
+            seg((-5.5, -5.5), (-5.5, 5.5));
+        }
+        Icon::After => {
+            poly(&[(-5.0, -5.5), (3.0, 0.0), (-5.0, 5.5), (-5.0, -5.5)]);
+            seg((5.5, -5.5), (5.5, 5.5));
         }
         Icon::Trash => {
             seg((-6.5, -4.0), (6.5, -4.0));

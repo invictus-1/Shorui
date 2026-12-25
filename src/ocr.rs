@@ -305,7 +305,7 @@ fn load(kind: Kind, status: &SharedStatus) -> Option<Box<dyn Engine>> {
 }
 
 /// Flattens lines into the text layer's characters, in page points, with a line break after each.
-fn to_points(lines: Lines, scale: f32) -> Recognised {
+pub fn to_points(lines: Lines, scale: f32) -> Recognised {
     let (mut chars, mut boxes) = (Vec::new(), Vec::new());
     for line in lines {
         for (c, b) in line {
@@ -320,12 +320,9 @@ fn to_points(lines: Lines, scale: f32) -> Recognised {
 
 // ------------------------------------------------------------------ disk cache
 
-/// Where downloaded engines and cached text live: `%LOCALAPPDATA%\Shorui`, or SHORUI_CONFIG_DIR.
+/// Where downloaded engines and cached text live: `%LOCALAPPDATA%\Shorui`, or the folder of a portable copy.
 pub fn data_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("SHORUI_CONFIG_DIR") {
-        return PathBuf::from(dir);
-    }
-    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Shorui")
+    crate::place::data().unwrap_or_else(|| std::env::temp_dir().join("Shorui"))
 }
 
 const CACHE_MAGIC: &[u8; 8] = b"SHOCR01\n";
@@ -408,6 +405,18 @@ pub fn cache_store(key: &str, kind: Kind, page: u32, r: &Recognised) {
     let _ = f.write_all(&buf);
 }
 
+/// Deletes what was read of this file, by whichever engine.
+pub fn cache_forget(key: &str) {
+    forget_in(&data_dir().join("ocr-cache"), key);
+}
+
+/// Under every name an engine ever had, so none that came later is forgotten here, nor what an older Shorui kept.
+fn forget_in(dir: &Path, key: &str) {
+    for by in crate::cache_guard::READ_BY {
+        crate::cache_guard::remove_scan(&dir.join(format!("{key}-{by}.bin")));
+    }
+}
+
 /// Deletes the oldest cache files while the cache is larger than its limit.
 pub fn cache_trim() {
     let Ok(entries) = std::fs::read_dir(data_dir().join("ocr-cache")) else { return };
@@ -448,6 +457,29 @@ mod tests {
         assert_eq!(text(&["two", "words"]), "two words");
         assert_eq!(text(&["日本", "PDF", "語"]), "日本 PDF 語");
         assert_eq!(line(&["ab"])[1].1, [5.0, 0.0, 10.0, 10.0]);
+    }
+
+    /// After a redaction nothing that was read of the old file stays, whichever engine read it.
+    #[test]
+    fn what_was_read_is_forgotten_for_every_engine() {
+        let root = std::env::temp_dir().join(format!("shorui-forget-{}", std::process::id()));
+        let dir = root.join("Shorui").join("ocr-cache");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (key, other) = ("0".repeat(32), "1".repeat(32));
+        let names = Kind::all().map(|k| cache_path(&key, k).file_name().unwrap().to_owned()).chain([format!("{key}-windows.bin").into()]);
+        let mut kept = 0;
+        for name in names {
+            let mut page = CACHE_MAGIC.to_vec();
+            page.extend([0; 8]);
+            std::fs::write(dir.join(name), &page).unwrap();
+            std::fs::write(dir.join(format!("{other}-latin.bin")), &page).unwrap();
+            kept += 1;
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), kept + 1);
+        forget_in(&dir, &key);
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name()).collect();
+        assert_eq!(left, [std::ffi::OsString::from(format!("{other}-latin.bin"))]);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// What the setup may remove has to know every name the cache uses.

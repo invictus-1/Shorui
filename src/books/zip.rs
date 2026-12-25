@@ -129,6 +129,11 @@ impl Zip {
         self.read_up_to(name, MOST)
     }
 
+    /// The same for a file of ours that is larger, and known to be.
+    pub fn read_large(&self, name: &str, size: u64) -> Option<Vec<u8>> {
+        self.read_up_to(name, size)
+    }
+
     pub fn read_xml(&self, name: &str) -> Option<super::xml::El> {
         self.read_up_to(name, MOST_XML).map(|b| super::xml::parse(&super::book::decode(&b)))
     }
@@ -156,7 +161,7 @@ impl Zip {
 }
 
 /// UTF-8, or what Japanese Windows wrote.
-fn name(b: &[u8]) -> String {
+pub(super) fn name(b: &[u8]) -> String {
     match std::str::from_utf8(b) {
         Ok(s) => s.replace('\\', "/"),
         Err(_) => encoding_rs::SHIFT_JIS.decode_without_bom_handling(b).0.replace('\\', "/"),

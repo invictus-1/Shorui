@@ -37,6 +37,8 @@ pub enum Page<'a> {
     Text(&'a str),
     /// What the page draws, as it is written in the file.
     Raw(&'a str),
+    /// The same inside a form that is drawn at half its size, 50 points to the right.
+    Form(&'a str),
     /// A grey picture of this many dots each way, like a scan.
     Scan(u32),
 }
@@ -97,6 +99,10 @@ pub fn pdf_with(pages: &[Page], signed: bool, more: usize, with: &With) -> Vec<u
             Page::Raw(t) => {
                 parts.push(stream("", t.as_bytes()));
                 parts.push(text("null".into()));
+            }
+            Page::Form(t) => {
+                parts.push(stream("", b"q 1 0 0 1 50 0 cm /I Do Q"));
+                parts.push(stream("/Type/XObject/Subtype/Form/BBox[0 0 400 600]/Matrix[.5 0 0 .5 0 0]", t.as_bytes()));
             }
             Page::Scan(side) => {
                 parts.push(stream("", b"q 400 0 0 600 0 0 cm /I Do Q"));

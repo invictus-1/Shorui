@@ -10,7 +10,7 @@ Shorui's own code, pictures and text are under the GPLv3 with additional terms (
 
 The Android app has the Rust libraries in `libshorui.so`, PDFium in `libpdfium.so` (with one flag changed by `tools/pdfium-android.py`; the licences are in the app's settings), Kotlin's standard library (Apache-2.0), and the public certificate "ISRG Root X1" of Let's Encrypt, so old Android versions can download updates.
 
-The optional neural OCR engine is downloaded only when you choose it, from the [ocr-models-1](https://github.com/invictus-1/Shorui/releases/tag/ocr-models-1) release. Its notices are in the download:
+The optional neural OCR engine is downloaded only when you choose it, from the releases [ocr-models-1](https://github.com/invictus-1/Shorui/releases/tag/ocr-models-1) and [ocr-models-2](https://github.com/invictus-1/Shorui/releases/tag/ocr-models-2). Its notices are in the download:
 
 | Component | Licence |
 | --- | --- |

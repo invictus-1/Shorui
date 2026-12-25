@@ -86,19 +86,20 @@ The Android app is in `android`, and `android\build.ps1` builds it. What it need
 **Read**
 - Tabs, a thumbnail sidebar, continuous scrolling, and a two-page view.
 - Zoom from 10% to 6400% with Ctrl+wheel, pinch, or the toolbar. Zoom is anchored on the pointer and never blocks.
-- Outline panel when the PDF has bookmarks. Links inside pages are clickable.
+- Outline panel when the PDF has bookmarks, with a small picture of each page. Links inside pages are clickable.
 - Find in document: matches stream in as pages are searched, ignoring line breaks, with match case and whole-word options. Every match is listed with the words around it in the sidebar's Results tab.
 - Select text by dragging, double-click a word, copy with Ctrl+C. Middle or right drag pans.
-- Remembers the page and zoom of every file you open, not just the last session's tabs. The start screen shows recent files with their first page, how far you got and when; pin the ones you keep coming back to. Ctrl+Shift+T reopens a tab you closed.
+- Remembers the page and zoom of every file you open, not just the last session's tabs. The start screen shows recent files with their first page, how far you got and when; pin the ones you keep coming back to. A right-click on Shorui in the taskbar shows them too, unless Windows is set not to, or Shorui not to reopen the last tabs. Ctrl+Shift+T reopens a tab you closed.
 - Opens where you left the window: same size and place, maximized if it was (including when you closed it from the taskbar while minimized). If that spot is on a monitor that is no longer there, it opens on the main one.
-- Night reading (N) draws pages light on dark, keeping their colours.
+- Night reading (N) draws pages light on dark, keeping their colours. Photographs stay as they are.
+- Reading aloud (Ctrl+Shift+U) with the voices Windows has, from the selected text or the page you're looking at. The sentence is marked and the page follows. Pause, go a sentence on or back, and choose speed and voice. PDFs and books, not comics.
 - Presentation mode (F5): full screen, one page at a time; arrows, Space, a click or the wheel move on, Esc leaves.
 - Scanned PDFs: pages with no text are read with OCR, so find, select, copy and annotations work on them too. An optional neural engine reads poor scans much better (see below).
 - Password-protected PDFs. Drop files on the window to open them.
 - PDFs opened from Explorer become tabs in the window that is already open. Starting Shorui without a file opens another window, for reading side by side.
 
 **Books** (the book button, or Ctrl+Shift+B)
-- EPUB, MOBI and AZW3, FB2, CBZ comics and text files, without copy protection. PDFs, Word, Excel, PowerPoint, OpenDocument, RTF, web pages, Markdown and CSV go on the shelf as well. Books a shop has locked (DRM) only open in its own app.
+- EPUB, MOBI and AZW3, FB2, CBZ, CBR and CB7 comics (the last two on Windows only) and text files, without copy protection. PDFs, Word, Excel, PowerPoint, OpenDocument, RTF, web pages, Markdown and CSV go on the shelf as well. Books a shop has locked (DRM) only open in its own app.
 - A shelf with covers and how far you got: search, sort, and show what you're reading, haven't started or have finished. Put books in categories of your own, or go through them by folder. Add files, or a folder, which is looked through for new books each time the shelf opens. Books stay where they are.
 - A bar with what you need while reading: text size or zoom, fit, two pages, scrolling and paper colour. A right-click has the same and more, and "Reset to defaults" undoes any experiment.
 - Pages or scrolling, one page or two, text that fills the window or keeps a comfortable width, four paper colours, and your choice of font, size, line height, line length, margins and alignment.
@@ -111,7 +112,7 @@ The Android app is in `android`, and `android\build.ps1` builds it. What it need
 - Your place, bookmarks and notes belong to the book's contents: move or rename the file, add it again, and they are back.
 
 **Convert** (the arrows button, or Ctrl+E)
-- From PDF, EPUB, MOBI, AZW3, FB2, CBZ, Word, Excel, PowerPoint, OpenDocument, RTF, web pages, Markdown, CSV, text and pictures.
+- From PDF, EPUB, MOBI, AZW3, FB2, CBZ, CBR, CB7, Word, Excel, PowerPoint, OpenDocument, RTF, web pages, Markdown, CSV, text and pictures.
 - To PDF, EPUB, MOBI, FB2, CBZ, Word, ODT, RTF, a web page, Markdown, text, CSV, JPG or PNG.
 - Many files at once, several pictures into one PDF, and scans into text you can edit.
 - Headings, lists, tables, footnotes, links, pictures, furigana and vertical lines come along. The exact layout doesn't: a Word file or slides become a clean document, not a copy of the page. Old PowerPoint files (.ppt) have to be saved as .pptx first.
@@ -120,16 +121,23 @@ The Android app is in `android`, and `android\build.ps1` builds it. What it need
 **Annotate**
 - Highlight (H), underline (U) and strike out (S) the selected text. Highlights come in four colours.
 - Sticky notes: right-click a page and choose "Add note here". Hover a note to read it.
-- Pen (P): draw freehand on the page.
-- Right-click any of these and choose "Remove annotation".
+- The pen button (P) opens a bar with a pen, a highlighter, an eraser, lines, arrows, rectangles, ellipses, text and notes, in four colours. Shift keeps lines straight and sides equal. Text can be in any script Windows has a font for.
+- Select (V in that bar) moves marks, changes their size and colour, or takes them away. A double-click changes the words of a text or a note.
+- Right-click a mark and choose "Move or change" or "Remove annotation".
 - All of them are standard PDF annotations saved into the file, so other readers show them too.
+
+**Forms**
+- Fill in the fields of a PDF form: click one, or go through them with Tab. Text, ticks, choices and lists, with undo. Other readers show what you filled in.
+- Shorui never runs scripts in a form, so a form that works out sums by itself doesn't do that here. If the file is signed, Shorui says that a change ends the signature.
 
 **Edit pages** (turn on Editing first: Ctrl+Shift+E, the toolbar or Settings. It's off by default, so nobody changes pages by accident.)
 - Drag thumbnails to reorder pages. Ctrl+click or Shift+click selects several.
 - Right-click a thumbnail to rotate, delete, extract pages to a new PDF, or insert another PDF before or after.
 - Add a blank page before or after one, as large as the page beside it.
 - Crop (C): drag a frame around what should stay, on this page, the chosen pages or all of them. Cropping only hides the edges, also for other readers. They stay in the file, and "Show the whole page again" brings them back at any time.
-- Undo and redo for every page edit and annotation.
+- Redact (X): mark words or places, then choose Redact. Shorui takes the text, pictures, notes and form fields there out of the file and leaves black boxes. What can't be taken out safely by itself makes the whole page a picture. Undo works until you save; after that there is no way back.
+- Redaction clears only what you mark, in the file you save. The same word somewhere else, attached files, and older copies of the file stay, so look through the file before you pass it on. A font that other text still needs can go on listing single letters only the cut words had. A PDF with a password opens without one afterwards.
+- Undo and redo for every page edit, annotation, form entry and redaction.
 - Save, save as, and print. Saving writes a complete copy first and then swaps it in, so a crash or power cut never leaves half a PDF. If another program changed the file meanwhile, Shorui tells you instead of overwriting it. Quitting with unsaved changes offers to save them all.
 
 **Settings** (the gear button, or Ctrl+,): zoom on open, session restore, thumbnails, the OCR engine, highlight colour, updates, problems and an about page. `shorui.exe --settings` opens it directly.
@@ -148,12 +156,14 @@ The Android app is in `android`, and `android\build.ps1` builds it. What it need
 | Ctrl+Shift+E | Editing on or off |
 | Ctrl+R, Ctrl+Shift+R | Rotate right, left (with Editing on) |
 | C | Crop pages (with Editing on). Enter crops, Esc cancels |
+| X | Mark what to redact, or the selected text (with Editing on). Esc cancels |
 | Delete | Delete the pages selected in the sidebar (with Editing on) |
 | Ctrl+F | Find. Enter and Shift+Enter (or F3 and Shift+F3) step through matches, Esc closes |
 | Ctrl+C, Ctrl+A | Copy the selected text, select all text |
 | H | Highlight the selected text |
 | U, S | Underline, strike out the selected text |
-| P | Pen on or off |
+| P | The bar for drawing and writing, open or closed |
+| V, P, H, E, L, A, R, O, T | In that bar: select, pen, highlighter, eraser, line, arrow, rectangle, ellipse, text. Delete takes the selected mark away, Esc closes the bar |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+P | Print |
 | Ctrl+E | Convert files |
@@ -199,9 +209,9 @@ Pages set in columns are read column by column. Right-click, File, **Save a sear
 There are two engines, chosen under Settings, Scanned pages:
 
 - **Windows** (the default): the OCR engine built into Windows. Nothing to download; it reads the languages installed in Windows (Settings, Time & language, Language & region). Good on clean printed scans, weaker on skewed, low-resolution or noisy ones, and it spreads the letters of each word evenly across the word's box.
-- **Neural**: PaddleOCR's PP-OCRv5 "mobile" detection and recognition models, run by ONNX Runtime. It finds each line of text, reads it straight even when the page is skewed, and gives every character its own box, so selections are exact. It runs on the graphics card through DirectML when there is a DirectX 12 one, and on the processor otherwise. Two language packs: Latin (English and about 30 European languages) and Chinese and Japanese (which also reads English).
+- **Neural**: PaddleOCR's PP-OCRv5 "mobile" detection and recognition models, run by ONNX Runtime. It finds each line of text, reads it straight even when the page is skewed, and gives every character its own box, so selections are exact. It runs on the graphics card through DirectML when there is a DirectX 12 one, and on the processor otherwise. Language packs: Latin (English and about 30 European languages), Chinese and Japanese (which also reads English), Korean (also English) and Cyrillic (Russian, Ukrainian, Bulgarian, Serbian and others, also English). A large pack for Chinese and Japanese reads poor scans better, and needs about 3 GB of memory while it runs on the processor.
 
-The neural engine is not part of the installer. Choosing it downloads it once from this repository's [`ocr-models-1` release](https://github.com/invictus-1/Shorui/releases/tag/ocr-models-1): 27 MB for Latin, 33 MB for Chinese and Japanese, 20 MB of either being the shared runtime. Each download is checked against a SHA-256 hash built into Shorui and thrown away if it doesn't match. ONNX Runtime's telemetry is switched off. "Remove the downloaded engines" in Settings checks each installed file against the release inventory. Files still in use (the engine was running) go the next time Shorui opens. Unrecognized files stay.
+The neural engine is not part of the installer. Choosing it downloads it once from this repository's releases [`ocr-models-1`](https://github.com/invictus-1/Shorui/releases/tag/ocr-models-1) and [`ocr-models-2`](https://github.com/invictus-1/Shorui/releases/tag/ocr-models-2): 20 MB for the shared runtime, and 7 MB for Latin, 14 MB for Chinese and Japanese, 8 MB for Korean, 8 MB for Cyrillic, 149 MB for the large pack. What is there already isn't fetched again. Each download is checked against a SHA-256 hash built into Shorui and thrown away if it doesn't match. ONNX Runtime's telemetry is switched off. "Remove the downloaded engines" in Settings checks each installed file against the release inventory. Files still in use (the engine was running) go the next time Shorui opens. Unrecognized files stay.
 
 Measured on a test set of five deliberately bad scans (JPEG, noise, blur, up to 2° of skew, 105 to 150 dpi), share of characters read correctly:
 
@@ -231,6 +241,14 @@ The result is `dist\Shorui-Setup-<version>.exe`, with `shorui.exe`, `pdfium.dll`
 - The uninstaller also removes its shortcuts, registration, problem records and recognized scan text. Extracted engines are checked by name, size and SHA-256. Unverified files and WebView data stay. Check the folders named on the last screen if you share the PC.
 - `--silent` installs with no window. `--uninstall --silent` removes with no window. `--dir <folder>` installs elsewhere, and `--no-register` skips shortcuts and the registry.
 
+### Portable
+
+```powershell
+tools\build-portable.ps1
+```
+
+Run after the installer's script, it makes `dist\Shorui-Portable-<version>.zip`: one folder to put anywhere, a USB stick included. The file `portable.txt` beside `shorui.exe` makes a copy portable. Settings, bookshelf, OCR engines and everything else Shorui keeps are then in the folder `Data` beside it. An installed Shorui ignores that file.
+
 ## How it stays fast
 
 - `src/render.rs`: one worker thread owns PDFium and every open document. The UI thread never calls PDFium, so it never waits on a render.
@@ -240,10 +258,10 @@ The result is `dist\Shorui-Setup-<version>.exe`, with `shorui.exe`, `pdfium.dll`
 - Search and text extraction run on the same worker one page at a time, behind tile rendering, so scrolling and zooming stay smooth while a search is running.
 - OCR runs on its own thread. The worker renders a scanned page, hands the pixels over and carries on with tiles; a search that needs that page waits without holding anything up.
 - PDFium loads and the file opens while the window is still being created.
-- Undo keeps cheap inverse steps where it can (rotate, crop, move, add a blank page, add annotation) and falls back to a snapshot of the document only for edits with no inverse (delete, insert, remove annotation).
+- Undo keeps cheap inverse steps where it can (rotate, crop, move, add a blank page, add annotation). The others (delete, insert, fill in, redact) keep a copy of the document, but parts that are the same in several copies are kept once.
 - Printing draws each page straight onto the printer's device context, so output is vector, not a scaled bitmap.
 
-`src/app.rs` is the UI and view state, `src/crop.rs` the frame for cropping. `src/settings.rs` holds preferences, `src/updates.rs` the update check, `src/single.rs` the hand-over of files to the open window, `src/print.rs` the printing, `src/ocr.rs` the OCR thread, the Windows engine and the cache, `src/neural.rs` the neural engine and its download. `problems/` keeps the list of what went wrong. `src/books/` reads books and serves them to the page in `ui/`, which is the shelf and the reader. `src/theme.rs` holds the design tokens from the Shorui design system.
+`src/app.rs` is the UI and view state, `src/crop.rs` the frame for cropping, `src/draw.rs` and `src/marks.rs` the drawing, `src/fill_in.rs` and `src/render_forms.rs` the forms, `src/redact_page.rs`, `src/redact.rs` and `src/pdf_file.rs` the redaction, `src/snapshots.rs` what undo keeps. `src/settings.rs` holds preferences, `src/updates.rs` the update check, `src/single.rs` the hand-over of files to the open window, `src/print.rs` the printing, `src/place.rs` where everything is kept, `src/taskbar.rs` the list on the taskbar icon, `src/aloud.rs` the reading aloud, `src/night.rs` the night colours, `src/ocr.rs` the OCR thread, the Windows engine and the cache, `src/neural.rs` the neural engine and its download. `problems/` keeps the list of what went wrong. `src/books/` reads books and serves them to the page in `ui/`, which is the shelf and the reader. `src/theme.rs` holds the design tokens from the Shorui design system.
 
 ## Measuring
 
@@ -251,7 +269,8 @@ The PDF test copies text, so whatever is on your clipboard is replaced, and it p
 
 Set `SHORUI_SELFTEST` to an output folder and pass a PDF. The app runs a scripted open, zoom, search, copy and edit, night reading and presentation mode, writes `log.txt` with timings and screenshots as `.bmp`, then exits. The edit step saves a copy as `edited.pdf` in that folder; the original is not changed. Set `SHORUI_CONFIG_DIR` to a scratch folder as well, so the run leaves your settings, recent files and OCR cache alone.
 
-- `SHORUI_SELFTEST_OCR=<word>` with a scanned PDF instead: reads every page, searches for the word, and writes each page's text to `ocr-text.txt`. `SHORUI_OCR_ENGINE=windows|latin|cjk` picks the engine. `SHORUI_SELFTEST_INSTALL=latin|cjk` first installs a neural engine through the real download path, and `SHORUI_OCR_URL` points that download somewhere else (a `file:///` folder works). `SHORUI_OCR_CPU=1` keeps the neural engine off the graphics card.
+- `SHORUI_SELFTEST_OCR=<word>` with a scanned PDF instead: reads every page, searches for the word, and writes each page's text to `ocr-text.txt`. `SHORUI_OCR_ENGINE=windows|latin|cjk|korean|cyrillic|large` picks the engine. `SHORUI_SELFTEST_INSTALL=latin|cjk` first installs a neural engine through the real download path, and `SHORUI_OCR_URL` points that download somewhere else (a `file:///` folder works). `SHORUI_OCR_CPU=1` keeps the neural engine off the graphics card.
+- `SHORUI_SELFTEST_BARS=1`: a picture of each bar (drawing, writing, redacting and its question, reading aloud, cropping), then it exits. For looking at every language.
 - `SHORUI_SELFTEST_HOME=1` with no PDF: screenshots the start screen with the recent files in `SHORUI_CONFIG_DIR`.
 
 ## Icon
