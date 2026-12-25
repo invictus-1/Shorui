@@ -4311,6 +4311,12 @@ impl App {
         if let Some(r) = &d.redact {
             vis.iter().for_each(|(page, area)| r.paint(&painter, *page, *area, k_cur));
         }
+        // An empty field can't be seen on many forms.
+        if !(present || tool.is_some() || cropping || redacting || d.forms.other) {
+            for (page, r) in &vis {
+                d.forms.open(*page).for_each(|f| fill_in::tint(&painter, on_page(*r, &f.area)));
+            }
+        }
         // The field being filled in lies over the page.
         if let Some(n) = d.forms.now.as_mut()
             && let Some((_, r)) = vis.iter().find(|v| v.0 == n.page)
@@ -5001,15 +5007,18 @@ impl App {
             let Some(d) = self.docs.iter_mut().find(|d| d.id == id) else { return self.confirm = None };
             let title = if redact { tr("Redact what is marked?") } else { tr("This PDF is signed") };
             let body = if redact {
-                words::sentences(&[
+                let what = words::sentences(&[
                     &count("Text, pictures, drawings, notes and form fields under {n} marks are taken out of the document.", d.redact.as_ref().map_or(0, |r| r.marks.len()), &[]),
                     tr("You can undo it until you save. After that nobody can bring it back."),
+                ]);
+                let stays = words::sentences(&[
                     tr("Only what is marked goes: the same words in other places stay."),
                     tr("Attached files and scripts are left out of the whole document, because they could hold them too."),
                     tr("Two traces can stay: the gap is as wide as the words were, and the file's fonts can still list single letters of them."),
                     if d.forms.signed { tr("The digital signature is no longer valid then.") } else { "" },
                     if d.password.is_some() { tr("The saved file opens without its password.") } else { "" },
-                ])
+                ]);
+                format!("{what}\n\n{stays}")
             } else {
                 tr("If you fill it in, its digital signature is no longer valid. \"Save as\" keeps the signed file as it is.").to_string()
             };
@@ -5239,7 +5248,8 @@ impl App {
         } else if frame > 12 && t.shots.load(Ordering::Relaxed) as usize > k {
             (t.phase, t.frames) = (t.phase + 1, 0);
         }
-        if frame != 1 {
+        // A window nobody sees has no keyboard, so a field closes at once there: it is opened right before its picture.
+        if frame != 1 && !(k == 7 && frame == 11) {
             return;
         }
         self.settings.editing = true;

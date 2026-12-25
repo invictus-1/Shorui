@@ -83,6 +83,11 @@ impl Forms {
         self.pages.get(&page)?.iter().rev().find(on)
     }
 
+    /// Those of a page that can be filled in.
+    pub fn open(&self, page: u32) -> impl Iterator<Item = &Field> {
+        self.pages.get(&page).into_iter().flat_map(|f| f.iter()).filter(|f| !f.read_only)
+    }
+
     pub fn field(&self, page: u32, index: i32) -> Option<&Field> {
         self.pages.get(&page)?.iter().find(|f| f.index == index)
     }
@@ -328,6 +333,11 @@ impl Filling {
         }
         shown.response.contains_pointer() || pick.is_some()
     }
+}
+
+/// Shows where a field is.
+pub fn tint(painter: &egui::Painter, area: Rect) {
+    painter.rect_filled(area, 2, ACCENT.gamma_multiply(0.12));
 }
 
 /// Shows that a field can be clicked.

@@ -127,7 +127,7 @@ The Android app is in `android`, and `android\build.ps1` builds it. What it need
 - All of them are standard PDF annotations saved into the file, so other readers show them too.
 
 **Forms**
-- Fill in the fields of a PDF form: click one, or go through them with Tab. Text, ticks, choices and lists, with undo. Other readers show what you filled in.
+- Fill in the fields of a PDF form, which have a faint tint: click one, or go through them with Tab. Text, ticks, choices and lists, with undo. Other readers show what you filled in.
 - Shorui never runs scripts in a form, so a form that works out sums by itself doesn't do that here. If the file is signed, Shorui says that a change ends the signature.
 
 **Edit pages** (turn on Editing first: Ctrl+Shift+E, the toolbar or Settings. It's off by default, so nobody changes pages by accident.)
