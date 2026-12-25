@@ -120,8 +120,9 @@ The Android app is in `android`, and `android\build.ps1` builds it. What it need
 **Annotate**
 - Highlight (H), underline (U) and strike out (S) the selected text. Highlights come in four colours.
 - Sticky notes: right-click a page and choose "Add note here". Hover a note to read it.
-- Pen (P): draw freehand on the page.
-- Right-click any of these and choose "Remove annotation".
+- The pen button (P) opens a bar with a pen, a highlighter, an eraser, lines, arrows, rectangles, ellipses, text and notes, in four colours. Shift keeps lines straight and sides equal. Text can be in any script Windows has a font for.
+- Select (V in that bar) moves marks, changes their size and colour, or takes them away. A double-click changes the words of a text or a note.
+- Right-click a mark and choose "Move or change" or "Remove annotation".
 - All of them are standard PDF annotations saved into the file, so other readers show them too.
 
 **Edit pages** (turn on Editing first: Ctrl+Shift+E, the toolbar or Settings. It's off by default, so nobody changes pages by accident.)
@@ -153,7 +154,8 @@ The Android app is in `android`, and `android\build.ps1` builds it. What it need
 | Ctrl+C, Ctrl+A | Copy the selected text, select all text |
 | H | Highlight the selected text |
 | U, S | Underline, strike out the selected text |
-| P | Pen on or off |
+| P | The bar for drawing and writing, open or closed |
+| V, P, H, E, L, A, R, O, T | In that bar: select, pen, highlighter, eraser, line, arrow, rectangle, ellipse, text. Delete takes the selected mark away, Esc closes the bar |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+P | Print |
 | Ctrl+E | Convert files |

@@ -18,10 +18,11 @@ use crate::{
     books::{self, Books, Wish},
     convert::{self, window::Window as Converter},
     crop::{self, Crop, Scope},
+    draw::{self, Do, Drawing, Hand, Tool},
     menu, neural,
     ocr::Kind,
     problem_page::{self, ProblemPage},
-    render::{DocId, Edit, Gens, Link, Markup, OutlineItem, PageText, Req, Resp, TILE, line_rects},
+    render::{self, DocId, Edit, Gens, Link, Markup, OutlineItem, PageText, Req, Resp, TILE, line_rects},
     settings::{self, OpenZoom, Settings},
     shutdown, single,
     theme::{self, Icon, *},
@@ -150,6 +151,10 @@ struct DocView {
     restore: Option<(u32, f32)>,
     /// The pen stroke being drawn: page, points in page points, and the epoch they are for.
     stroke: Option<(u32, Vec<[f32; 2]>, u64)>,
+    /// The marks on its pages, and what is selected or typed there.
+    drawing: Drawing,
+    /// What the pen draws with, as it was in the last picture of the window.
+    style: draw::Style,
     /// Pages are being cropped.
     crop: Option<Crop>,
     /// Pages known to have hidden edges, and whether all were asked about.
@@ -241,6 +246,8 @@ impl DocView {
             picked: false,
             restore: None,
             stroke: None,
+            drawing: Drawing::default(),
+            style: draw::Style::default(),
             crop: None,
             cropped: HashSet::new(),
             asked_cropped: false,
@@ -279,7 +286,7 @@ impl DocView {
 
     /// Changed since the last save, or about to be.
     fn unsaved(&self) -> bool {
-        self.dirty || self.waiting > 0
+        self.dirty || self.waiting > 0 || self.drawing.typed()
     }
 
     /// Sends a change to the worker. Until its answer is here, the tab counts as changed.
@@ -296,8 +303,20 @@ impl DocView {
     /// Adds the pen stroke being drawn to the page it was begun on.
     fn end_stroke(&mut self, to: &Sender<Req>) {
         if let Some((page, points, seen)) = self.stroke.take().filter(|s| s.1.len() > 1) {
-            let edit = Edit::Ink { page, points, color: [124, 58, 237], width: 2.0 };
+            let edit = Edit::Ink { page, points, color: self.style.rgb(), width: self.style.width };
             self.change(to, Req::Edit { id: self.id, edit, seen });
+        }
+    }
+
+    /// Changes a mark as it was in state `seen` of the pages.
+    fn mark(&mut self, to: &Sender<Req>, (change, seen): (render::marks::Change, u64)) {
+        self.change(to, Req::Edit { id: self.id, edit: Edit::Mark(change), seen });
+    }
+
+    /// Puts what was typed on the page.
+    fn end_typing(&mut self, to: &Sender<Req>) {
+        if let Some(change) = self.drawing.finish() {
+            self.mark(to, change);
         }
     }
 
@@ -326,6 +345,7 @@ impl DocView {
         self.texts.clear();
         self.text_pending.clear();
         self.sel = None;
+        self.drawing.forget();
         self.hits.clear();
         self.active_hit = None;
         if let Some(c) = &mut self.crop {
@@ -704,7 +724,7 @@ fn elided(ui: &Ui, text: &str, font: egui::FontId, color: Color32, width: f32) -
 }
 
 /// The page's right-click menu.
-fn page_menu(d: &DocView, resp: &egui::Response, settings: &Settings, pen: bool, sidebar: bool, actions: &mut Vec<Action>) {
+fn page_menu(d: &DocView, resp: &egui::Response, settings: &Settings, drawing: bool, sidebar: bool, actions: &mut Vec<Action>) {
     menu::show(resp, 256.0, true, |m| {
         let at = d.menu_at.filter(|(page, _)| *page < d.n());
         let text = at.and_then(|(page, _)| d.texts.get(&page));
@@ -757,9 +777,13 @@ fn page_menu(d: &DocView, resp: &egui::Response, settings: &Settings, pen: bool,
                 actions.push(Action::CopyText(note.clone()));
             }
         }
-        if let Some((page, at)) = at.filter(|_| marked) {
+        let item = at.and_then(|(page, at)| d.drawing.at(page, at, 2.0));
+        if let Some((page, at)) = at.filter(|_| marked || item.is_some()) {
+            if item.is_some_and(|i| i.moves) && m.item(tr("Move or change"), "") {
+                actions.push(Action::Draw(Do::Change(page, at)));
+            }
             if m.item(tr("Remove annotation"), "") {
-                actions.push(Action::Unhighlight(page, at));
+                actions.push(item.map_or(Action::Unhighlight(page, at), |i| Action::Draw(Do::Take(page, i.target()))));
             }
             m.line();
         }
@@ -767,7 +791,7 @@ fn page_menu(d: &DocView, resp: &egui::Response, settings: &Settings, pen: bool,
         if m.item_if(at.is_some(), tr("Add note here"), "") {
             actions.extend(at.map(|(page, at)| Action::NoteAt(page, at)));
         }
-        if m.tick(pen, tr("Draw||with the pen"), "P") {
+        if m.tick(drawing, tr("Draw and write"), "P") {
             actions.push(Action::TogglePen);
         }
         if m.item(tr("Find"), "Ctrl+F") {
@@ -944,7 +968,10 @@ enum Action {
     Undo,
     Redo,
     Print,
+    /// Shows the bar with the pen and the other tools, or puts it away.
     TogglePen,
+    /// Something of that bar.
+    Draw(Do),
     NoteAt(u32, Vec2),
     MovePages(Vec<u32>, u32),
     InsertPdf(u32),
@@ -1131,7 +1158,9 @@ pub struct App {
     /// "Later" was chosen while the update was already downloading.
     put_off: bool,
     about_icon: Option<TextureHandle>,
+    /// The bar for drawing and writing is open, and with which tool.
     pen: bool,
+    tool: Tool,
     /// The note being typed: document, page, place and text, and the epoch the page and place are for.
     note_prompt: Option<(DocId, u32, Vec2, String, u64)>,
     side_tab: SideTab,
@@ -1297,6 +1326,7 @@ impl App {
             put_off: false,
             about_icon: None,
             pen: false,
+            tool: Tool::Pen,
             note_prompt: None,
             side_tab: SideTab::Pages,
             closed: Vec::new(),
@@ -1487,6 +1517,10 @@ impl App {
         if self.selftest.is_some() {
             return;
         }
+        let shutting = shutdown::asked();
+        if shutting || ctx.input(|i| i.viewport().close_requested()) {
+            self.docs.iter_mut().for_each(|d| d.end_typing(&self.req));
+        }
         let unsaved = self.unsaved() > 0;
         let busy = self.jobs.load(Ordering::Relaxed) > 0;
         if self.quit_after_save && !unsaved {
@@ -1528,7 +1562,7 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             }
         }
-        if shutdown::asked() && unsaved && !self.quit_confirmed {
+        if shutting && unsaved && !self.quit_confirmed {
             ask = Some(Confirm::Quit);
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
@@ -1968,6 +2002,11 @@ impl App {
                         }
                     }
                 }
+                Resp::Marks { id, epoch, page, items } => {
+                    if let Some(d) = self.doc_by_id(id).filter(|d| d.epoch == epoch) {
+                        d.drawing.arrived(page, items);
+                    }
+                }
                 Resp::Hits { id, stamp, page, hits } => {
                     if let Some(d) = self.doc_by_id(id) {
                         if d.search_stamp == stamp && d.hits.len() < 50_000 {
@@ -2040,6 +2079,7 @@ impl App {
                                     d.thumbs.remove(p);
                                     d.texts.remove(p);
                                 }
+                                d.drawing.changed(&pages);
                                 // Answers still on their way are for the old epoch: ask again.
                                 d.text_pending.clear();
                                 d.asked_cropped = false;
@@ -2050,6 +2090,7 @@ impl App {
                             None => {
                                 // What was begun on a page stays on it. A line ends there: the page may be somewhere else now.
                                 d.end_stroke(req);
+                                d.end_typing(req);
                                 d.menu_at = None;
                                 d.set_sizes(sizes, epoch);
                                 d.outline = outline;
@@ -2087,6 +2128,9 @@ impl App {
                 Resp::EditDone { id } => {
                     if let Some(d) = self.doc_by_id(id) {
                         d.waiting = d.waiting.saturating_sub(1);
+                        if d.waiting == 0 {
+                            d.drawing.settled();
+                        }
                     }
                 }
                 Resp::JobDone => {
@@ -2208,6 +2252,10 @@ impl App {
             return;
         }
         let cropping = self.docs.get(self.active).is_some_and(|d| d.crop.is_some());
+        if let Some(d) = self.docs.get(self.active).filter(|d| !d.loading && d.n() > 0) {
+            let tool = Some(self.tool).filter(|_| self.pen && !cropping && self.present.is_none());
+            actions.extend(draw::keys(ctx, &d.drawing, tool, typing, d.sel.is_some(), d.search_open).into_iter().map(Action::Draw));
+        }
         if cropping && !typing && !egui::Popup::is_any_open(ctx) {
             ctx.input_mut(|i| {
                 if i.consume_key(Modifiers::NONE, Key::Enter) {
@@ -2368,6 +2416,10 @@ impl App {
 
     fn apply(&mut self, ctx: &egui::Context, actions: Vec<Action>) {
         let now = ctx.input(|i| i.time);
+        // Whatever is done next, what was typed on a page counts.
+        if actions.iter().any(|a| !matches!(a, Action::Draw(_))) {
+            self.docs.iter_mut().for_each(|d| d.end_typing(&self.req));
+        }
         for a in actions {
             // The one place every way of changing pages comes through.
             let a = if a.edits_pages() && !self.settings.editing { Action::NeedsEditing } else { a };
@@ -2556,10 +2608,38 @@ impl App {
                 }
                 Action::TogglePen => {
                     self.pen = !self.pen;
+                    self.tool = Tool::Pen;
                     if let Some(d) = self.doc() {
                         d.sel = None;
                         d.stroke = None;
                         d.crop = None;
+                        d.drawing.let_go();
+                    }
+                }
+                Action::Draw(what) => {
+                    match what {
+                        Do::Color(c) => self.settings.drawing.color = c,
+                        Do::Width(w) => self.settings.drawing.width = w,
+                        Do::Size(s) => self.settings.drawing.size = s,
+                        Do::Highlight(i) => self.settings.highlight = i,
+                        Do::Tool(tool) => (self.pen, self.tool) = (true, tool),
+                        Do::Change(..) => (self.pen, self.tool) = (true, Tool::Select),
+                        Do::Done => self.pen = false,
+                        _ => {}
+                    }
+                    if matches!(what, Do::Color(_) | Do::Width(_) | Do::Size(_) | Do::Highlight(_)) && self.selftest.is_none() {
+                        self.settings.save();
+                    }
+                    let Some(d) = self.docs.get_mut(self.active) else { continue };
+                    if matches!(what, Do::Tool(_) | Do::Change(..) | Do::Done | Do::EndTyping | Do::Take(..)) {
+                        d.end_typing(&self.req);
+                        (d.sel, d.stroke) = (None, None);
+                    }
+                    if matches!(what, Do::Tool(_) | Do::Change(..)) {
+                        d.crop = None;
+                    }
+                    if let Some(change) = d.drawing.act(what, d.epoch) {
+                        d.mark(&self.req, change);
                     }
                 }
                 Action::NoteAt(page, at) => {
@@ -2708,6 +2788,7 @@ impl App {
                         d.go_to(pages[0]);
                     }
                     (d.sel, d.stroke) = (None, None);
+                    d.drawing.let_go();
                     d.crop = Some(Crop::new(if pages.len() > 1 { Scope::Chosen } else { Scope::This }));
                     self.pen = false;
                 }
@@ -2988,7 +3069,7 @@ impl App {
                 if theme::icon_button(ui, Icon::Highlighter, &with_key(tr("Highlight selected text"), "H"), has_sel, false).clicked() && has_sel {
                     actions.push(Action::Markup(Markup::Highlight));
                 }
-                if theme::icon_button(ui, Icon::Pen, &with_key(tr("Draw||with the pen"), "P"), true, *pen).clicked() {
+                if theme::icon_button(ui, Icon::Pen, &with_key(tr("Draw, write and change marks"), "P"), true, *pen).clicked() {
                     actions.push(Action::TogglePen);
                 }
                 sep(ui);
@@ -3533,14 +3614,20 @@ impl App {
         let ppp = ui.ctx().pixels_per_point();
         let now = ui.input(|i| i.time);
         let frame = self.frame;
-        let Self { docs, req, gens, active, settings, pen, present, wheel, sidebar, .. } = self;
+                // Whether a question or a window of its own has the keyboard.
+        let front = self.confirm.is_none() && self.password_prompt.is_none() && self.note_prompt.is_none() && !self.settings_open && !self.converter.open;
+        let Self { docs, req, gens, active, settings, pen, tool, present, wheel, sidebar, .. } = self;
         let sidebar = *sidebar;
-        let pen = *pen;
+        let drawing = *pen;
         let present = present.is_some();
         let paper = if settings.night { Color32::from_rgb(22, 22, 22) } else { PAGE };
         let Some(d) = docs.get_mut(*active) else { return };
         let cropping = d.crop.is_some();
-        let pen = pen && !cropping;
+        d.style = settings.drawing;
+        // The tool in hand. With the highlighter, the mouse chooses text as it always does.
+        let tool = Some(*tool).filter(|_| drawing && !cropping && !present);
+        let pen = tool == Some(Tool::Pen);
+        let busy = tool.is_some_and(Tool::busy);
         let painter = ui.painter_at(rect);
         if let Some(e) = &d.error {
             painter.text(
@@ -3755,6 +3842,9 @@ impl App {
                 let _ = req.send(Req::Text { id: d.id, page });
             }
         }
+        for page in d.drawing.unknown(&vis) {
+            let _ = req.send(Req::Marks { id: d.id, page });
+        }
         if d.texts.len() > 160 {
             let (cur, keep) = (d.current, d.sel);
             d.texts.retain(|p, _| p.abs_diff(cur) <= 40 || keep.is_some_and(|(a, b)| *p == a.0 || *p == b.0));
@@ -3776,6 +3866,9 @@ impl App {
         let note = here.and_then(|(page, at)| {
             d.texts.get(&page)?.notes.iter().find(|(r, _)| inside(r, at)).map(|(_, t)| t.clone())
         });
+        let hand = tool.filter(|t| *t != Tool::Pen && t.busy()).map(|tool| Hand {
+            resp: &resp, pages: &vis, k: k_cur, pointer, seen: d.epoch, tool, style: settings.drawing, waiting: d.waiting > 0,
+        });
         // How near an edge of the crop frame counts as on it, and the page it would be moved or begun on.
         let reach = 8.0 / k_cur;
         let framed = |d: &DocView, pos: egui::Pos2| {
@@ -3793,6 +3886,8 @@ impl App {
                 if let Some((page, at)) = pointer.and_then(|p| framed(d, p)) {
                     ui.ctx().set_cursor_icon(c.cursor(page, at, reach));
                 }
+            } else if let Some(h) = &hand {
+                ui.ctx().set_cursor_icon(d.drawing.cursor(h));
             } else if pen {
                 ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
             } else if link.is_some() {
@@ -3827,9 +3922,9 @@ impl App {
             d.sel = None;
             match &link {
                 _ if cropping => {}
-                Some(Link::Page(p)) if !pen => d.go_to(*p),
+                Some(Link::Page(p)) if !busy => d.go_to(*p),
                 // Only ordinary web and mail links are opened; anything else is ignored.
-                Some(Link::Uri(u)) if !pen => actions.push(Action::OpenLink(u.clone())),
+                Some(Link::Uri(u)) if !busy => actions.push(Action::OpenLink(u.clone())),
                 _ => {}
             }
         }
@@ -3842,9 +3937,9 @@ impl App {
             }
         }
         if !present {
-            page_menu(d, &resp, settings, pen, sidebar, actions);
+            page_menu(d, &resp, settings, drawing, sidebar, actions);
         }
-        if resp.double_clicked() && !cropping {
+        if resp.double_clicked() && !cropping && !busy {
             if let Some((page, c)) = pointer.and_then(|p| locate(d, p, false)) {
                 let (a, b) = word_at(&d.texts[&page], c);
                 d.sel = Some(((page, a), (page, b)));
@@ -3865,7 +3960,7 @@ impl App {
                     let at = (pos - r.min) / k_cur;
                     Some((page, vec![[at.x, at.y]], d.epoch))
                 });
-            } else {
+            } else if !busy {
                 let hit = origin.and_then(|p| locate(d, p, true));
                 d.sel = hit.map(|h| (h, h));
                 d.selecting = hit.is_some();
@@ -3903,7 +3998,9 @@ impl App {
             }
         }
         if resp.drag_stopped() {
-            d.selecting = false;
+            if std::mem::take(&mut d.selecting) && tool == Some(Tool::Highlighter) && d.sel.is_some() {
+                actions.push(Action::Markup(Markup::Highlight));
+            }
             d.end_stroke(req);
             if let Some(c) = &mut d.crop {
                 c.drop();
@@ -3913,7 +4010,7 @@ impl App {
             // The stroke in progress, drawn where the saved one will land.
             if let Some((_, r)) = vis.iter().find(|(p, _)| p == page) {
                 let line: Vec<egui::Pos2> = points.iter().map(|p| r.min + vec2(p[0], p[1]) * k_cur).collect();
-                painter.line(line, Stroke::new((2.0 * k_cur).max(1.0), ACCENT));
+                painter.line(line, Stroke::new((d.style.width * k_cur).max(1.0), draw::shown(d.style.rgb(), settings.night)));
             }
         }
 
@@ -3955,6 +4052,16 @@ impl App {
             }
         }
 
+        if let Some(h) = &hand {
+            let (changes, note) = d.drawing.mouse(ui, h);
+            changes.into_iter().for_each(|c| d.mark(req, c));
+            actions.extend(note.map(|(page, at)| Action::NoteAt(page, at)));
+            d.drawing.paint(&painter, h, settings.night);
+        }
+        if d.drawing.typing() && (resp.clicked() && hand.is_none() || d.drawing.field(ui, &vis, k_cur, settings.night, paper, front)) {
+            d.end_typing(req);
+        }
+
         if let Some(c) = &d.crop
             && let Some((_, r)) = c.frame.and_then(|f| vis.iter().find(|v| v.0 == f.0))
         {
@@ -3967,7 +4074,7 @@ impl App {
             Some(Link::Page(p)) => Some(fill("Go to page {n}", &[("n", &(p + 1))])),
             None => None,
         });
-        if let (Some(text), Some(pos), true) = (tip, pointer, resp.hovered() && !resp.dragged() && !pen && !cropping && !menu::open(ui)) {
+        if let (Some(text), Some(pos), true) = (tip, pointer, resp.hovered() && !resp.dragged() && !busy && !cropping && !menu::open(ui)) {
             let tip_painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("page-tip")));
             let galley = tip_painter.layout(text, theme::body(), INK, 320.0);
             let size = galley.size() + vec2(SPACE_3 * 2.0, SPACE_2 * 2.0);
@@ -5278,6 +5385,10 @@ impl eframe::App for App {
             }
             if self.docs.get(self.active).is_some_and(|d| d.crop.is_some()) {
                 egui::Panel::top("crop").frame(bar(BG_200)).show_separator_line(false).show(ui, |ui| self.crop_bar(ui, &mut actions));
+            } else if let Some(d) = self.docs.get(self.active).filter(|d| self.pen && !d.loading && d.n() > 0) {
+                egui::Panel::top("drawing").frame(bar(BG_200)).show_separator_line(false).show(ui, |ui| {
+                    actions.extend(draw::bar(ui, &d.drawing, self.tool, self.settings.drawing, self.settings.highlight).into_iter().map(Action::Draw));
+                });
             }
         }
         if self.books_open {
@@ -5336,6 +5447,8 @@ mod tests {
     use crate::testing;
     use egui::{Event, ViewportCommand as Cmd, ViewportEvent};
     use std::sync::MutexGuard;
+
+    mod draw;
 
     /// Shorui without a window or an engine: the test is both.
     struct Bench {
@@ -5425,7 +5538,7 @@ mod tests {
 
         /// The requests since the last time, but not the ones for pictures.
         fn asks(&self) -> Vec<Req> {
-            self.asked.try_iter().filter(|r| !matches!(r, Req::Tile { .. } | Req::Thumb { .. } | Req::Text { .. } | Req::Cover { .. })).collect()
+            self.asked.try_iter().filter(|r| !matches!(r, Req::Tile { .. } | Req::Thumb { .. } | Req::Text { .. } | Req::Cover { .. } | Req::Marks { .. })).collect()
         }
 
         /// The names of the buttons that are shown, and their middles.

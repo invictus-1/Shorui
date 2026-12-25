@@ -5,6 +5,7 @@ mod cache_guard;
 mod books;
 mod convert;
 mod crop;
+mod draw;
 mod menu;
 mod neural;
 mod ocr;

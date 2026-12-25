@@ -103,6 +103,8 @@ pub enum Edit {
     Blank { page: u32, after: bool },
     /// Removes the topmost annotation under a point.
     RemoveAnnot { page: u32, at: [f32; 2] },
+    /// A drawing, shape, text box or note: see marks.rs.
+    Mark(marks::Change),
 }
 
 /// For an `Edit` that means the pages as they are when its turn comes.
@@ -117,6 +119,8 @@ pub enum Req {
     Save { id: DocId, path: PathBuf, over: bool },
     /// Text, links and annotation areas of one page.
     Text { id: DocId, page: u32 },
+    /// The marks on a page, to select and erase.
+    Marks { id: DocId, page: u32 },
     /// Search of the whole document. A newer search stamp cancels this one.
     Search { id: DocId, query: String, stamp: u64, case: bool, whole: bool },
     /// The text between two (page, character) positions, inclusive.
@@ -147,6 +151,8 @@ pub enum Req {
 
 #[path = "render_pages.rs"]
 pub mod pages;
+#[path = "marks.rs"]
+pub mod marks;
 
 static WORKER: OnceLock<Sender<Req>> = OnceLock::new();
 
@@ -183,6 +189,14 @@ pub struct PageText {
 }
 
 impl PageText {
+    /// One line of letters this wide, for tests of the window.
+    #[cfg(all(test, windows))]
+    pub fn line(text: &str, [x, y]: [f32; 2], wide: f32) -> Self {
+        let chars: Vec<char> = text.chars().collect();
+        let boxes = (0..chars.len()).map(|k| [x + k as f32 * wide, y, x + (k + 1) as f32 * wide, y + wide]).collect();
+        Self { chars, boxes, marks: Vec::new(), notes: Vec::new(), links: Vec::new(), ocr: false, ocr_checked: true, m: [0.0, 0.0, 1.0, 0.0, 0.0, 1.0] }
+    }
+
     fn to_view(&self, x: f32, y: f32) -> (f32, f32) {
         let m = &self.m;
         (m[0] + m[2] * x + m[4] * y, m[1] + m[3] * x + m[5] * y)
@@ -283,6 +297,7 @@ pub enum Resp {
     /// Not saved: the file has a signature that wouldn't count any more. Asks for `Save` again.
     Signed { id: DocId },
     Text { id: DocId, epoch: u64, page: u32, text: Arc<PageText> },
+    Marks { id: DocId, epoch: u64, page: u32, items: Arc<Vec<marks::Item>> },
     Hits { id: DocId, stamp: u64, page: u32, hits: Vec<Found> },
     /// The search is waiting for OCR to read this page.
     SearchReading { id: DocId, stamp: u64, page: u32 },
@@ -316,13 +331,13 @@ pub fn spawn(ctx: egui::Context, gens: Arc<Gens>, kind: Kind) -> (Sender<Req>, R
 enum AnnotSpec {
     Markup { page: u32, kind: Markup, rects: Vec<[f32; 4]>, color: [u8; 3] },
     Note { page: u32, at: [f32; 2], text: String },
-    Ink { page: u32, points: Vec<[f32; 2]>, color: [u8; 3], width: f32 },
+    Mark { page: u32, mark: marks::Mark },
 }
 
 impl AnnotSpec {
     fn page(&self) -> u32 {
         match self {
-            AnnotSpec::Markup { page, .. } | AnnotSpec::Note { page, .. } | AnnotSpec::Ink { page, .. } => *page,
+            AnnotSpec::Markup { page, .. } | AnnotSpec::Note { page, .. } | AnnotSpec::Mark { page, .. } => *page,
         }
     }
 }
@@ -429,6 +444,8 @@ enum Step {
     Unblank(u32, [f32; 2]),
     /// Removes the newest annotation on each spec's page, last spec first.
     PopAnnots(Vec<AnnotSpec>),
+    /// Puts something else into the annotation with this number on this page.
+    Mark { page: u32, index: c_int, state: marks::State },
     /// Replaces the whole document with these bytes, and what that does to the page numbers. Used for edits with no
     /// cheap inverse.
     Restore(Vec<u8>, Shift),
@@ -849,7 +866,7 @@ fn annots(page: &PdfPage<'static>) -> Vec<AnnotInfo> {
             }
             let subtype = b.FPDFAnnot_GetSubtype(a);
             let markup = matches!(subtype, ANNOT_HIGHLIGHT | ANNOT_UNDERLINE | ANNOT_SQUIGGLY | ANNOT_STRIKEOUT);
-            if markup || subtype == ANNOT_TEXT || subtype == ANNOT_INK {
+            if markup || subtype == ANNOT_TEXT || subtype == ANNOT_INK || marks::others(subtype) {
                 let mut rects = Vec::new();
                 if markup {
                     for q in 0..b.FPDFAnnot_CountAttachmentPoints(a) {
@@ -866,7 +883,8 @@ fn annots(page: &PdfPage<'static>) -> Vec<AnnotInfo> {
                 if rects.is_empty() {
                     let mut r = FS_RECTF { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 };
                     if b.is_true(b.FPDFAnnot_GetRect(a, &mut r)) {
-                        rects.push([r.left.min(r.right), r.top.min(r.bottom), r.left.max(r.right), r.top.max(r.bottom)]);
+                        let r = [r.left.min(r.right), r.top.min(r.bottom), r.left.max(r.right), r.top.max(r.bottom)];
+                        rects.extend(marks::edges(subtype, r).unwrap_or_else(|| vec![r]));
                     }
                 }
                 let note = (subtype == ANNOT_TEXT).then(|| {
@@ -884,8 +902,11 @@ fn annots(page: &PdfPage<'static>) -> Vec<AnnotInfo> {
     out
 }
 
-/// Creates one annotation. PDFium draws its appearance from the colour, quads and ink list.
+/// Creates one annotation. PDFium draws its appearance from the colour and quads.
 fn create_annot(page: &PdfPage<'static>, spec: &AnnotSpec) -> Result<(), PdfiumError> {
+    if let AnnotSpec::Mark { mark, .. } = spec {
+        return marks::create(page, mark);
+    }
     let b = page.bindings();
     let handle = b.get_handle_from_page(page);
     let fail = || PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::Unknown);
@@ -905,14 +926,7 @@ fn create_annot(page: &PdfPage<'static>, spec: &AnnotSpec) -> Result<(), PdfiumE
                 (subtype, u, *color)
             }
             AnnotSpec::Note { at, .. } => (ANNOT_TEXT, [at[0], at[1] - 20.0, at[0] + 20.0, at[1]], [255, 216, 77]),
-            AnnotSpec::Ink { points, color, width, .. } => {
-                let first = *points.first().ok_or_else(fail)?;
-                let mut u = [first[0], first[1], first[0], first[1]];
-                for p in points {
-                    u = [u[0].min(p[0]), u[1].min(p[1]), u[2].max(p[0]), u[3].max(p[1])];
-                }
-                (ANNOT_INK, [u[0] - width, u[1] - width, u[2] + width, u[3] + width], *color)
-            }
+            AnnotSpec::Mark { .. } => return Err(fail()),
         };
         let a = b.FPDFPage_CreateAnnot(handle, subtype);
         if a.is_null() {
@@ -934,11 +948,7 @@ fn create_annot(page: &PdfPage<'static>, spec: &AnnotSpec) -> Result<(), PdfiumE
             AnnotSpec::Note { text, .. } => {
                 b.FPDFAnnot_SetStringValue_str(a, "Contents", text);
             }
-            AnnotSpec::Ink { points, width, .. } => {
-                let pts: Vec<FS_POINTF> = points.iter().map(|p| FS_POINTF { x: p[0], y: p[1] }).collect();
-                b.FPDFAnnot_AddInkStroke(a, pts.as_ptr(), pts.len() as _);
-                b.FPDFAnnot_SetBorder(a, 0.0, 0.0, *width);
-            }
+            AnnotSpec::Mark { .. } => {}
         }
         b.FPDFPage_CloseAnnot(a);
     }
@@ -1606,6 +1616,7 @@ impl Worker {
                 self.send(Resp::JobDone);
             }
             Req::Copy { id, from, to } => self.copy(id, from, to),
+            Req::Marks { id, page } => self.send_marks(id, page),
             Req::Edit { id, edit, seen } => {
                 self.edit(id, edit, seen);
                 self.send(Resp::EditDone { id });
@@ -1907,8 +1918,13 @@ impl Worker {
                 if points.len() < 2 {
                     return;
                 }
-                ("", self.run_step(id, Step::AddAnnots(vec![AnnotSpec::Ink { page, points, color, width }])))
+                ("", self.run_step(id, Step::AddAnnots(vec![AnnotSpec::Mark { page, mark: marks::Mark::Pen { lines: vec![points], color, width } }])))
             }
+            Edit::Mark(change) => match self.mark(id, seen, change) {
+                Ok(Some(done)) => done,
+                Ok(None) => return,
+                Err(e) => return self.send(Resp::EditFailed { error: tr(e).into() }),
+            },
             Edit::Crop { page, frame, pages } => {
                 let pages = self.still(id, seen, pages);
                 let (boxes, small) = match self.cut(id, seen, page, frame, &pages) {
@@ -2156,6 +2172,7 @@ impl Worker {
                 let pages = specs.iter().map(AnnotSpec::page).collect();
                 Ok((Step::AddAnnots(specs), Changed::Pages(pages)))
             }
+            Step::Mark { page, index, state } => self.put_mark(id, page, index, state),
             Step::Restore(bytes, shift) => {
                 let current = self.snapshot(id)?;
                 let doc = self.load(bytes, id)?;
@@ -2235,7 +2252,7 @@ impl Worker {
 
 /// Night reading: flips each pixel's lightness between a dark paper and a light ink, keeping its
 /// colour, so text reads light on dark and pictures stay recognisable.
-fn to_night(rgba: &mut [u8]) {
+pub fn to_night(rgba: &mut [u8]) {
     const PAPER: f32 = 22.0;
     const INK: f32 = 226.0;
     for px in rgba.chunks_exact_mut(4) {
@@ -2288,6 +2305,8 @@ mod tests {
         sync::{Mutex, MutexGuard, atomic::AtomicU64},
         time::Duration,
     };
+
+    mod marks;
 
     /// One worker for all tests, which take turns: PDFium can't do two things at once.
     struct Desk {
