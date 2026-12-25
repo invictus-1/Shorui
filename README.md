@@ -136,7 +136,7 @@ The Android app is in `android`, and `android\build.ps1` builds it. What it need
 - Add a blank page before or after one, as large as the page beside it.
 - Crop (C): drag a frame around what should stay, on this page, the chosen pages or all of them. Cropping only hides the edges, also for other readers. They stay in the file, and "Show the whole page again" brings them back at any time.
 - Redact (X): mark words or places, then choose Redact. Shorui takes the text, pictures, notes and form fields there out of the file and leaves black boxes. What can't be taken out safely by itself makes the whole page a picture. Undo works until you save; after that there is no way back.
-- Redaction clears only what you mark, in the file you save. The same word somewhere else, attached files, and older copies of the file stay, so look through the file before you pass it on. A PDF with a password opens without one afterwards.
+- Redaction clears only what you mark, in the file you save. The same word somewhere else, attached files, and older copies of the file stay, so look through the file before you pass it on. A font that other text still needs can go on listing single letters only the cut words had. A PDF with a password opens without one afterwards.
 - Undo and redo for every page edit, annotation, form entry and redaction.
 - Save, save as, and print. Saving writes a complete copy first and then swaps it in, so a crash or power cut never leaves half a PDF. If another program changed the file meanwhile, Shorui tells you instead of overwriting it. Quitting with unsaved changes offers to save them all.
 

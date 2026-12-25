@@ -44,12 +44,14 @@ pub type Widths<'a> = &'a dyn Fn(&str) -> Option<Vec<f64>>;
 pub fn redact(file: Vec<u8>, marks: &BTreeMap<usize, Vec<Mark>>, pictures: &BTreeMap<usize, Picture>, said: &[String], widths: Widths) -> Result<Vec<u8>, Fail> {
     let file = File::read(file).ok_or(Fail::Refused("not read"))?;
     let pages = file.pages().ok_or(Fail::Refused("no pages"))?;
-    let mut w = Work { f: file, widths, doomed: HashSet::new(), gone: HashSet::new(), hit: HashMap::new(), fonts: HashMap::new(), marks: Vec::new(), numbers: HashSet::new(), told: Vec::new() };
+    let mut w = Work { f: file, widths, doomed: HashSet::new(), gone: HashSet::new(), hit: HashMap::new(), fonts: HashMap::new(), marks: Vec::new(), numbers: HashSet::new(), kept: HashSet::new(), emptied: HashSet::new(), told: Vec::new() };
     let mut need = Vec::new();
     for (&k, marks) in marks {
         let page = *pages.get(k).ok_or(Fail::Refused("no such page"))?;
         w.marks = marks.clone();
         w.numbers.clear();
+        w.kept.clear();
+        w.emptied.clear();
         let done = match pictures.get(&k) {
             Some(p) => {
                 w.picture(page, p);
@@ -108,6 +110,9 @@ struct Work<'a> {
     /// Of the page at work.
     marks: Vec<Mark>,
     numbers: HashSet<i64>,
+    /// The fonts it still has letters of, and those that lost some.
+    kept: HashSet<u32>,
+    emptied: HashSet<u32>,
     /// What the file itself says that something it lost was.
     told: Vec<String>,
 }
@@ -196,6 +201,8 @@ enum Codes {
 
 struct Font {
     kind: Kind,
+    /// The objects it is made of.
+    from: Vec<u32>,
 }
 
 struct Letter {
@@ -425,7 +432,9 @@ impl Work<'_> {
         {
             return Some(f.clone());
         }
-        let font = Rc::new(Font { kind: self.read_font(self.f.follow(o).dict()?)? });
+        let mut from = Vec::new();
+        refs(o, &mut from);
+        let font = Rc::new(Font { kind: self.read_font(self.f.follow(o).dict()?)?, from });
         if let Obj::Ref(n) = o {
             self.fonts.insert(*n, font.clone());
         }
@@ -743,7 +752,16 @@ impl Work<'_> {
                         Some(o @ Obj::Str(_)) => vec![o.clone()],
                         _ => return Err(BAD),
                     };
-                    if let Some(left) = self.show(&what, &s, &mut tm)? {
+                    let left = self.show(&what, &s, &mut tm)?;
+                    if let Some(font) = &s.font {
+                        let letters = |all: &[Obj]| all.iter().any(|o| matches!(o, Obj::Str(t) if !t.is_empty()));
+                        if letters(left.as_ref().unwrap_or(&what)) {
+                            self.kept.extend(&font.from);
+                        } else if left.is_some() {
+                            self.emptied.extend(&font.from);
+                        }
+                    }
+                    if let Some(left) = left {
                         out.extend(&first);
                         write(&Obj::Arr(left), &mut out);
                         out.extend(b" TJ\n");
@@ -920,6 +938,22 @@ impl Work<'_> {
         if let Some(mut list) = self.f.dict(names, "XObject").cloned() {
             list.0.retain(|(k, o)| shown.contains(k) || !matches!(o, Obj::Ref(n) if self.doomed.contains(n)));
             names.set("XObject", Obj::Dict(list));
+        }
+        if let Some(mut list) = self.f.dict(names, "Font").cloned() {
+            // A font in a file often has only the letters it is used for, in the order they came. One that lost all it
+            // had to show would still tell them. Its name stays, because the page goes on calling it.
+            for (_, o) in &mut list.0 {
+                let mut all = Vec::new();
+                refs(o, &mut all);
+                if !all.is_empty() && all.iter().all(|n| self.emptied.contains(n) && !self.kept.contains(n)) {
+                    self.doomed.extend(all);
+                    let plain = [("Type", "Font"), ("Subtype", "Type1"), ("BaseFont", "Helvetica")];
+                    let mut d = Dict::default();
+                    plain.iter().for_each(|(k, v)| d.set(k, Obj::Name(v.as_bytes().to_vec())));
+                    *o = Obj::Dict(d);
+                }
+            }
+            names.set("Font", Obj::Dict(list));
         }
         if texts && let Some(mut list) = self.f.dict(names, "Properties").cloned() {
             // Descriptions stand here too. Without them it is only a number, or a layer.

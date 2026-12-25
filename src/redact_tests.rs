@@ -556,6 +556,35 @@ fn a_turned_and_cropped_page_is_cut_where_it_was_marked() {
     }
 }
 
+/// A font made for the words that are gone would tell their letters.
+#[test]
+fn a_font_that_shows_nothing_any_more_goes_too() {
+    let cut_it = |name: &str, first: &str, second: &str| {
+        let more = [
+            thing("<</Type/Font/Subtype/Type1/BaseFont/ABCDEF+Hidden/FirstChar 97/LastChar 101/Widths[600 600 600 600 600]/ToUnicode 9 0 R>>"),
+            stream("", b"1 begincodespacerange <00> <FF> endcodespacerange 5 beginbfchar <61> <005A> <62> <0065> <63> <0062> <64> <0072> <65> <0061> endbfchar"),
+        ];
+        let mut bytes = drawn(&[first, second], "", "", "", &more);
+        let list = "/Font<</F 3 0 R>>";
+        let at = bytes.windows(list.len()).position(|w| w == list.as_bytes()).unwrap();
+        bytes.splice(at..at + list.len(), "/Font<</F 3 0 R/S 8 0 R>>".bytes());
+        let d = open(name, &moved(bytes));
+        assert!(words(&d, 0).contains("Zebra"));
+        assert!(!pictures(&cut(&d, &[[38.0, 80.0, 104.0, 106.0]])));
+        assert!(words(&d, 0).contains("Okapi") && !words(&d, 0).contains("Zebra"));
+        let bytes = std::fs::read(save(&d, name)).unwrap();
+        (holds(&bytes, "<005A>") || holds(&bytes, "Hidden"), words(&d, 0), words(&d, 1))
+    };
+    let secret = "BT /S 20 Tf 40 500 Td (abcde) Tj /F 20 Tf 0 -100 Td (Okapi) Tj ET";
+    // Also from the page that only lists it.
+    assert!(!cut_it("cut-font.pdf", secret, "BT /F 20 Tf 40 500 Td (Okapi) Tj ET").0);
+    // It stays where it is needed: on another page, and for other words of the same one.
+    let (there, _, second) = cut_it("cut-font-other.pdf", secret, "BT /S 20 Tf 40 500 Td (abcde) Tj ET");
+    assert!(there && second.contains("Zebra"));
+    let (there, first, _) = cut_it("cut-font-same.pdf", &format!("{secret} BT /S 20 Tf 40 200 Td (cde) Tj ET"), "");
+    assert!(there && first.contains("bra"));
+}
+
 #[test]
 fn wide_and_upright_fonts_are_counted_right() {
     // Two bytes a letter, letters of their own width, and one that says its codes itself.
@@ -568,7 +597,7 @@ fn wide_and_upright_fonts_are_counted_right() {
         stream("/Type/CMap/CMapName/Own", own),
     ];
     let f = File::read(drawn(&["n"], "", "", "", &more)).unwrap();
-    let mut w = Work { f, widths: &|_| None, doomed: HashSet::new(), gone: HashSet::new(), hit: HashMap::new(), fonts: HashMap::new(), marks: Vec::new(), numbers: HashSet::new(), told: Vec::new() };
+    let mut w = Work { f, widths: &|_| None, doomed: HashSet::new(), gone: HashSet::new(), hit: HashMap::new(), fonts: HashMap::new(), marks: Vec::new(), numbers: HashSet::new(), kept: HashSet::new(), emptied: HashSet::new(), told: Vec::new() };
     let on = |f: &Font, s: &[u8]| f.letters(s).unwrap().iter().map(|l| (l.bytes, l.on)).collect::<Vec<_>>();
     let f = w.font_of(&Obj::Ref(6)).unwrap();
     assert_eq!(on(&f, &[0, 1, 0, 2, 0, 3, 0, 5, 0, 6]), [(2, 1.0), (2, 0.25), (2, 0.5), (2, 2.0), (2, 2.0)]);
