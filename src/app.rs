@@ -6412,6 +6412,13 @@ mod tests {
         b.key(Key::ArrowDown);
         b.key(Key::Tab);
         assert_eq!((fills(&b), now(&b)), (vec![(0, 2, Value::Chosen(vec![1]))], Some((0, 9))));
+        // The same when one slow picture holds all of them: back to the list, one entry on, and out again.
+        shift(&mut b);
+        assert_eq!(now(&b), Some((0, 2)));
+        let keys = [Key::ArrowDown, Key::Tab].into_iter().flat_map(|key| [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }));
+        b.step(keys.collect());
+        b.step(Vec::new());
+        assert_eq!((fills(&b), now(&b)), (vec![(0, 2, Value::Chosen(vec![2]))], Some((0, 9))));
         // Several lines: Enter is one of them.
         b.step(vec![Event::Text("a".into())]);
         b.key(Key::Enter);

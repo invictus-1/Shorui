@@ -186,9 +186,13 @@ impl Filling {
         let mut did = None;
         // Tab is ours: it goes to the next field, not to the next button of the window.
         let filter = EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
-        if new || ui.memory(|m| m.has_focus(id)) {
-            // A key pressed right after the field got the keyboard must not carry it away to a button.
-            ui.memory_mut(|m| m.move_focus(FocusDirection::None));
+        let has = new || ui.memory(|m| m.has_focus(id));
+        // Esc takes the keyboard away before anything is shown, so then it isn't asked who has it.
+        if has || !menu::open(ui) {
+            if has {
+                // A key pressed right after the field got the keyboard must not carry it away to a button.
+                ui.memory_mut(|m| m.move_focus(FocusDirection::None));
+            }
             // In the order they were pressed: a slow picture can hold more than one.
             ui.input_mut(|i| {
                 i.events.retain(|e| {
