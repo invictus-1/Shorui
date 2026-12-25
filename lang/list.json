@@ -297,7 +297,7 @@
       "problems/src/problem_list.rs:63"
     ]
   },
-  "Attached files and scripts are left out of the whole document, because they could hold them too.": {
+  "Attached files, videos, sounds, 3D models and scripts are left out of the whole document, because they could hold them too.": {
     "at": [
       "src/app.rs:5016"
     ]

@@ -5013,7 +5013,7 @@ impl App {
                 ]);
                 let stays = words::sentences(&[
                     tr("Only what is marked goes: the same words in other places stay."),
-                    tr("Attached files and scripts are left out of the whole document, because they could hold them too."),
+                    tr("Attached files, videos, sounds, 3D models and scripts are left out of the whole document, because they could hold them too."),
                     tr("Two traces can stay: the gap is as wide as the words were, and the file's fonts can still list single letters of them."),
                     if d.forms.signed { tr("The digital signature is no longer valid then.") } else { "" },
                     if d.password.is_some() { tr("The saved file opens without its password.") } else { "" },

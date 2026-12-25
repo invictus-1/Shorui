@@ -478,8 +478,11 @@ fn files_for_another_program() {
         // Where each of the words is, and its first and last letter.
         let mut found = Vec::new();
         for word in secret.lines().filter(|l| !l.is_empty()) {
-            let word: Vec<char> = word.chars().collect();
-            found.extend(t.chars.windows(word.len()).enumerate().filter(|(_, w)| *w == word).map(|(k, _)| (k, k + word.len())));
+            // Small capitals are written large, and a word can be parted at the end of a line or have wide gaps.
+            let low = |c: char| c.to_lowercase().next().unwrap_or(c);
+            let word: Vec<char> = word.chars().map(low).collect();
+            let all: Vec<(usize, char)> = t.chars.iter().enumerate().filter(|(_, c)| !matches!(c, ' ' | '\r' | '\n' | '\u{2}' | '\u{ad}' | '\u{fffe}')).map(|(k, c)| (k, low(*c))).collect();
+            found.extend(all.windows(word.len()).filter(|w| w.iter().map(|l| l.1).eq(word.iter().copied())).map(|w| (w[0].0, w[word.len() - 1].0 + 1)));
         }
         println!("{name}: {} places", found.len());
         assert!(!found.is_empty(), "{name}: {:?}", t.chars.iter().collect::<String>());
@@ -682,6 +685,98 @@ fn the_shelf_forgets_the_picture_from_before() {
     assert!(lib.forget_cover(&path));
     lib.renew(&path, 3);
     assert!(!lib.shelf().books[0].cover);
+}
+
+/// Films, sounds and models are a world of their own: they go from every page, with what plays them.
+#[test]
+fn films_and_models_are_left_out() {
+    let more = [
+        // 8: a model. 9: a film. 10: how it is played. 11 to 14: the notes that show them.
+        squeezed("/Type/3D/Subtype/U3D", b"Zebra model"),
+        squeezed("/Type/EmbeddedFile/Subtype/video#2Fmp4", b"Zebra film"),
+        thing("<</S/MR/N(Zebra rendition)/C<</S/MCD/N(Zebra clip)/CT(video/mp4)/D 9 0 R>>>>"),
+        thing("<</Type/Annot/Subtype/3D/Rect[300 300 380 380]/3DD 8 0 R/3DV<</Type/3DView/XN(Zebra view)>>/Contents(Zebra seen)>>"),
+        thing("<</Type/Annot/Subtype/RichMedia/Rect[300 200 380 280]/RichMediaContent<</Assets<</Names[(Zebra.mp4)<</Type/Filespec/F(Zebra.mp4)/EF<</F 9 0 R>>>>]>>/Configurations[<</Name(Zebra set)>>]>>>>"),
+        thing("<</Type/Annot/Subtype/Screen/Rect[300 100 380 180]/T(Zebra screen)/A 15 0 R>>"),
+        thing("<</Type/Annot/Subtype/Movie/Rect[300 20 380 80]/T(Zebra movie)/Movie<</F(Zebra.avi)/Poster 8 0 R>>>>"),
+        // 15: what plays the film. 16: a link that does it from elsewhere, and one that only looks at the model.
+        thing("<</S/Rendition/OP 0/R 10 0 R/AN 13 0 R>>"),
+        thing("<</Type/Annot/Subtype/Link/Rect[40 240 200 270]/Contents(Okapi link)/A 15 0 R>>"),
+        thing("<</Type/Annot/Subtype/Link/Rect[40 200 200 230]/Contents(Okapi other)/A<</S/GoTo3DView/TA 11 0 R/V(Zebra view)>>>>"),
+        // 18: a part of the text that somebody called a movie.
+        thing("<</Type/StructTreeRoot/K 19 0 R>>"),
+        thing("<</S/Movie/P 18 0 R/T(Okapi part)>>"),
+    ];
+    let root = "/Names<</Renditions<</Names[(Zebra)10 0 R]>>>>/StructTreeRoot 18 0 R";
+    let bytes = drawn(&["BT /F 20 Tf 40 500 Td (Zebra stays) Tj ET", "BT /F 20 Tf 40 500 Td (Okapi) Tj ET"], "", "", root, &more);
+    // On the page that isn't marked.
+    let bytes = String::from_utf8_lossy(&bytes).contains("/Contents 7 0 R>>").then_some(bytes).unwrap();
+    let list = b"/Contents 7 0 R";
+    let at = bytes.windows(list.len()).position(|w| w == list).unwrap() + list.len();
+    let mut bytes = bytes;
+    bytes.splice(at..at, "/Annots[11 0 R 12 0 R 13 0 R 14 0 R 16 0 R 17 0 R]".bytes());
+    let d = open("cut-media.pdf", &moved(bytes));
+    assert!(!pictures(&cut(&d, &[[38.0, 80.0, 98.0, 106.0]])));
+    proof(&d, "cut-media-saved.pdf", &["Zebra", "U3D", "RichMedia", "Rendition", "GoTo3DView", "/Screen"], &["Okapi link", "Okapi other", "Okapi part", "stays"]);
+}
+
+/// As browsers and office programs write them: links, jumps, pictures and fields that name a cut word although nobody
+/// sees it, on pages without a mark.
+#[test]
+fn what_nobody_sees_is_looked_through_too() {
+    let more = [
+        // 8: names of places in the text, in two parts. 9 and 10: the parts.
+        thing("<</Kids[9 0 R 10 0 R]>>"),
+        thing("<</Limits[(okapi-place)(okapi-place)]/Names[(okapi-place)[4 0 R/Fit]]>>"),
+        thing("<</Limits[(sec-anna-zebra)(sec-anna-zebra)]/Names[(sec-anna-zebra)<</D[6 0 R/XYZ 11 22 0]>>]>>"),
+        // 11 to 16: links and a field on the second page.
+        thing("<</Type/Annot/Subtype/Link/Rect[40 440 200 470]/Dest(sec-anna-zebra)/Contents(To Anna Zebra)>>"),
+        thing("<</Type/Annot/Subtype/Link/Rect[40 400 200 430]/A<</S/GoTo/D/old-Anna-Zebra>>>>"),
+        thing("<</Type/Annot/Subtype/Link/Rect[40 360 200 390]/A<</S/URI/URI(https://example.com/%41nna_Zebra?x)>>>>"),
+        thing("<</Type/Annot/Subtype/Link/Rect[40 320 200 350]/A<</S/URI/URI(https://example.com/okapi)>>>>"),
+        thing("<</Type/Annot/Subtype/Widget/FT/Tx/T(Anna Zebra)/TU(Anna Zebra signs)/Rect[40 280 200 300]/F 4>>"),
+        thing("<</Type/Annot/Subtype/Link/Rect[40 240 200 270]/Dest(okapi-place)>>"),
+        // 17 to 19: a picture's description, on a page of its own.
+        thing("<</Type/StructTreeRoot/K[18 0 R 19 0 R]>>"),
+        thing("<</S/Figure/P 17 0 R/Pg 6 0 R/K 7/Alt(Picture of Anna Zebra)>>"),
+        thing("<</S/Figure/P 17 0 R/Pg 6 0 R/K 8/Alt(Picture of an okapi)>>"),
+    ];
+    let root = "/Names<</Dests 8 0 R>>/Dests<</old-Anna-Zebra[6 0 R/XYZ 33 44 0]>>/StructTreeRoot 17 0 R/AcroForm<</Fields[15 0 R]>>";
+    let bytes = drawn(&["BT /F 20 Tf 40 500 Td (Anna Zebra stays) Tj ET", "BT /F 20 Tf 40 500 Td (Okapi) Tj ET"], "", "", root, &more);
+    let list = b"/Contents 7 0 R";
+    let at = bytes.windows(list.len()).position(|w| w == list).unwrap() + list.len();
+    let mut bytes = bytes;
+    bytes.splice(at..at, "/Annots[11 0 R 12 0 R 13 0 R 14 0 R 15 0 R 16 0 R]".bytes());
+    let d = open("cut-unseen.pdf", &moved(bytes));
+    let id = d.id;
+    let areas = pages::call(move |w| crate::render::line_rects(&w.text(id, 0).unwrap().boxes[..10])).unwrap();
+    assert!(!pictures(&cut(&d, &areas)));
+    // The jumps still lead where they did.
+    proof(&d, "cut-unseen-saved.pdf", &["Zebra", "zebra", "nna_"], &["XYZ 11 22", "XYZ 33 44", "okapi-place", "example.com/okapi", "Picture of an okapi", "stays"]);
+}
+
+/// Cairo writes a word its font can't show as boxes, and the word itself after them, around nothing.
+#[test]
+fn words_around_nothing_go_with_the_drawing() {
+    let draw = "BT /F 20 Tf 40 500 Td (79D8) Tj /Span <</ActualText(Zebra told)>> BDC EMC ET \
+        /Span <</ActualText(Okapi told)>> BDC BT /F 20 Tf 40 300 Td (Okapi) Tj ET EMC";
+    let d = open("cut-nothing.pdf", &drawn(&[draw], "", "", "", &[]));
+    assert!(!pictures(&cut(&d, &[[30.0, 80.0, 120.0, 106.0]])));
+    proof(&d, "cut-nothing-saved.pdf", &["Zebra", "79D8"], &["Okapi told"]);
+}
+
+#[test]
+fn a_cut_word_is_known_again_however_it_is_written() {
+    let said = Said::new(&["Anna Schmidt".into(), "田中".into(), "Зебра".into(), "of".into()]);
+    let wide = |s: &str| [vec![0xFE, 0xFF], s.encode_utf16().flat_map(u16::to_be_bytes).collect()].concat();
+    for s in [&b"about ANNA  schmidt"[..], b"https://example.com/anna-schmidt#1", b"sec-Anna%20Schmidt", "/田中".as_bytes(), b"%E7%94%B0%E4%B8%AD", &wide("田中の報告"), &wide("Моя зебра")] {
+        assert!(said.same(s) && said.tells(s), "{}", String::from_utf8_lossy(s));
+    }
+    // A part of what was cut only counts for a text, not for an address.
+    assert!(said.same(b"Schmidt") && !said.tells(b"https://example.com/schmidt"));
+    for s in [&b"https://example.com/of"[..], b"100%", b"%", b"", &wide("田"), b"Hanna Smith"] {
+        assert!(!said.same(s) && !said.tells(s), "{}", String::from_utf8_lossy(s));
+    }
 }
 
 #[test]
