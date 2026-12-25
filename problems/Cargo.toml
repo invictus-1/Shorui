@@ -1,6 +1,6 @@
 [package]
 name = "shorui-problems"
-version = "1.6.1"
+version = "1.7.0"
 # `problems.rs` is the same file in every app of the suite, and this is what all of them understand.
 edition = "2021"
 license = "GPL-3.0-only"
