@@ -206,10 +206,11 @@
   .touch .sided .side { position: absolute; top: 0; bottom: 0; left: 0; z-index: 2; }
 }
 @media (max-width: 600px) {
-  .touch .tools input { flex: 1 1 140px; }
+  .touch .tools input { flex: 1 1 80px; min-width: 80px; }
   .touch .tools .choice { flex: 1 1 100%; order: 3; }
   .touch .tools .choice button { flex: 1 1 0; justify-content: center; padding: 0 4px; font-size: 14px; }
-  .touch .tools select { flex: 0 1 112px; order: 0; min-width: 0; padding-left: 10px; font-size: 15px; }
+  /* as wide as its longest choice: "Zuletzt gelesen" was cut off */
+  .touch .tools select { flex: 0 1 auto; max-width: 52%; order: 0; min-width: 0; padding-left: 10px; font-size: 15px; }
   .touch .tools .ib { order: 0; }
   .touch .tools > button:not(.ib) { flex: 1 1 120px; justify-content: center; order: 2; }
   .touch .grid { grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 16px 8px; }
