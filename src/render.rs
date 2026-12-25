@@ -155,6 +155,10 @@ pub enum Req {
     Ocr { id: DocId, page: u32, epoch: u64, kind: Kind, result: Option<Recognised> },
 }
 
+#[path = "night.rs"]
+mod night;
+#[cfg(not(target_os = "android"))]
+pub use night::flip as to_night;
 #[path = "render_pages.rs"]
 pub mod pages;
 #[path = "marks.rs"]
@@ -206,12 +210,17 @@ pub struct PageText {
 }
 
 impl PageText {
+    #[cfg(test)]
+    pub fn made(chars: Vec<char>, boxes: Vec<[f32; 4]>) -> Self {
+        Self { chars, boxes, marks: Vec::new(), notes: Vec::new(), links: Vec::new(), ocr: false, ocr_checked: true, m: [0.0, 0.0, 1.0, 0.0, 0.0, 1.0] }
+    }
+
     /// One line of letters this wide, for tests of the window.
     #[cfg(all(test, windows))]
     pub fn line(text: &str, [x, y]: [f32; 2], wide: f32) -> Self {
         let chars: Vec<char> = text.chars().collect();
         let boxes = (0..chars.len()).map(|k| [x + k as f32 * wide, y, x + (k + 1) as f32 * wide, y + wide]).collect();
-        Self { chars, boxes, marks: Vec::new(), notes: Vec::new(), links: Vec::new(), ocr: false, ocr_checked: true, m: [0.0, 0.0, 1.0, 0.0, 0.0, 1.0] }
+        Self::made(chars, boxes)
     }
 
     fn to_view(&self, x: f32, y: f32) -> (f32, f32) {
@@ -719,6 +728,8 @@ struct Worker {
     docs: HashMap<DocId, Doc>,
     pages: VecDeque<((DocId, u32), PdfPage<'static>)>,
     texts: VecDeque<((DocId, u32), Arc<PageText>)>,
+    /// The photographs on pages, for night reading, and at which epoch they were there.
+    photos: HashMap<(DocId, u32), (u64, Photos)>,
     ctx: egui::Context,
     out: Sender<Resp>,
     gens: Arc<Gens>,
@@ -1197,6 +1208,7 @@ fn run(
         docs: HashMap::new(),
         pages: VecDeque::new(),
         texts: VecDeque::new(),
+        photos: HashMap::new(),
         ctx,
         out,
         gens: gens.clone(),
@@ -1525,7 +1537,8 @@ impl Worker {
             let page = doc.pages().get(0).ok()?;
             let scale = width as f32 / page.width().value.max(1.0);
             let ph = (page.height().value * scale).round().clamp(1.0, width as f32 * 2.0) as i32;
-            let image = render(&page, width as i32, ph, 0, 0, width as i32, ph, night)?;
+            let photos = night.then(|| photos(&page));
+            let image = render(&page, width as i32, ph, 0, 0, width as i32, ph, photos.as_deref())?;
             Some(self.ctx.load_texture("cover", image, TextureOptions::LINEAR))
         });
         self.send(Resp::Cover { path, night, tex, pages });
@@ -1534,6 +1547,21 @@ impl Worker {
     fn drop_pages(&mut self, id: DocId) {
         self.pages.retain(|(k, _)| k.0 != id);
         self.texts.retain(|(k, _)| k.0 != id);
+        self.photos.retain(|k, _| k.0 != id);
+    }
+
+    /// The photographs on a page if it is drawn for the night. They are looked for once.
+    fn photos_at(&mut self, id: DocId, page: u32, night: bool) -> Option<Photos> {
+        let epoch = self.docs.get(&id).filter(|_| night)?.epoch;
+        if let Some((_, p)) = self.photos.get(&(id, page)).filter(|p| p.0 == epoch) {
+            return Some(p.clone());
+        }
+        let found: Photos = Arc::new(photos(self.page(id, page)?));
+        if self.photos.len() > 2_000 {
+            self.photos.clear();
+        }
+        self.photos.insert((id, page), (epoch, found.clone()));
+        Some(found)
     }
 
     /// Returns the parsed page, loading it if needed and keeping it at the front of the cache.
@@ -2304,6 +2332,7 @@ impl Worker {
     fn tile(&mut self, j: TileJob) {
         let Some(epoch) = self.docs.get(&j.id).map(|d| d.epoch) else { return };
         let night = self.gens.night.load(Ordering::Relaxed);
+        let photos = self.photos_at(j.id, j.page, night);
         let Some(page) = self.page(j.id, j.page) else { return };
         let pw = (page.width().value * j.scale).round().max(1.0) as i32;
         let ph = (page.height().value * j.scale).round().max(1.0) as i32;
@@ -2312,7 +2341,7 @@ impl Worker {
             return;
         }
         let (w, h) = ((pw - x0).min(TILE as i32), (ph - y0).min(TILE as i32));
-        let Some(image) = render(page, pw, ph, x0, y0, w, h, night) else { return };
+        let Some(image) = render(page, pw, ph, x0, y0, w, h, photos.as_ref().map(|p| &p[..])) else { return };
         let bytes = (w * h * 4) as usize;
         let tex = self.ctx.load_texture("tile", image, TextureOptions::LINEAR);
         self.send(Resp::Tile { id: j.id, epoch, night, page: j.page, scale: j.scale, tx: j.tx, ty: j.ty, tex, bytes });
@@ -2321,34 +2350,93 @@ impl Worker {
     fn thumb(&mut self, j: ThumbJob) {
         let Some(epoch) = self.docs.get(&j.id).map(|d| d.epoch) else { return };
         let night = self.gens.night.load(Ordering::Relaxed);
+        let photos = self.photos_at(j.id, j.page, night);
         let Some(page) = self.page(j.id, j.page) else { return };
         let scale = j.width as f32 / page.width().value.max(1.0);
         let pw = j.width.max(1) as i32;
         let ph = (page.height().value * scale).round().clamp(1.0, 4096.0) as i32;
-        let Some(image) = render(page, pw, ph, 0, 0, pw, ph, night) else { return };
+        let Some(image) = render(page, pw, ph, 0, 0, pw, ph, photos.as_ref().map(|p| &p[..])) else { return };
         let tex = self.ctx.load_texture("thumb", image, TextureOptions::LINEAR);
         self.send(Resp::Thumb { id: j.id, epoch, night, page: j.page, tex });
     }
 }
 
-/// Night reading: flips each pixel's lightness between a dark paper and a light ink, keeping its
-/// colour, so text reads light on dark and pictures stay recognisable.
-pub fn to_night(rgba: &mut [u8]) {
-    const PAPER: f32 = 22.0;
-    const INK: f32 = 226.0;
-    for px in rgba.chunks_exact_mut(4) {
-        let (r, g, b) = (px[0] as f32, px[1] as f32, px[2] as f32);
-        let l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        let shift = PAPER + (INK - PAPER) * (1.0 - l / 255.0) - l;
-        px[0] = (r + shift).clamp(0.0, 255.0) as u8;
-        px[1] = (g + shift).clamp(0.0, 255.0) as u8;
-        px[2] = (b + shift).clamp(0.0, 255.0) as u8;
+/// Where the photographs of a page are, in points from its top left.
+type Photos = Arc<Vec<[f32; 4]>>;
+
+/// The photographs of a page, which night reading leaves alone.
+fn photos(page: &PdfPage<'static>) -> Vec<[f32; 4]> {
+    let pictures = pictures(page);
+    if pictures.is_empty() {
+        return Vec::new();
     }
+    let points = [page.width().value.max(1.0), page.height().value.max(1.0)];
+    let wide = (night::LOOK as f32 * points[0] / points[1]).round().clamp(16.0, 4096.0) as i32;
+    let Some(image) = render(page, wide, night::LOOK, 0, 0, wide, night::LOOK, None) else { return Vec::new() };
+    night::Look::new(image.size[0], image.size[1], image.pixels.iter().map(|p| [p.r(), p.g(), p.b()])).photos_in(&pictures, points)
 }
 
-/// Renders the `w`×`h` window at (`x0`, `y0`) of a page drawn `pw`×`ph` pixels large.
+/// Where a page has pictures, in points from its top left, also those inside of forms.
+fn pictures(page: &PdfPage<'static>) -> Vec<[f32; 4]> {
+    const S: f32 = 8.0;
+    const PICTURE: i32 = 3;
+    const FORM: i32 = 5;
+    let b = page.bindings();
+    let config = PdfRenderConfig::new().set_target_size((page.width().value * S).round() as i32, (page.height().value * S).round() as i32);
+    let view = |x: f32, y: f32| page.points_to_pixels(PdfPoints::new(x), PdfPoints::new(y), &config).ok().map(|(a, b)| [a as f32 / S, b as f32 / S]);
+    let mut out = Vec::new();
+    // SAFETY: the page is open, and lets go of none of its things meanwhile. A form's are only asked for by their number.
+    unsafe {
+        let handle = b.get_handle_from_page(page);
+        // Each with the way from its form to the page.
+        let mut todo: Vec<_> = (0..b.FPDFPage_CountObjects(handle).min(20_000)).map(|k| (b.FPDFPage_GetObject(handle, k), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0f32], 0)).collect();
+        let mut seen = 0;
+        while let Some((object, m, depth)) = todo.pop() {
+            seen += 1;
+            if object.is_null() || seen > 40_000 || out.len() >= 400 {
+                continue;
+            }
+            match b.FPDFPageObj_GetType(object) {
+                PICTURE => {
+                    let mut r = [0.0f32; 4];
+                    let [x0, y0, x1, y1] = &mut r;
+                    if b.FPDFPageObj_GetBounds(object, x0, y0, x1, y1) == 0 {
+                        continue;
+                    }
+                    let corners = [(r[0], r[1]), (r[2], r[1]), (r[0], r[3]), (r[2], r[3])].map(|(x, y)| view(m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]));
+                    let [Some(a), Some(b), Some(c), Some(d)] = corners else { continue };
+                    let least = |i: usize| a[i].min(b[i]).min(c[i]).min(d[i]);
+                    let most = |i: usize| a[i].max(b[i]).max(c[i]).max(d[i]);
+                    out.push([least(0), least(1), most(0), most(1)]);
+                }
+                FORM if depth < 4 => {
+                    let mut f = FS_MATRIX { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 };
+                    if b.FPDFPageObj_GetMatrix(object, &mut f) == 0 {
+                        continue;
+                    }
+                    let to = [
+                        f.a * m[0] + f.b * m[2],
+                        f.a * m[1] + f.b * m[3],
+                        f.c * m[0] + f.d * m[2],
+                        f.c * m[1] + f.d * m[3],
+                        f.e * m[0] + f.f * m[2] + m[4],
+                        f.e * m[1] + f.f * m[3] + m[5],
+                    ];
+                    for k in 0..b.FPDFFormObj_CountObjects(object).clamp(0, 20_000) {
+                        todo.push((b.FPDFFormObj_GetObject(object, k as _), to, depth + 1));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// Renders the `w`×`h` window at (`x0`, `y0`) of a page drawn `pw`×`ph` pixels large. `night`: light on dark, but for
+/// these photographs.
 #[allow(clippy::too_many_arguments)]
-fn render(page: &PdfPage<'static>, pw: i32, ph: i32, x0: i32, y0: i32, w: i32, h: i32, night: bool) -> Option<ColorImage> {
+fn render(page: &PdfPage<'static>, pw: i32, ph: i32, x0: i32, y0: i32, w: i32, h: i32, night: Option<&[[f32; 4]]>) -> Option<ColorImage> {
     let mut bitmap = PdfBitmap::empty(w, h, PdfBitmapFormat::BGRA).ok()?;
     let config = PdfRenderConfig::new()
         .set_target_size(pw, ph)
@@ -2372,8 +2460,8 @@ fn render(page: &PdfPage<'static>, pw: i32, ph: i32, x0: i32, y0: i32, w: i32, h
         }
         raw = packed;
     }
-    if night {
-        to_night(&mut raw);
+    if let Some(photos) = night {
+        night::turn(&mut raw, w, [x0, y0], [pw, ph], [page.width().value, page.height().value], photos);
     }
     Some(ColorImage::from_rgba_premultiplied([w, h], &raw))
 }
@@ -3276,5 +3364,36 @@ pub mod tests {
         assert_eq!(all.iter().filter(|r| matches!(r, Resp::JobDone)).count(), 4);
         assert!(all.iter().any(|r| matches!(r, Resp::Copied(t) if t == "one")));
         assert_eq!(std::fs::read(to("jobs-pages.pdf")).unwrap()[..5], *b"%PDF-");
+    }
+
+    /// The page as it is drawn: a photograph and a drawing on it, in a form as well.
+    #[test]
+    fn a_pdf_keeps_its_photographs() {
+        let hex = |f: &dyn Fn(usize, usize) -> u8| (0..64 * 64).map(|i| format!("{:02x}", f(i % 64, i / 64))).collect::<String>();
+        let picture = |at: &str, f: &dyn Fn(usize, usize) -> u8| format!("q {at} cm BI /W 64 /H 64 /CS /G /BPC 8 /F /AHx ID {}> EI Q ", hex(f));
+        let photo = |x: usize, y: usize| night::tests::hills(x * 6, y * 6);
+        let drawing = |x: usize, y: usize| if x % 16 < 2 || y % 16 < 2 { 0 } else { 255 };
+        // From the top: 100 to 300 the photograph, 350 to 550 the drawing.
+        let both = picture("200 0 0 200 100 300", &photo) + &picture("200 0 0 200 100 50", &drawing);
+        let file = testing::file("night.pdf", &[Page::Raw(&both), Page::Form(&both), Page::Text("Words")], false, 0);
+        let _worker = Desk::open(&file);
+        let id = pages::open(&file, None).unwrap().0;
+        let draw = |page: u32, night: bool| image::load_from_memory(&pages::picture(id, page, 1.0, None, night).unwrap()).unwrap().to_luma8();
+        for (page, k, right) in [(0, 1.0, 0.0), (1, 0.5, 50.0)] {
+            let (day, night) = (draw(page, false), draw(page, true));
+            // In the form it is half as large, and its lower left corner stays.
+            let at = |x: f32, y: f32| ((x * k + right) as u32, (600.0 - (600.0 - y) * k) as u32);
+            for (x, y) in [(110.0, 110.0), (200.0, 200.0), (290.0, 290.0)].map(|(x, y)| at(x, y)) {
+                assert!(day[(x, y)].0[0].abs_diff(night[(x, y)].0[0]) < 6, "page {page}, {x} {y}: {:?} {:?}", day[(x, y)], night[(x, y)]);
+            }
+            let ((x, y), (px, py)) = (at(125.0, 375.0), at(50.0, 50.0));
+            assert!(day[(x, y)].0[0] > 240 && night[(x, y)].0[0] < 40, "page {page}: {:?}", night[(x, y)]);
+            assert!(night[(px, py)].0[0] < 40);
+        }
+        // A part of it is the same.
+        let part = image::load_from_memory(&pages::picture(id, 0, 1.0, Some([90, 90, 60, 60]), true).unwrap()).unwrap().to_luma8();
+        let (day, night) = (draw(0, false), draw(0, true));
+        assert!(part[(5, 5)].0[0] < 40 && part[(40, 40)].0[0].abs_diff(day[(130, 130)].0[0]) < 8 && part[(40, 40)].0[0].abs_diff(night[(130, 130)].0[0]) < 8);
+        pages::close(id);
     }
 }

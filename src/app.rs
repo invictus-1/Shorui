@@ -87,6 +87,11 @@ struct Hit {
 }
 
 const MARKED: &str = key("What you marked is still in the file. Choose Redact or Cancel first.");
+const LOCKED: Option<&str> = Some(key("Nothing can be written to this portable Shorui's folder, so settings and places in books are not kept."));
+
+mod aloud_bar;
+mod outline;
+use aloud_bar::{Aloud, Ask};
 
 /// What the sidebar shows.
 #[derive(Clone, Copy, PartialEq)]
@@ -837,6 +842,10 @@ fn page_menu(d: &DocView, resp: &egui::Response, settings: &Settings, drawing: b
             if m.item_if(find.is_some(), tr("Find this text"), "") {
                 actions.extend(find.map(Action::FindText));
             }
+            if m.item(tr("Read aloud from here"), "") {
+                // Another text may be read right now.
+                actions.extend([Action::Aloud(Ask::Stop), Action::Aloud(Ask::Start)]);
+            }
             m.line();
         }
         match link {
@@ -1013,6 +1022,8 @@ fn ago(when: u64) -> String {
 
 enum Action {
     OpenDialog,
+    /// Reading aloud.
+    Aloud(Ask),
     Open(PathBuf),
     OpenFiles(Vec<PathBuf>),
     /// Show the converter with these files in it.
@@ -1295,6 +1306,8 @@ pub struct App {
     book_title: String,
     /// A book fills the screen.
     full: bool,
+    aloud: Aloud,
+    taskbar: crate::taskbar::Taskbar,
     converter: Converter,
 }
 
@@ -1420,7 +1433,7 @@ impl App {
             settings_open: launch.show_settings,
             problems: ProblemPage::default(),
             close_menus: false,
-            ended_badly: launch.ended_badly.then_some(key("Shorui ended without closing last time. Settings, Problems has a list of what went wrong.")),
+            ended_badly: launch.ended_badly.then_some(key("Shorui ended without closing last time. Settings, Problems has a list of what went wrong.")).or(LOCKED.filter(|_| crate::place::locked())),
             update: Update::Idle,
             update_tx,
             update_rx,
@@ -1450,6 +1463,8 @@ impl App {
             books_open: false,
             book_title: String::new(),
             full: false,
+            aloud: Aloud::default(),
+            taskbar: Default::default(),
             converter: Converter::start_with(),
         };
         // Books was in front last time, and nothing else was asked for.
@@ -1867,7 +1882,7 @@ impl App {
                     "tab" if !self.docs.is_empty() => Some(Action::Books(false)),
                     _ => None,
                 }),
-                Wish::Event(_) | Wish::Ready | Wish::Broken => {}
+                Wish::Aloud(_) | Wish::Event(_) | Wish::Ready | Wish::Broken => {}
             }
         }
     }
@@ -1927,6 +1942,7 @@ impl App {
             return;
         }
         let d = self.docs.remove(i);
+        self.aloud.gone(d.id);
         let _ = self.req.send(Req::Close { id: d.id });
         if d.error.is_none() && !d.loading && d.n() > 0 {
             self.closed.push((d.path.clone(), d.current, d.zoom));
@@ -2200,7 +2216,7 @@ impl App {
                     }
                 }
                 Resp::Edited { id, epoch, sizes, outline, pages, moved, note, can_undo, can_redo } => {
-                    let Self { docs, req, gens, close_menus, .. } = self;
+                    let Self { docs, req, gens, close_menus, aloud, .. } = self;
                     if let Some(d) = docs.iter_mut().find(|d| d.id == id) {
                         match pages {
                             // Only annotations changed: redraw just those pages.
@@ -2228,6 +2244,7 @@ impl App {
                                 d.end_typing(req);
                                 d.end_field(req);
                                 d.menu_at = None;
+                                aloud.gone(id);
                                 d.set_sizes(sizes, epoch);
                                 d.outline = outline;
                                 if moved {
@@ -2329,6 +2346,11 @@ impl App {
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         if self.present.is_none() && ctx.input_mut(|i| i.consume_key(ctrl_shift, Key::B)) {
             actions.push(Action::Books(!self.books_open));
+            return;
+        }
+        // Before Ctrl+U or U alone, which would take it too.
+        if self.present.is_none() && !self.books_open && !self.docs.is_empty() && ctx.input_mut(|i| i.consume_key(ctrl_shift, Key::U)) {
+            actions.push(Action::Aloud(Ask::Start));
             return;
         }
         // Before Ctrl+E, which would take it too.
@@ -2591,6 +2613,7 @@ impl App {
                     }
                     self.say(if self.settings.editing { tr("Editing is on. Pages can be changed.") } else { tr("Editing is off.") }, false, now);
                 }
+                Action::Aloud(a) => self.aloud_ask(ctx, a),
                 Action::OpenDialog => {
                     let mut kinds = vec!["pdf"];
                     kinds.extend(books::KINDS);
@@ -3145,6 +3168,7 @@ impl App {
         let (night, editing) = (settings.night, settings.editing);
         let doc = docs.get_mut(*active).filter(|d| !d.loading && d.error.is_none() && d.n() > 0);
         let has = doc.is_some();
+        let aloud = doc.as_ref().is_some_and(|d| self.aloud.reads(d.id));
         let wide = ui.available_width();
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = SPACE_2;
@@ -3233,6 +3257,9 @@ impl App {
                 }
                 if theme::icon_button(ui, Icon::Moon, &with_key(tr("Night reading"), "N"), true, night).clicked() {
                     actions.push(Action::ToggleNight);
+                }
+                if theme::icon_button(ui, Icon::Aloud, &with_key(tr("Read aloud"), "Ctrl+Shift+U"), true, aloud).clicked() {
+                    actions.push(Action::Aloud(if aloud { Ask::Stop } else { Ask::Start }));
                 }
                 if theme::icon_button(ui, Icon::Present, &with_key(tr("Present||show the pages as a presentation"), "F5"), true, false).clicked() {
                     actions.push(Action::Present(true));
@@ -3440,42 +3467,7 @@ impl App {
             return;
         }
         if tab == SideTab::Outline {
-            let current = d.current;
-            // The entry being read: the last one that starts at or before the current page.
-            let reading = d.outline.iter().rposition(|o| o.page.is_some_and(|p| p <= current));
-            egui::ScrollArea::vertical().id_salt(("outline", d.id)).auto_shrink(false).show_rows(
-                ui,
-                26.0,
-                d.outline.len(),
-                |ui, range| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    for i in range {
-                        let item = &d.outline[i];
-                        let (rect, resp) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
-                        let row = rect.shrink2(vec2(SPACE_1, 1.0));
-                        if reading == Some(i) {
-                            ui.painter().rect_filled(row, CornerRadius::same(RADIUS_MD), ACCENT_DEEP);
-                        } else if resp.hovered() {
-                            ui.painter().rect_filled(row, CornerRadius::same(RADIUS_MD), BG_300);
-                        }
-                        let x = row.min.x + SPACE_2 + item.depth as f32 * 12.0;
-                        let color = if reading == Some(i) || resp.hovered() { INK } else { INK_MUTED };
-                        ui.painter().with_clip_rect(row.shrink2(vec2(SPACE_1, 0.0))).text(
-                            pos2(x, row.center().y),
-                            Align2::LEFT_CENTER,
-                            &item.title,
-                            theme::body(),
-                            color,
-                        );
-                        if resp.clicked() {
-                            if let Some(page) = item.page {
-                                actions.push(Action::GoTo(page));
-                            }
-                        }
-                        resp.on_hover_text(&item.title);
-                    }
-                },
-            );
+            outline::show(ui, d, width, actions);
             return;
         }
 
@@ -3813,9 +3805,9 @@ impl App {
         let ppp = ui.ctx().pixels_per_point();
         let now = ui.input(|i| i.time);
         let frame = self.frame;
-                // Whether a question or a window of its own has the keyboard.
+        // Whether a question or a window of its own has the keyboard.
         let front = self.confirm.is_none() && self.password_prompt.is_none() && self.note_prompt.is_none() && !self.settings_open && !self.converter.open;
-        let Self { docs, req, gens, active, settings, pen, tool, present, wheel, sidebar, .. } = self;
+        let Self { docs, req, gens, active, settings, pen, tool, present, wheel, sidebar, aloud, .. } = self;
         let sidebar = *sidebar;
         let drawing = *pen;
         let present = present.is_some();
@@ -4270,6 +4262,7 @@ impl App {
                 }
             }
         }
+        aloud_bar::paint(aloud, d.id, &vis, &painter, k_cur);
         if d.search_open && !d.hits.is_empty() {
             for &(page, prect) in &vis {
                 let start = d.hits.partition_point(|h| h.page < page);
@@ -4671,17 +4664,20 @@ impl App {
                 }
             });
 
-            section(ui, tr("Default app"));
-            ui.horizontal_wrapped(|ui| {
-                if ui.add(plain(tr("Choose what Shorui opens"))).clicked() {
-                    settings::open_default_apps();
-                }
-            });
-            ui.label(
-                RichText::new(tr("Opens Windows Settings, where you can set .pdf, .epub and others to Shorui."))
-                    .font(theme::caption())
-                    .color(INK_MUTED),
-            );
+            // Windows only knows the installed one.
+            if crate::place::portable().is_none() {
+                section(ui, tr("Default app"));
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add(plain(tr("Choose what Shorui opens"))).clicked() {
+                        settings::open_default_apps();
+                    }
+                });
+                ui.label(
+                    RichText::new(tr("Opens Windows Settings, where you can set .pdf, .epub and others to Shorui."))
+                        .font(theme::caption())
+                        .color(INK_MUTED),
+                );
+            }
 
             section(ui, tr("Updates"));
             ui.checkbox(
@@ -4691,9 +4687,7 @@ impl App {
             ui.horizontal_wrapped(|ui| match self.update.clone() {
                 Update::Available(version) => {
                     if ui.add(primary(&fill("Install {version}", &[("version", &version)]))).clicked() {
-                        self.update = Update::Downloading(version);
-                        self.put_off = false;
-                        updates::download(self.update_tx.clone(), ctx.clone());
+                        self.get_update(ctx, version);
                     }
                     ui.label(RichText::new(tr("A new version is available.")).font(theme::body()).color(INK_MUTED));
                 }
@@ -4783,6 +4777,18 @@ impl App {
         }
     }
 
+    /// A portable copy is only shown where the new one is: a setup would install a second Shorui.
+    fn get_update(&mut self, ctx: &egui::Context, version: String) {
+        self.put_off = false;
+        if crate::place::portable().is_some() {
+            settings::open_url(&format!("{}/releases/tag/v{version}", settings::REPO_URL));
+            self.update_popup = false;
+            return;
+        }
+        self.update = Update::Downloading(version);
+        updates::download(self.update_tx.clone(), ctx.clone());
+    }
+
     /// "A new version is available": Update now, or Later (not again today).
     fn update_popup(&mut self, ctx: &egui::Context) {
         let busy = self.settings_open || self.converter.open || self.confirm.is_some() || self.password_prompt.is_some() || self.note_prompt.is_some();
@@ -4820,6 +4826,8 @@ impl App {
             ui.add_space(SPACE_1);
             let note = if downloading {
                 tr("Downloading the installer. Shorui closes when it starts.")
+            } else if crate::place::portable().is_some() {
+                tr("Update now shows the page with the new version. Close Shorui, then put the new files over the old ones. The Data folder keeps your settings.")
             } else {
                 tr("Update now downloads the installer from GitHub, then Shorui closes so the installer can run.")
             };
@@ -4842,9 +4850,7 @@ impl App {
         }
         match choice {
             1 => {
-                self.update = Update::Downloading(version);
-                self.put_off = false;
-                updates::download(self.update_tx.clone(), ctx.clone());
+                self.get_update(ctx, version);
             }
             2 => {
                 // Not again for this version until tomorrow; the dot on the gear stays.
@@ -5629,6 +5635,14 @@ impl eframe::App for App {
     /// Before each `ui`, and in its place while the window is minimized.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain(ctx.input(|i| i.time));
+        self.aloud_poll(ctx);
+        if self.selftest.is_none() {
+            let gone = self.taskbar.refresh(&self.settings);
+            if !gone.is_empty() {
+                self.settings.forget(|r| gone.contains(&r.path));
+                self.settings.save();
+            }
+        }
         if std::mem::take(&mut self.close_menus) {
             egui::Popup::close_all(ctx);
         }
@@ -5723,6 +5737,9 @@ impl eframe::App for App {
                     actions.extend(draw::bar(ui, &d.drawing, self.tool, self.settings.drawing, self.settings.highlight).into_iter().map(Action::Draw));
                 });
             }
+            if self.aloud_bar_open() {
+                egui::Panel::bottom("aloud").exact_size(44.0).frame(bar(BG_200)).show_separator_line(false).show(ui, |ui| self.aloud_bar(ui, &mut actions));
+            }
         }
         if self.books_open {
             egui::CentralPanel::no_frame().show(ui, |ui| self.books_area(ui, frame));
@@ -5782,6 +5799,8 @@ mod tests {
     use std::sync::MutexGuard;
 
     mod draw;
+    mod aloud;
+    mod outline;
 
     /// Shorui without a window or an engine: the test is both.
     struct Bench {

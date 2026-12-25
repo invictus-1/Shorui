@@ -26,7 +26,7 @@ fn recognized(key: &str, bytes: &[u8]) -> bool {
             } { return false; }
         }
         return lines.all(|s| s.split_once('=').is_some_and(|(k,v)|
-            matches!(k, "drawing" | "language" | "window" | "update_found" | "update_later" | "session" | "recent") && !v.is_empty()));
+            matches!(k, "aloud_speed" | "voice" | "drawing" | "language" | "window" | "update_found" | "update_later" | "session" | "recent") && !v.is_empty()));
     }
     use serde_json::Value;
     let Ok(v) = serde_json::from_slice::<Value>(bytes) else { return false };
@@ -124,7 +124,7 @@ fn record_identification() {
     assert!(recognized("books/shelf-check.json",br#"{"revision":2,"visible":[]}"#));
     assert!(!recognized("books/reader.json",br#"{"notes":"mine"}"#));
     assert!(!recognized("settings.txt",b"sidebar=true"));
-    assert!(recognized("settings.txt",b"open_zoom=actual\nsidebar=true\nauto_update=true\nhighlight=2\nlast_check=1\nrestore_session=true\ntwo_page=false\nediting=false\nocr=false\nocr_engine=windows\nnight=false\nbooks=true\ndrawing=1|2|14\nlanguage=de\nwindow=1,2,3,4,0\n"));
+    assert!(recognized("settings.txt",b"open_zoom=actual\nsidebar=true\nauto_update=true\nhighlight=2\nlast_check=1\nrestore_session=true\ntwo_page=false\nediting=false\nocr=false\nocr_engine=windows\nnight=false\nbooks=true\ndrawing=1|2|14\naloud_speed=1.25\nvoice=de|Microsoft Hedda\nvoice=ja|Microsoft Haruka\nlanguage=de\nwindow=1,2,3,4,0\n"));
     let reader = |more: &str| format!(r#"{{"size":1,"paper":"dark","mode":"pages","editing":false,"furigana":true,"colors":{{}}{more}}}"#);
     assert!(recognized("books/reader.json",reader(r#","lang":"de""#).as_bytes()));
     assert!(!recognized("books/reader.json",reader(r#","tongue":"de""#).as_bytes()));

@@ -360,7 +360,7 @@ fn install(o: &Opts, progress: &dyn Fn(&'static str, f32)) -> Result<(), String>
 }
 
 /// Book files Shorui is offered for.
-const BOOKS: [&str; 7] = [".epub", ".mobi", ".azw3", ".azw", ".fb2", ".fbz", ".cbz"];
+const BOOKS: [&str; 9] = [".epub", ".mobi", ".azw3", ".azw", ".fb2", ".fbz", ".cbz", ".cbr", ".cb7"];
 
 fn register(o: &Opts, exe: &Path, uninstaller: &Path, size: u64) -> std::io::Result<()> {
     use winreg::{RegKey, enums::HKEY_CURRENT_USER};

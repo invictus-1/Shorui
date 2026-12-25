@@ -156,7 +156,7 @@ impl Zip {
 }
 
 /// UTF-8, or what Japanese Windows wrote.
-fn name(b: &[u8]) -> String {
+pub(super) fn name(b: &[u8]) -> String {
     match std::str::from_utf8(b) {
         Ok(s) => s.replace('\\', "/"),
         Err(_) => encoding_rs::SHIFT_JIS.decode_without_bom_handling(b).0.replace('\\', "/"),

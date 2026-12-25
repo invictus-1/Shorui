@@ -120,7 +120,7 @@ pub fn look(path: &Path) -> Result<(u32, Option<Vec<u8>>), String> {
         };
         let first = doc.pages().get(0).map_err(|_| tr(EMPTY))?;
         let high = (first.height().value * WIDE as f32 / first.width().value.max(1.0)).round().clamp(1.0, WIDE as f32 * 2.0) as i32;
-        Ok((doc.pages().len() as u32, render(&first, WIDE, high, 0, 0, WIDE, high, false)))
+        Ok((doc.pages().len() as u32, render(&first, WIDE, high, 0, 0, WIDE, high, None)))
     })??;
     Ok((pages, first.as_ref().and_then(jpeg)))
 }
@@ -130,6 +130,7 @@ pub fn look(path: &Path) -> Result<(u32, Option<Vec<u8>>), String> {
 pub fn picture(id: DocId, page: u32, scale: f32, part: Option<[u32; 4]>, night: bool) -> Option<Vec<u8>> {
     let scale = if scale.is_finite() { scale.clamp(0.02, 40.0) } else { 1.0 };
     let image = call(move |w| {
+        let photos = w.photos_at(id, page, night);
         let page = w.page(id, page)?;
         let (wide, high) = (page.width().value.max(1.0), page.height().value.max(1.0));
         // A part can be of a very large page, but isn't large itself.
@@ -140,7 +141,7 @@ pub fn picture(id: DocId, page: u32, scale: f32, part: Option<[u32; 4]>, night: 
         if w < 1 || h < 1 || w as f32 * h as f32 > MOST_DOTS + 1e6 {
             return None;
         }
-        render(page, pw, ph, x, y, w, h, night)
+        render(page, pw, ph, x, y, w, h, photos.as_ref().map(|p| &p[..]))
     });
     jpeg(&image.ok()??)
 }

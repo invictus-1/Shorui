@@ -56,7 +56,7 @@ fn state(d: &Desk) -> Vec<(String, String, bool, Vec<usize>)> {
 fn ink(d: &Desk, page: u32, area: [f32; 4]) -> usize {
     let id = d.id;
     pages::call(move |w| {
-        let image = render(w.page(id, page).unwrap(), 400, 600, area[0] as i32, area[1] as i32, (area[2] - area[0]) as i32, (area[3] - area[1]) as i32, false).unwrap();
+        let image = render(w.page(id, page).unwrap(), 400, 600, area[0] as i32, area[1] as i32, (area[2] - area[0]) as i32, (area[3] - area[1]) as i32, None).unwrap();
         image.pixels.iter().filter(|p| p.r() < 110).count()
     })
     .unwrap()

@@ -64,6 +64,9 @@ pub struct Settings {
     pub ocr_engine: Kind,
     /// Pages drawn light on dark.
     pub night: bool,
+    /// How fast texts are read aloud, and with which voice, by language ("de").
+    pub speed: f32,
+    pub voices: std::collections::BTreeMap<String, String>,
     /// The one chosen in Settings. None: the same as Windows.
     pub language: Option<Lang>,
     /// The colour, thickness and letter size for drawing and writing on pages.
@@ -92,7 +95,7 @@ pub struct Settings {
 /// Does something with every choice that is kept, but not with the files.
 macro_rules! each {
     ($do:ident) => {
-        $do!(open_zoom, sidebar, auto_update, highlight, last_check, update_found, update_later, restore_session, two_page, editing, ocr, ocr_engine, night, language, drawing, books, window)
+        $do!(open_zoom, sidebar, auto_update, highlight, last_check, update_found, update_later, restore_session, two_page, editing, ocr, ocr_engine, night, speed, voices, language, drawing, books, window)
     };
 }
 
@@ -109,6 +112,8 @@ impl Default for Settings {
             ocr: true,
             ocr_engine: Kind::Windows,
             night: false,
+            speed: 1.0,
+            voices: Default::default(),
             language: None,
             drawing: Default::default(),
             books: false,
@@ -126,11 +131,7 @@ impl Default for Settings {
 
 /// Where settings and the bookshelf are kept.
 pub fn folder() -> Option<PathBuf> {
-    // SHORUI_CONFIG_DIR keeps them somewhere else: a portable copy, or a test run.
-    if let Some(dir) = std::env::var_os("SHORUI_CONFIG_DIR") {
-        return Some(PathBuf::from(dir));
-    }
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Shorui"))
+    crate::place::settings()
 }
 
 fn path() -> Option<PathBuf> {
@@ -224,6 +225,8 @@ impl Settings {
                 ("ocr", v) => s.ocr = v == "true",
                 ("ocr_engine", v) => s.ocr_engine = Kind::from_key(v).unwrap_or(Kind::Windows),
                 ("night", v) => s.night = v == "true",
+                ("aloud_speed", v) => s.speed = v.parse().ok().filter(|v| crate::aloud::SPEEDS.contains(v)).unwrap_or(1.0),
+                ("voice", v) => s.voices.extend(v.split_once('|').map(|(l, n)| (l.to_string(), n.to_string()))),
                 ("language", v) => s.language = Lang::from_tag(v),
                 ("drawing", v) => s.drawing = crate::draw::Style::from_setting(v),
                 ("books", v) => s.books = v == "true",
@@ -342,6 +345,12 @@ impl Settings {
         let mut text = text;
         text += &format!("restore_session={}\ntwo_page={}\nediting={}\nocr={}\n", out.restore_session, out.two_page, out.editing, out.ocr);
         text += &format!("ocr_engine={}\nnight={}\nbooks={}\ndrawing={}\n", out.ocr_engine.key(), out.night, out.books, out.drawing.to_setting());
+        if out.speed != 1.0 {
+            text += &format!("aloud_speed={}\n", out.speed);
+        }
+        for (lang, name) in &out.voices {
+            text += &format!("voice={lang}|{name}\n");
+        }
         // The setup's `forget.rs` knows this line too, like every other.
         if let Some(l) = out.language {
             text += &format!("language={}\n", l.tag());

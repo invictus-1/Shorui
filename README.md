@@ -86,19 +86,20 @@ The Android app is in `android`, and `android\build.ps1` builds it. What it need
 **Read**
 - Tabs, a thumbnail sidebar, continuous scrolling, and a two-page view.
 - Zoom from 10% to 6400% with Ctrl+wheel, pinch, or the toolbar. Zoom is anchored on the pointer and never blocks.
-- Outline panel when the PDF has bookmarks. Links inside pages are clickable.
+- Outline panel when the PDF has bookmarks, with a small picture of each page. Links inside pages are clickable.
 - Find in document: matches stream in as pages are searched, ignoring line breaks, with match case and whole-word options. Every match is listed with the words around it in the sidebar's Results tab.
 - Select text by dragging, double-click a word, copy with Ctrl+C. Middle or right drag pans.
-- Remembers the page and zoom of every file you open, not just the last session's tabs. The start screen shows recent files with their first page, how far you got and when; pin the ones you keep coming back to. Ctrl+Shift+T reopens a tab you closed.
+- Remembers the page and zoom of every file you open, not just the last session's tabs. The start screen shows recent files with their first page, how far you got and when; pin the ones you keep coming back to. A right-click on Shorui in the taskbar shows them too, unless Windows is set not to, or Shorui not to reopen the last tabs. Ctrl+Shift+T reopens a tab you closed.
 - Opens where you left the window: same size and place, maximized if it was (including when you closed it from the taskbar while minimized). If that spot is on a monitor that is no longer there, it opens on the main one.
-- Night reading (N) draws pages light on dark, keeping their colours.
+- Night reading (N) draws pages light on dark, keeping their colours. Photographs stay as they are.
+- Reading aloud (Ctrl+Shift+U) with the voices Windows has, from the selected text or the page you're looking at. The sentence is marked and the page follows. Pause, go a sentence on or back, and choose speed and voice. PDFs and books, not comics.
 - Presentation mode (F5): full screen, one page at a time; arrows, Space, a click or the wheel move on, Esc leaves.
 - Scanned PDFs: pages with no text are read with OCR, so find, select, copy and annotations work on them too. An optional neural engine reads poor scans much better (see below).
 - Password-protected PDFs. Drop files on the window to open them.
 - PDFs opened from Explorer become tabs in the window that is already open. Starting Shorui without a file opens another window, for reading side by side.
 
 **Books** (the book button, or Ctrl+Shift+B)
-- EPUB, MOBI and AZW3, FB2, CBZ comics and text files, without copy protection. PDFs, Word, Excel, PowerPoint, OpenDocument, RTF, web pages, Markdown and CSV go on the shelf as well. Books a shop has locked (DRM) only open in its own app.
+- EPUB, MOBI and AZW3, FB2, CBZ, CBR and CB7 comics (the last two on Windows only) and text files, without copy protection. PDFs, Word, Excel, PowerPoint, OpenDocument, RTF, web pages, Markdown and CSV go on the shelf as well. Books a shop has locked (DRM) only open in its own app.
 - A shelf with covers and how far you got: search, sort, and show what you're reading, haven't started or have finished. Put books in categories of your own, or go through them by folder. Add files, or a folder, which is looked through for new books each time the shelf opens. Books stay where they are.
 - A bar with what you need while reading: text size or zoom, fit, two pages, scrolling and paper colour. A right-click has the same and more, and "Reset to defaults" undoes any experiment.
 - Pages or scrolling, one page or two, text that fills the window or keeps a comfortable width, four paper colours, and your choice of font, size, line height, line length, margins and alignment.
@@ -111,7 +112,7 @@ The Android app is in `android`, and `android\build.ps1` builds it. What it need
 - Your place, bookmarks and notes belong to the book's contents: move or rename the file, add it again, and they are back.
 
 **Convert** (the arrows button, or Ctrl+E)
-- From PDF, EPUB, MOBI, AZW3, FB2, CBZ, Word, Excel, PowerPoint, OpenDocument, RTF, web pages, Markdown, CSV, text and pictures.
+- From PDF, EPUB, MOBI, AZW3, FB2, CBZ, CBR, CB7, Word, Excel, PowerPoint, OpenDocument, RTF, web pages, Markdown, CSV, text and pictures.
 - To PDF, EPUB, MOBI, FB2, CBZ, Word, ODT, RTF, a web page, Markdown, text, CSV, JPG or PNG.
 - Many files at once, several pictures into one PDF, and scans into text you can edit.
 - Headings, lists, tables, footnotes, links, pictures, furigana and vertical lines come along. The exact layout doesn't: a Word file or slides become a clean document, not a copy of the page. Old PowerPoint files (.ppt) have to be saved as .pptx first.
@@ -231,6 +232,14 @@ The result is `dist\Shorui-Setup-<version>.exe`, with `shorui.exe`, `pdfium.dll`
 - The uninstaller also removes its shortcuts, registration, problem records and recognized scan text. Extracted engines are checked by name, size and SHA-256. Unverified files and WebView data stay. Check the folders named on the last screen if you share the PC.
 - `--silent` installs with no window. `--uninstall --silent` removes with no window. `--dir <folder>` installs elsewhere, and `--no-register` skips shortcuts and the registry.
 
+### Portable
+
+```powershell
+tools\build-portable.ps1
+```
+
+Run after the installer's script, it makes `dist\Shorui-Portable-<version>.zip`: one folder to put anywhere, a USB stick included. The file `portable.txt` beside `shorui.exe` makes a copy portable. Settings, bookshelf, OCR engines and everything else Shorui keeps are then in the folder `Data` beside it. An installed Shorui ignores that file.
+
 ## How it stays fast
 
 - `src/render.rs`: one worker thread owns PDFium and every open document. The UI thread never calls PDFium, so it never waits on a render.
@@ -243,7 +252,7 @@ The result is `dist\Shorui-Setup-<version>.exe`, with `shorui.exe`, `pdfium.dll`
 - Undo keeps cheap inverse steps where it can (rotate, crop, move, add a blank page, add annotation) and falls back to a snapshot of the document only for edits with no inverse (delete, insert, remove annotation).
 - Printing draws each page straight onto the printer's device context, so output is vector, not a scaled bitmap.
 
-`src/app.rs` is the UI and view state, `src/crop.rs` the frame for cropping. `src/settings.rs` holds preferences, `src/updates.rs` the update check, `src/single.rs` the hand-over of files to the open window, `src/print.rs` the printing, `src/ocr.rs` the OCR thread, the Windows engine and the cache, `src/neural.rs` the neural engine and its download. `problems/` keeps the list of what went wrong. `src/books/` reads books and serves them to the page in `ui/`, which is the shelf and the reader. `src/theme.rs` holds the design tokens from the Shorui design system.
+`src/app.rs` is the UI and view state, `src/crop.rs` the frame for cropping. `src/settings.rs` holds preferences, `src/updates.rs` the update check, `src/single.rs` the hand-over of files to the open window, `src/print.rs` the printing, `src/place.rs` where everything is kept, `src/taskbar.rs` the list on the taskbar icon, `src/aloud.rs` the reading aloud, `src/night.rs` the night colours, `src/ocr.rs` the OCR thread, the Windows engine and the cache, `src/neural.rs` the neural engine and its download. `problems/` keeps the list of what went wrong. `src/books/` reads books and serves them to the page in `ui/`, which is the shelf and the reader. `src/theme.rs` holds the design tokens from the Shorui design system.
 
 ## Measuring
 

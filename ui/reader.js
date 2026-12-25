@@ -1,6 +1,7 @@
 // The open book: its bars, contents, search, marks and reading settings.
 
 import { menu, api, askName, closePopup, decimal, droid, el, hush, icon, iconButton, bookUrl, pageName, percent, popup, refusal, say, sentences, t, tell, tn, trouble, withKey } from './lib.js';
+import * as aloud from './aloud.js';
 import { Frame, Sheets, inside } from './pdf.js';
 import { canSpeak, chapterDoc, COLORS, Flow, FONTS, INKS, INK_NAMES, inkOf, KINDS, Pages, PAPERS, plain, simple, textOf, written } from './view.js';
 import { BLOCKS, colours as around, editor, paragraph } from './write.js';
@@ -103,6 +104,7 @@ export async function open(id, onleave) {
 }
 
 function shut() {
+  aloud.stop();
   picked = new Set();
   closePopup();
   hush(); // an Undo belongs to this book
@@ -171,6 +173,7 @@ function build() {
     where: el('span', { className: 'where' }),
     part: el('span', { className: 'part' }),
     slider: el('input', { type: 'range', min: 0, max: 1000, value: 0, 'aria-label': t('Place in the book'), onchange: (e) => jump(() => view.goProgress(e.target.value / 1000)) }),
+    aloud: el('div', { className: 'aloud', hidden: true, role: 'toolbar', 'aria-label': t('Read aloud') }),
     returnTo: el('button', { className: 'return', hidden: true, onclick: goBack }, icon('back'), t('Back to where you were')),
   };
   ui.slider.addEventListener('input', () => { ui.part.textContent = percent(ui.slider.value / 1000); });
@@ -185,6 +188,7 @@ function build() {
       ui.aa,
       !droid && iconButton('full', withKey(t('Full screen'), 'F11'), toggleFull)),
     el('div', { className: 'middle' }, ui.panel, ui.host),
+    ui.aloud,
     el('footer', {}, ui.where, ui.slider, ui.part),
     ui.returnTo);
   ui.hot.append(...hotbar());
@@ -199,6 +203,9 @@ function build() {
 
 /** Not in comics. */
 const canFind = () => book.kind === 'flow' || book.kind === 'pdf';
+
+/** Starts, or pauses and goes on. `anew`: from here, whatever is read now. */
+const readAloud = (anew) => canFind() && !droid && !ui.write && aloud[anew ? 'begin' : 'toggle'](book, view, ui.aloud, () => { for (const f of ui.fresh ?? []) f(); });
 
 function colours() {
   ui.host.dataset.light = settings.light;
@@ -352,6 +359,7 @@ export const onKey = (f) => { first = f; };
 
 export function key(e) {
   if (!book || first(e)) return;
+  if (!droid && e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'u') { e.preventDefault(); return readAloud(); }
   if (!e.ctrlKey && !e.altKey && e.target.matches?.('input:not([type=range]), textarea, select')) {
     if (e.key === 'Escape') { e.preventDefault(); back(); }
     return;
@@ -655,6 +663,8 @@ function applied(v, quiet, how = (pages) => pages) {
     b.next = [];
     b.pages = how(was);
   }
+  // The page that is read may be another now.
+  if (String(b.pages) !== String(was)) aloud.stop();
   b.states.set(v.seen, b.pages);
   if (b.states.size > 100) b.states.delete(b.states.keys().next().value);
   if (v.sizes) { b.hidden.clear(); b.known.clear(); b.laid = v.seen; }
@@ -1152,6 +1162,7 @@ function writing(on) {
   ui.layer?.remove();
   ui.write = ui.layer = null;
   if (!on) return moved(true);
+  aloud.stop();
   closePopup();
   hush();
   if (!ui.panel.hidden) hidePanel();
@@ -1399,13 +1410,15 @@ function hotbar() {
   };
   const write = quick('pen', flow ? t('Change the text') : t('Write on the pages'), () => writing(!ui.write), () => !!ui.write);
   ui.fresh.push(() => { write.hidden = !settings.editing || !editable(); });
+  const loud = quick('aloud', withKey(t('Read aloud'), 'Ctrl+Shift+U'), () => (aloud.reading() ? aloud.stop() : readAloud()), aloud.reading);
+  loud.hidden = droid || !canFind();
   const more = quick('more', t('More'), (e) => { const at = below(e); menu(...at, bookItems(...at)); });
   ui.fresh.push(() => { pair.hidden = flow && view.vertical; });
   if (book.kind === 'pdf') {
     const cut = quick('crop', withKey(t('Crop pages'), 'C'), () => crop(ui.crop ? null : []), () => !!ui.crop);
     ui.fresh.push(() => { cut.hidden = !settings.editing; });
     return [...size, ...(droid ? [] : FITS.slice(0, 2).map(([v, name, pic]) => quick(pic, name, () => fit(v), () => (settings.fit === 'page') === (v === 'page')))),
-      pair, gap(), quick('pen', t('Pen'), () => pen(!ui.pen), () => !!ui.pen), cut, can('undo'), can('redo'), gap(),
+      pair, loud, gap(), quick('pen', t('Pen'), () => pen(!ui.pen), () => !!ui.pen), cut, can('undo'), can('redo'), gap(),
       quick('paper', t('Brightness'), (e) => menu(...below(e), lights())),
       quick('more', t('Save, print and edit'), (e) => { const at = below(e); menu(...at, pdfItems(...at)); })];
   }
@@ -1415,6 +1428,7 @@ function hotbar() {
     quick('scroll', t('Scroll instead of turning pages'), () => set('mode', settings.mode === 'pages' ? 'scroll' : 'pages'), () => settings.mode !== 'pages'),
     gap(),
     quick('paper', t('Paper'), (e) => popup(...below(e), paperDots())),
+    loud,
     write, more,
   ] : [
     ...FITS.map(([v, name, pic]) => quick(pic, name, () => fit(v), () => settings.fit === v)),
@@ -1430,7 +1444,7 @@ async function pdfMenu(x, y, sel) {
   if (book !== b) return;
   const mark = (name, how, color) => ({ name, do: () => editPdf({ do: how, from: sel.from, to: sel.to, color: rgb(color), seen: at.seen }) });
   menu(x, y, [
-    ...(sel ? [{ name: t('Copy'), key: 'Ctrl+C', do: copySelection }, mark(t('Highlight||verb'), 'highlight', COLORS[localColor]), mark(t('Underline'), 'underline', PENS.red), mark(t('Strike out'), 'strike', PENS.red), '-'] : []),
+    ...(sel ? [{ name: t('Copy'), key: 'Ctrl+C', do: copySelection }, mark(t('Highlight||verb'), 'highlight', COLORS[localColor]), mark(t('Underline'), 'underline', PENS.red), mark(t('Strike out'), 'strike', PENS.red), !droid && { name: t('Read aloud from here'), do: () => readAloud(true) }, '-'] : []),
     { name: t('Add a note here'), do: () => writeNote(at, x, y) },
     { name: t('Pen'), do: () => pen(true) },
     { name: t('Bookmark'), on: !!bookmarkHere(), do: toggleBookmark, key: 'Ctrl+D' },
@@ -1454,7 +1468,7 @@ function context(x, y) {
   if (book.kind === 'pdf') return pdfMenu(x, y, sel);
   const go = (name, f, key) => ({ name, do: f, key });
   menu(x, y, [
-    ...(sel ? [go(t('Copy'), () => { copy(sel.text); view.unselect(); }, 'Ctrl+C'), go(t('Highlight||verb'), () => highlight(sel, localColor)), go(t('Add a note'), () => marked(highlight(sel, localColor), { x, y })), '-'] : []),
+    ...(sel ? [go(t('Copy'), () => { copy(sel.text); view.unselect(); }, 'Ctrl+C'), go(t('Highlight||verb'), () => highlight(sel, localColor)), go(t('Add a note'), () => marked(highlight(sel, localColor), { x, y })), flow && !droid && go(t('Read aloud from here'), () => readAloud(true)), '-'] : []),
     { name: t('Bookmark'), on: !!bookmarkHere(), do: toggleBookmark, key: 'Ctrl+D' },
     go(t('Contents'), () => showPanel('contents'), 'Ctrl+B'),
     flow && go(t('Find'), () => showPanel('search'), 'Ctrl+F'),

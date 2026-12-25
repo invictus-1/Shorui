@@ -36,7 +36,7 @@ fn seen(bytes: Vec<u8>, page: i32) -> ColorImage {
         let doc = w.pdfium.load_pdf_from_byte_vec(bytes, None).unwrap();
         let p = doc.pages().get(page).unwrap();
         let (wide, high) = (p.width().value as i32 * S, p.height().value as i32 * S);
-        render(&p, wide, high, 0, 0, wide, high, false).unwrap()
+        render(&p, wide, high, 0, 0, wide, high, None).unwrap()
     })
     .unwrap()
 }
