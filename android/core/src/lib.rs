@@ -6,6 +6,7 @@
 
 // Its place on Windows is taken by a stand-in: there is no text recognition here.
 mod ocr;
+mod refused;
 #[allow(dead_code)]
 #[path = "../../../src/render.rs"]
 mod render;
@@ -75,6 +76,8 @@ use words::tr;
 struct App {
     shared: Arc<Shared>,
     wishes: Mutex<Receiver<Wish>>,
+    /// Where copies of added books are, each in a folder of its own.
+    own: PathBuf,
 }
 
 static APP: OnceLock<App> = OnceLock::new();
@@ -111,7 +114,7 @@ pub extern "system" fn Java_io_github_invictus1_shorui_Native_start(mut env: JNI
     // Says so when a PDF is opened, if it can't run here (before Android 6).
     let _ = std::thread::Builder::new().spawn(|| render::spawn(egui::Context, Default::default(), ocr::Kind::None).1.iter().for_each(drop));
     let s = shared.clone();
-    if APP.set(App { shared, wishes: Mutex::new(wishes) }).is_ok() {
+    if APP.set(App { shared, wishes: Mutex::new(wishes), own: PathBuf::from(&own) }).is_ok() {
         let t = s.clone();
         if apart(move || t.library.tidy(own.into())) == Some(true) {
             // Reading them takes a while, and the shelf can be used meanwhile.
@@ -218,7 +221,30 @@ pub extern "system" fn Java_io_github_invictus1_shorui_Native_next(env: JNIEnv, 
 pub extern "system" fn Java_io_github_invictus1_shorui_Native_add(mut env: JNIEnv, _: JClass, files: JString, read: jboolean) {
     let (Some(app), Some(files)) = (APP.get(), text(&mut env, &files)) else { return };
     let s = app.shared.clone();
-    apart(move || s.add(&files.lines().map(PathBuf::from).collect::<Vec<_>>(), read != 0));
+    apart(move || add(&s, &app.own, &files.lines().map(PathBuf::from).collect::<Vec<_>>(), read != 0));
+}
+
+/// Puts these copies in `own` on the shelf. The ones refused for good are taken away again.
+fn add(s: &Shared, own: &Path, files: &[PathBuf], read: bool) {
+    s.add(files, read);
+    let shelf = s.library.shelf().books;
+    for f in files.iter().filter(|f| !shelf.iter().any(|b| b.path == **f)) {
+        refused::clear(own, f, || on_shelf(s, f), broken);
+    }
+}
+
+/// Whether a book on the shelf is this file, also one that was taken off. `None` if the list is damaged, older than
+/// it should be, or still waits for books it lost.
+fn on_shelf(s: &Shared, file: &Path) -> Option<bool> {
+    let (shelf, trouble) = s.library.compare();
+    trouble.is_none().then(|| shelf.books.iter().any(|b| b.path == file))
+}
+
+/// Whether this file is refused for what is in it. One with a password or copy protection isn't broken, and one that
+/// brings the engine down may be fine for a later Shorui.
+fn broken(file: &Path) -> bool {
+    let why = std::panic::catch_unwind(|| book::open(file).err()).ok().flatten();
+    why.is_some_and(|w| [book::DAMAGED, "This file is damaged or isn't what its name says.", "It isn't a PDF, or it is damaged."].iter().any(|k| words::is(&w, k)))
 }
 
 /// Puts a PDF into the open one, before page `at`.
@@ -234,4 +260,40 @@ pub extern "system" fn Java_io_github_invictus1_shorui_Native_addFolder(mut env:
     let (Some(app), Some(folder)) = (APP.get(), text(&mut env, &folder)) else { return };
     let s = app.shared.clone();
     apart(move || s.add_folder(folder.into()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The engine as it is: a broken book is refused and leaves nothing that could come back with a damaged list.
+    #[test]
+    fn a_refused_book_leaves_no_copy() {
+        let stamp = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("shorui-add-{stamp}"));
+        let own = dir.join("own");
+        let copy = |name: &str, text: &str| {
+            let folder = own.join(name.replace('.', "-"));
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(name), text).unwrap();
+            folder.join(name)
+        };
+        let s = Shared::new(dir.join("books"), |_| {});
+        let good = copy("Good.txt", "A lantern on the road.");
+        let broken = ["Broken.epub", "Broken.fb2", "Broken.mobi", "Broken.docx"].map(|n| copy(n, "not a book"));
+        add(&s, &own, &[vec![good.clone()], broken.to_vec()].concat(), false);
+        for f in &broken {
+            assert!(!f.parent().unwrap().exists(), "{f:?}");
+        }
+        // Taken off the shelf, it is still a book's file.
+        s.library.change(|l| l.books[0].hidden = true).unwrap();
+        add(&s, &own, &[copy("Again.epub", "not a book")], false);
+        assert_eq!(std::fs::read_to_string(&good).unwrap(), "A lantern on the road.");
+        assert_eq!(std::fs::read_dir(&own).unwrap().count(), 1);
+        // With a damaged list nothing is certain.
+        std::fs::write(dir.join("books").join("shelf.json"), "{").unwrap();
+        let late = copy("Late.epub", "not a book");
+        add(&s, &own, std::slice::from_ref(&late), false);
+        assert!(late.is_file() && good.is_file());
+    }
 }
