@@ -289,9 +289,8 @@ fn a_damaged_engine_is_found_out() {
 #[test]
 fn a_damaged_pack_is_fetched_again() {
     use crate::dictionary::made;
-    let (dir, from) = (crate::testing::folder().join("damaged-pack"), crate::testing::folder().join("damaged-pack-server"));
+    let (dir, from) = (crate::testing::folder().join("damaged-pack"), crate::testing::server("damaged-pack"));
     let p: &'static Pack = &Box::leak(Box::new(made::edition("engine", "", b"a made-up engine"))).pack;
-    std::fs::create_dir_all(&from).unwrap();
     std::fs::write(from.join(p.file), made::packed("jmdict-engine.bin", b"a made-up engine")).unwrap();
     let here = format!("file:///{}/", from.display().to_string().replace('\\', "/"));
     let (tx, rx) = std::sync::mpsc::channel();

@@ -588,8 +588,7 @@ mod tests {
 
     /// Where these can be fetched.
     fn server(name: &str, all: &[(&Edition, &[u8])]) -> PathBuf {
-        let from = crate::testing::folder().join(format!("dictionary-server-{name}"));
-        std::fs::create_dir_all(&from).unwrap();
+        let from = crate::testing::server(&format!("dictionary-{name}"));
         all.iter().for_each(|(e, data)| std::fs::write(from.join(e.pack.file), made::packed(e.file, data)).unwrap());
         from
     }

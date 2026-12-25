@@ -21,6 +21,14 @@ pub fn folder() -> PathBuf {
     .clone()
 }
 
+/// A made-up server for `file:` addresses. Not in the build folder: curl opens no such address with Japanese letters.
+pub fn server(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join("shorui-test-servers").join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
 /// PDFium is there once, and can't do two things at once: tests that use it take turns.
 pub fn turn() -> MutexGuard<'static, ()> {
     static TURN: Mutex<()> = Mutex::new(());
