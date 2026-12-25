@@ -329,6 +329,17 @@ pub fn install(kind: Kind, tx: std::sync::mpsc::Sender<Progress>, ctx: egui::Con
     });
 }
 
+/// What there is to say when curl ended with this. 22: the server answered, but with an error, as when a file isn't there.
+fn why_not(code: Option<i32>) -> &'static str {
+    if code == Some(22) { tr("The server doesn't have this file right now. Try again later.") } else { tr("The download failed. Check the connection and try again.") }
+}
+
+#[test]
+fn a_file_the_server_lacks_is_not_the_connection() {
+    assert!(why_not(Some(22)).contains("server") && !why_not(Some(22)).contains("connection"));
+    assert!([None, Some(6), Some(7), Some(28), Some(37)].into_iter().all(|c| why_not(c).contains("connection")));
+}
+
 /// `from`: another address than the releases, for tests.
 fn install_into(dir: &Path, from: Option<&str>, kind: Kind, tx: &std::sync::mpsc::Sender<Progress>, ctx: &egui::Context) -> Result<(), String> {
     let unsaved = |e: &std::io::Error| note(Problem::ReaderSave, e);
@@ -370,9 +381,10 @@ fn install_into(dir: &Path, from: Option<&str>, kind: Kind, tx: &std::sync::mpsc
             ctx.request_repaint();
         };
         drop(pipe);
-        if !child.wait().is_ok_and(|s| s.success()) || !result {
+        let end = child.wait();
+        if !end.as_ref().is_ok_and(|s| s.success()) || !result {
             note(Problem::ReaderDownload, Detail::None);
-            return Err(tr("The download failed. Check the connection and try again.").into());
+            return Err(why_not(end.ok().and_then(|s| s.code())).into());
         }
         if bytes.len() as u64 != p.bytes || format!("{:x}", Sha256::digest(&bytes)) != p.sha256 {
             note(Problem::ReaderDamaged, Detail::None);

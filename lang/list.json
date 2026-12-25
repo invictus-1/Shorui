@@ -35,7 +35,7 @@
   },
   "A file in the OCR pack didn't match its checksum.": {
     "at": [
-      "src/neural.rs:386"
+      "src/neural.rs:398"
     ]
   },
   "A file with some of them was damaged, so Shorui began a new one. The damaged one was kept beside it.": {
@@ -45,7 +45,7 @@
   },
   "A new version is available.": {
     "at": [
-      "src/app.rs:4740"
+      "src/app.rs:4741"
     ]
   },
   "A page with your text is missing. Try again.": {
@@ -66,7 +66,7 @@
   },
   "About||heading: about Shorui": {
     "at": [
-      "src/app.rs:4776"
+      "src/app.rs:4777"
     ],
     "hint": "heading: about Shorui"
   },
@@ -122,13 +122,13 @@
   },
   "Add files": {
     "at": [
-      "src/convert/window.rs:289"
+      "src/convert/window.rs:304"
     ],
     "room": "button, one line"
   },
   "Add note": {
     "at": [
-      "src/app.rs:4956",
+      "src/app.rs:4957",
       "src/draw.rs:777"
     ]
   },
@@ -165,7 +165,7 @@
   },
   "Add||button: the note": {
     "at": [
-      "src/app.rs:4970"
+      "src/app.rs:4971"
     ],
     "hint": "button: the note",
     "room": "button, one line"
@@ -304,7 +304,7 @@
   },
   "Attached files, videos, sounds, 3D models and scripts are left out of the whole document, because they could hold them too.": {
     "at": [
-      "src/app.rs:5046"
+      "src/app.rs:5047"
     ]
   },
   "Author": {
@@ -432,7 +432,7 @@
       "src/app.rs:3672",
       "src/app.rs:3676",
       "src/app.rs:3825",
-      "src/app.rs:5907",
+      "src/app.rs:5909",
       "ui/main.js:81",
       "ui/reader.js:1557",
       "ui/reader.js:1675"
@@ -525,7 +525,7 @@
   },
   "Can't create {folder}. {why}": {
     "at": [
-      "src/neural.rs:337",
+      "src/neural.rs:348",
       "installer/src/main.rs:316"
     ],
     "places": {
@@ -574,7 +574,7 @@
   },
   "Can't load ONNX Runtime. {why}": {
     "at": [
-      "src/neural.rs:514"
+      "src/neural.rs:526"
     ],
     "places": {
       "why": "the reason, a whole sentence with its full stop"
@@ -626,7 +626,7 @@
   },
   "Can't read the download.": {
     "at": [
-      "src/neural.rs:381"
+      "src/neural.rs:393"
     ]
   },
   "Can't read the uninstaller. {why}": {
@@ -705,11 +705,11 @@
   },
   "Cancel": {
     "at": [
-      "src/app.rs:4974",
-      "src/app.rs:5014",
-      "src/app.rs:5074",
-      "src/app.rs:5154",
-      "src/app.rs:5225",
+      "src/app.rs:4975",
+      "src/app.rs:5015",
+      "src/app.rs:5075",
+      "src/app.rs:5155",
+      "src/app.rs:5226",
       "src/crop.rs:165",
       "src/redact_page.rs:124",
       "installer/src/main.rs:920",
@@ -752,13 +752,13 @@
   },
   "Check for updates": {
     "at": [
-      "src/app.rs:4750"
+      "src/app.rs:4751"
     ],
     "room": "button, one line"
   },
   "Check for updates when Shorui starts": {
     "at": [
-      "src/app.rs:4733"
+      "src/app.rs:4734"
     ]
   },
   "Check that the disk isn't full, that the file isn't read-only or open in another program, and that a printer is on.": {
@@ -801,7 +801,7 @@
   },
   "Checking||for a new version": {
     "at": [
-      "src/app.rs:4743"
+      "src/app.rs:4744"
     ],
     "hint": "for a new version",
     "room": "button, one line"
@@ -818,7 +818,7 @@
   },
   "Choose what Shorui opens": {
     "at": [
-      "src/app.rs:4719"
+      "src/app.rs:4720"
     ],
     "room": "button, one line"
   },
@@ -875,7 +875,7 @@
   "Close": {
     "at": [
       "src/app.rs:3140",
-      "src/convert/window.rs:318",
+      "src/convert/window.rs:333",
       "installer/src/main.rs:864",
       "installer/src/main.rs:962",
       "installer/src/main.rs:966",
@@ -887,7 +887,7 @@
   },
   "Close Shorui and open it again to finish removing the previous engine.": {
     "at": [
-      "src/neural.rs:342"
+      "src/neural.rs:353"
     ]
   },
   "Close Shorui and open it again.": {
@@ -902,7 +902,7 @@
   },
   "Close anyway": {
     "at": [
-      "src/app.rs:5111"
+      "src/app.rs:5112"
     ],
     "room": "button, one line"
   },
@@ -988,7 +988,7 @@
     "at": [
       "src/app.rs:948",
       "src/app.rs:3798",
-      "src/convert/window.rs:311",
+      "src/convert/window.rs:326",
       "ui/shelf.js:437"
     ],
     "room": "menu entry, one line"
@@ -997,7 +997,7 @@
     "at": [
       "src/app.rs:3195",
       "src/app.rs:3828",
-      "src/convert/window.rs:287"
+      "src/convert/window.rs:302"
     ],
     "room": "menu entry, one line"
   },
@@ -1010,7 +1010,7 @@
   },
   "Convert {n} files": {
     "at": [
-      "src/convert/window.rs:311"
+      "src/convert/window.rs:326"
     ],
     "forms": [
       "Convert {n} file",
@@ -1200,7 +1200,7 @@
   },
   "Default app": {
     "at": [
-      "src/app.rs:4717"
+      "src/app.rs:4718"
     ]
   },
   "Delete": {
@@ -1299,19 +1299,19 @@
   },
   "Discard||button: the changes": {
     "at": [
-      "src/app.rs:5151"
+      "src/app.rs:5152"
     ],
     "hint": "button: the changes",
     "room": "button, one line"
   },
   "Documents, books and pictures": {
     "at": [
-      "src/convert/window.rs:329"
+      "src/convert/window.rs:344"
     ]
   },
   "Done": {
     "at": [
-      "src/app.rs:4801",
+      "src/app.rs:4802",
       "src/draw.rs:847",
       "src/problem_page.rs:83",
       "ui/reader.js:502",
@@ -1324,12 +1324,12 @@
   },
   "Downloading the installer. Shorui closes when it starts.": {
     "at": [
-      "src/app.rs:4876"
+      "src/app.rs:4877"
     ]
   },
   "Downloading {done} of {total} MB": {
     "at": [
-      "src/app.rs:4671"
+      "src/app.rs:4672"
     ],
     "places": {
       "done": "MB so far",
@@ -1346,8 +1346,8 @@
   },
   "Downloading||a new version": {
     "at": [
-      "src/app.rs:4746",
-      "src/app.rs:4888"
+      "src/app.rs:4747",
+      "src/app.rs:4889"
     ],
     "hint": "a new version",
     "room": "button, one line"
@@ -1430,7 +1430,7 @@
   },
   "Drop files here, or click to choose": {
     "at": [
-      "src/convert/window.rs:338"
+      "src/convert/window.rs:353"
     ],
     "room": "one line"
   },
@@ -1576,7 +1576,7 @@
   },
   "Fill it in": {
     "at": [
-      "src/app.rs:5071"
+      "src/app.rs:5072"
     ]
   },
   "Fill the screen": {
@@ -1711,7 +1711,7 @@
   },
   "Free, made by invictus-1. GPLv3 with additional terms, no warranty. Uses PDFium.": {
     "at": [
-      "src/app.rs:4783"
+      "src/app.rs:4784"
     ]
   },
   "Full height": {
@@ -1760,7 +1760,7 @@
   },
   "Getting {version}. Shorui will close to update.": {
     "at": [
-      "src/app.rs:4747"
+      "src/app.rs:4748"
     ],
     "places": {
       "version": "number of a version, like 1.6.0"
@@ -1858,14 +1858,14 @@
   },
   "Hide||button, the work goes on": {
     "at": [
-      "src/convert/window.rs:318"
+      "src/convert/window.rs:333"
     ],
     "hint": "button, the work goes on",
     "room": "button, one line"
   },
   "Highlight colour": {
     "at": [
-      "src/app.rs:4700"
+      "src/app.rs:4701"
     ]
   },
   "Highlight in green": {
@@ -1962,17 +1962,17 @@
   },
   "If you fill it in, its digital signature is no longer valid. \"Save as\" keeps the signed file as it is.": {
     "at": [
-      "src/app.rs:5053"
+      "src/app.rs:5054"
     ]
   },
   "If you paid someone for it, the money didn't go to the people who made it.": {
     "at": [
-      "src/app.rs:4788"
+      "src/app.rs:4789"
     ]
   },
   "If you save over {name}, its digital signature is no longer valid. \"Save as\" keeps the signed file as it is.": {
     "at": [
-      "src/app.rs:5001"
+      "src/app.rs:5002"
     ],
     "places": {
       "name": "name of a file"
@@ -2064,7 +2064,7 @@
   },
   "Install {version}": {
     "at": [
-      "src/app.rs:4737"
+      "src/app.rs:4738"
     ],
     "places": {
       "version": "number of a version, like 1.6.0"
@@ -2196,8 +2196,8 @@
   },
   "Its files aren't downloaded yet.": {
     "at": [
-      "src/neural.rs:596",
-      "src/neural.rs:598"
+      "src/neural.rs:608",
+      "src/neural.rs:610"
     ]
   },
   "I||letter on the button for italic": {
@@ -2233,7 +2233,7 @@
   },
   "Keep open": {
     "at": [
-      "src/app.rs:5114"
+      "src/app.rs:5115"
     ],
     "room": "button, one line"
   },
@@ -2269,14 +2269,14 @@
   },
   "Later||button": {
     "at": [
-      "src/app.rs:4891"
+      "src/app.rs:4892"
     ],
     "hint": "button",
     "room": "button, one line"
   },
   "Leave out who made the file": {
     "at": [
-      "src/app.rs:5063"
+      "src/app.rs:5064"
     ]
   },
   "Leave without them": {
@@ -2428,7 +2428,7 @@
   },
   "Missing file in {pack}.": {
     "at": [
-      "src/neural.rs:384"
+      "src/neural.rs:396"
     ],
     "places": {
       "pack": "name of a download"
@@ -2533,7 +2533,7 @@
   },
   "Neural OCR starts when a scanned page needs reading.": {
     "at": [
-      "src/app.rs:4679"
+      "src/app.rs:4680"
     ]
   },
   "Neural: Chinese & Japanese": {
@@ -2629,7 +2629,7 @@
   },
   "No download stream.": {
     "at": [
-      "src/neural.rs:357"
+      "src/neural.rs:368"
     ]
   },
   "No font for this text was found.": {
@@ -2702,7 +2702,7 @@
   },
   "Not from these files": {
     "at": [
-      "src/convert/window.rs:445"
+      "src/convert/window.rs:460"
     ]
   },
   "Not in this PDF. Scanned pages have no text to find.": {
@@ -2725,12 +2725,12 @@
   },
   "Not that one. Try again": {
     "at": [
-      "src/convert/window.rs:408"
+      "src/convert/window.rs:423"
     ]
   },
   "Not to {kind}||what a file can't become: Not to PDF": {
     "at": [
-      "src/convert/window.rs:381"
+      "src/convert/window.rs:396"
     ],
     "hint": "what a file can't become: Not to PDF",
     "places": {
@@ -2853,7 +2853,7 @@
   },
   "Only what is marked goes: the same words in other places stay.": {
     "at": [
-      "src/app.rs:5045"
+      "src/app.rs:5046"
     ]
   },
   "Open Shorui": {
@@ -2896,7 +2896,7 @@
   },
   "Opens Windows Settings, where you can set .pdf, .epub and others to Shorui.": {
     "at": [
-      "src/app.rs:4724"
+      "src/app.rs:4725"
     ]
   },
   "Opens in almost any word processor": {
@@ -2912,7 +2912,7 @@
       "src/app.rs:3687",
       "src/app.rs:3792",
       "src/app.rs:3819",
-      "src/app.rs:5222",
+      "src/app.rs:5223",
       "ui/reader.js:63",
       "ui/reader.js:322"
     ],
@@ -2970,7 +2970,7 @@
   },
   "PDFs, ebooks, Word, Excel, PowerPoint, web pages, text, pictures": {
     "at": [
-      "src/convert/window.rs:339"
+      "src/convert/window.rs:354"
     ]
   },
   "Page back": {
@@ -3072,8 +3072,8 @@
   },
   "Paper||size of the pages of a PDF: A4, A5, Letter": {
     "at": [
-      "src/convert/window.rs:475",
-      "src/convert/window.rs:512"
+      "src/convert/window.rs:490",
+      "src/convert/window.rs:527"
     ],
     "hint": "size of the pages of a PDF: A4, A5, Letter",
     "room": "short label before choices or a slider"
@@ -3111,7 +3111,7 @@
   },
   "Password needed": {
     "at": [
-      "src/app.rs:5205"
+      "src/app.rs:5206"
     ]
   },
   "Paste": {
@@ -3206,7 +3206,7 @@
   },
   "Problems": {
     "at": [
-      "src/app.rs:4770",
+      "src/app.rs:4771",
       "src/problem_page.rs:66",
       "ui/shelf.js:482",
       "ui/shelf.js:510"
@@ -3220,7 +3220,7 @@
   },
   "Put all pictures into one file": {
     "at": [
-      "src/convert/window.rs:486"
+      "src/convert/window.rs:501"
     ]
   },
   "Put these books in a category": {
@@ -3331,7 +3331,7 @@
   },
   "Redact what is marked?": {
     "at": [
-      "src/app.rs:5038"
+      "src/app.rs:5039"
     ]
   },
   "Redact: take text and pictures out for good": {
@@ -3353,7 +3353,7 @@
   },
   "Redact||button": {
     "at": [
-      "src/app.rs:5071",
+      "src/app.rs:5072",
       "src/redact_page.rs:116"
     ],
     "hint": "button"
@@ -3421,7 +3421,7 @@
   },
   "Remove the downloaded engines": {
     "at": [
-      "src/app.rs:4691"
+      "src/app.rs:4692"
     ]
   },
   "Remove this category": {
@@ -3598,7 +3598,7 @@
   },
   "Save all||button": {
     "at": [
-      "src/app.rs:5148"
+      "src/app.rs:5149"
     ],
     "hint": "button",
     "room": "button, one line"
@@ -3606,7 +3606,7 @@
   "Save as": {
     "at": [
       "src/app.rs:942",
-      "src/app.rs:5008"
+      "src/app.rs:5009"
     ],
     "room": "menu entry, one line"
   },
@@ -3623,13 +3623,13 @@
   },
   "Save changes?": {
     "at": [
-      "src/app.rs:5130",
-      "src/app.rs:5135"
+      "src/app.rs:5131",
+      "src/app.rs:5136"
     ]
   },
   "Save over it": {
     "at": [
-      "src/app.rs:5011"
+      "src/app.rs:5012"
     ],
     "room": "button, one line"
   },
@@ -3668,15 +3668,15 @@
     "at": [
       "src/app.rs:957",
       "src/app.rs:3219",
-      "src/app.rs:5148"
+      "src/app.rs:5149"
     ],
     "hint": "button",
     "room": "menu entry, one line; button, one line"
   },
   "Save||followed by: beside the original / in another folder": {
     "at": [
-      "src/convert/window.rs:491",
-      "src/convert/window.rs:512"
+      "src/convert/window.rs:506",
+      "src/convert/window.rs:527"
     ],
     "hint": "followed by: beside the original / in another folder",
     "room": "short label before choices or a slider"
@@ -3890,7 +3890,7 @@
   },
   "Shorui is still printing or saving a file. It closes by itself when that is done.": {
     "at": [
-      "src/app.rs:5104"
+      "src/app.rs:5105"
     ]
   },
   "Shorui is uninstalled.": {
@@ -3915,7 +3915,7 @@
   },
   "Shorui {version} is ready to install. You have {old}.": {
     "at": [
-      "src/app.rs:4867"
+      "src/app.rs:4868"
     ],
     "places": {
       "old": "number of the version you have",
@@ -3936,8 +3936,8 @@
   "Show in folder": {
     "at": [
       "src/app.rs:1007",
-      "src/convert/window.rs:398",
-      "src/convert/window.rs:401",
+      "src/convert/window.rs:413",
+      "src/convert/window.rs:416",
       "ui/shelf.js:440"
     ],
     "room": "menu entry, one line"
@@ -3949,7 +3949,7 @@
   },
   "Show problems": {
     "at": [
-      "src/app.rs:4771"
+      "src/app.rs:4772"
     ],
     "room": "button, one line"
   },
@@ -4090,13 +4090,13 @@
   },
   "Still working": {
     "at": [
-      "src/app.rs:5103"
+      "src/app.rs:5104"
     ]
   },
   "Stop": {
     "at": [
       "src/scan_copy.rs:36",
-      "src/convert/window.rs:306"
+      "src/convert/window.rs:321"
     ],
     "room": "button, one line"
   },
@@ -4141,7 +4141,7 @@
   },
   "Take off the list": {
     "at": [
-      "src/convert/window.rs:367"
+      "src/convert/window.rs:382"
     ]
   },
   "Tap a paragraph": {
@@ -4163,7 +4163,7 @@
   },
   "Text, pictures, drawings, notes and form fields under {n} marks are taken out of the document.": {
     "at": [
-      "src/app.rs:5041"
+      "src/app.rs:5042"
     ],
     "forms": [
       "Text, pictures, drawings, notes and form fields under {n} mark are taken out of the document.",
@@ -4227,7 +4227,7 @@
   },
   "That password didn't open {name}.": {
     "at": [
-      "src/app.rs:5207"
+      "src/app.rs:5208"
     ],
     "places": {
       "name": "name of a file"
@@ -4275,7 +4275,7 @@
   },
   "The author's name and the programs' names go, the title stays. The PDF printer of Windows writes your Windows user name there.": {
     "at": [
-      "src/app.rs:5064"
+      "src/app.rs:5065"
     ]
   },
   "The book can't be read.": {
@@ -4329,7 +4329,7 @@
   },
   "The check asks GitHub for the latest release. Nothing about you or your files is sent.": {
     "at": [
-      "src/app.rs:4765"
+      "src/app.rs:4766"
     ]
   },
   "The clipboard couldn't be used.": {
@@ -4339,7 +4339,7 @@
   },
   "The conversion didn't start: {why}": {
     "at": [
-      "src/convert/window.rs:205"
+      "src/convert/window.rs:220"
     ],
     "places": {
       "why": "the reason, a whole sentence with its full stop"
@@ -4375,7 +4375,7 @@
   },
   "The digital signature is no longer valid then.": {
     "at": [
-      "src/app.rs:5048"
+      "src/app.rs:5049"
     ]
   },
   "The disk is full.": {
@@ -4395,7 +4395,7 @@
   },
   "The download didn't match its checksum.": {
     "at": [
-      "src/neural.rs:379"
+      "src/neural.rs:391"
     ]
   },
   "The download didn't pass a check, so it wasn't used.": {
@@ -4405,7 +4405,7 @@
   },
   "The download failed. Check the connection and try again.": {
     "at": [
-      "src/neural.rs:375"
+      "src/neural.rs:334"
     ]
   },
   "The download failed. Try again.": {
@@ -4514,6 +4514,11 @@
       "ui/reader.js:1541"
     ]
   },
+  "The large engine needs a lot of memory while it reads: up to 3 GB, or up to 8 GB on the graphics card.": {
+    "at": [
+      "src/app.rs:4664"
+    ]
+  },
   "The last bookshelf save could not be verified.": {
     "at": [
       "ui/shelf.js:303"
@@ -4536,12 +4541,12 @@
   },
   "The neural OCR files are missing. Download them again in Settings.": {
     "at": [
-      "src/neural.rs:511"
+      "src/neural.rs:523"
     ]
   },
   "The neural engines read poor scans better and place every character exactly. They are a one-time download from Shorui's GitHub releases, checked against a fixed checksum, and run on this PC, on the graphics card when it can. Nothing you read is sent anywhere.": {
     "at": [
-      "src/app.rs:4686"
+      "src/app.rs:4687"
     ]
   },
   "The new file can't be saved: {why}": {
@@ -4635,7 +4640,12 @@
   },
   "The saved file opens without its password.": {
     "at": [
-      "src/app.rs:5049"
+      "src/app.rs:5050"
+    ]
+  },
+  "The server doesn't have this file right now. Try again later.": {
+    "at": [
+      "src/neural.rs:334"
     ]
   },
   "The small file that checks the list was damaged. It was kept beside it and a new one was written. The list itself is as it was.": {
@@ -4821,7 +4831,7 @@
   },
   "This PDF has a password": {
     "at": [
-      "src/convert/window.rs:408"
+      "src/convert/window.rs:423"
     ]
   },
   "This PDF has a password, and Shorui doesn't keep changed copies of it without one. Use \"Save a copy\" before you leave.": {
@@ -4832,6 +4842,11 @@
   "This PDF has a password.": {
     "at": [
       "ui/reader.js:62"
+    ]
+  },
+  "This PDF has marks or changes that aren't saved yet. Shorui converts files as they are on the disk, so redact or save it first.": {
+    "at": [
+      "src/convert/window.rs:163"
     ]
   },
   "This PDF has no contents. \"Pages\" shows them all.": {
@@ -4853,8 +4868,8 @@
   },
   "This PDF is signed": {
     "at": [
-      "src/app.rs:5000",
-      "src/app.rs:5038"
+      "src/app.rs:5001",
+      "src/app.rs:5039"
     ]
   },
   "This PDF isn't open any more.": {
@@ -4983,7 +4998,7 @@
   },
   "This file is damaged, or too much for Shorui.": {
     "at": [
-      "src/convert/window.rs:190"
+      "src/convert/window.rs:205"
     ]
   },
   "This file is too large to be a book.": {
@@ -5203,7 +5218,7 @@
   },
   "Two traces can stay: the gap is as wide as the words were, and the file's fonts can still list single letters of them.": {
     "at": [
-      "src/app.rs:5047"
+      "src/app.rs:5048"
     ]
   },
   "Two||pages": {
@@ -5276,7 +5291,7 @@
   },
   "Unknown OCR pack.": {
     "at": [
-      "src/neural.rs:392"
+      "src/neural.rs:404"
     ]
   },
   "Unpin": {
@@ -5298,28 +5313,28 @@
   },
   "Update available": {
     "at": [
-      "src/app.rs:4865"
+      "src/app.rs:4866"
     ]
   },
   "Update now": {
     "at": [
-      "src/app.rs:4888"
+      "src/app.rs:4889"
     ],
     "room": "button, one line"
   },
   "Update now downloads the installer from GitHub, then Shorui closes so the installer can run.": {
     "at": [
-      "src/app.rs:4880"
+      "src/app.rs:4881"
     ]
   },
   "Update now shows the page with the new version. Close Shorui, then put the new files over the old ones. The Data folder keeps your settings.": {
     "at": [
-      "src/app.rs:4878"
+      "src/app.rs:4879"
     ]
   },
   "Updates": {
     "at": [
-      "src/app.rs:4730",
+      "src/app.rs:4731",
       "problems/src/problem_list.rs:76"
     ]
   },
@@ -5439,7 +5454,7 @@
   },
   "What's new": {
     "at": [
-      "src/app.rs:4871"
+      "src/app.rs:4872"
     ]
   },
   "When a PDF opens": {
@@ -5499,7 +5514,7 @@
   },
   "Windows OCR reads in the languages installed in Windows.": {
     "at": [
-      "src/app.rs:4681"
+      "src/app.rs:4682"
     ]
   },
   "Windows OCR, in the languages installed in Windows.": {
@@ -5609,12 +5624,12 @@
   },
   "You can undo it until you save. After that nobody can bring it back.": {
     "at": [
-      "src/app.rs:5042"
+      "src/app.rs:5043"
     ]
   },
   "You have the latest version.": {
     "at": [
-      "src/app.rs:4757"
+      "src/app.rs:4758"
     ]
   },
   "Your books go here": {
@@ -5689,7 +5704,7 @@
   },
   "beside the original||follows: Save": {
     "at": [
-      "src/convert/window.rs:493"
+      "src/convert/window.rs:508"
     ],
     "hint": "follows: Save",
     "room": "follows its label in one line"
@@ -5754,14 +5769,14 @@
   },
   "in another folder||follows: Save": {
     "at": [
-      "src/convert/window.rs:497"
+      "src/convert/window.rs:512"
     ],
     "hint": "follows: Save",
     "room": "follows its label in one line"
   },
   "in {folder}||follows: Save": {
     "at": [
-      "src/convert/window.rs:497"
+      "src/convert/window.rs:512"
     ],
     "hint": "follows: Save",
     "places": {
@@ -5911,7 +5926,7 @@
   },
   "{name} has changes that aren't saved.": {
     "at": [
-      "src/app.rs:5130"
+      "src/app.rs:5131"
     ],
     "places": {
       "name": "name of a file"
@@ -5919,7 +5934,7 @@
   },
   "{name} is locked.": {
     "at": [
-      "src/app.rs:5207"
+      "src/app.rs:5208"
     ],
     "places": {
       "name": "name of a file"
@@ -6010,7 +6025,7 @@
   },
   "{n} documents have changes that aren't saved.": {
     "at": [
-      "src/app.rs:5134"
+      "src/app.rs:5135"
     ],
     "forms": [
       "{n} document has changes that aren't saved.",
@@ -6022,7 +6037,7 @@
   },
   "{n} files converted, {bad} not. Ctrl+E shows why.": {
     "at": [
-      "src/convert/window.rs:263"
+      "src/convert/window.rs:278"
     ],
     "forms": [
       "{n} file converted, {bad} not. Ctrl+E shows why.",
@@ -6035,7 +6050,7 @@
   },
   "{n} files converted.": {
     "at": [
-      "src/convert/window.rs:262"
+      "src/convert/window.rs:277"
     ],
     "forms": [
       "{n} file converted.",
@@ -6047,7 +6062,7 @@
   },
   "{n} files converted. Something was left out: Ctrl+E shows what.": {
     "at": [
-      "src/convert/window.rs:261"
+      "src/convert/window.rs:276"
     ],
     "forms": [
       "{n} file converted. Something was left out: Ctrl+E shows what.",
@@ -6280,7 +6295,7 @@
   },
   "{title} (edited)": {
     "at": [
-      "src/app.rs:5909"
+      "src/app.rs:5911"
     ],
     "places": {
       "title": "name of the open PDF"
@@ -6297,7 +6312,7 @@
   },
   "{what}. Keeps text and pictures, not the exact layout||what: For Kindles, old ones too": {
     "at": [
-      "src/convert/window.rs:463"
+      "src/convert/window.rs:478"
     ],
     "hint": "what: For Kindles, old ones too",
     "places": {

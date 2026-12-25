@@ -2638,6 +2638,8 @@ pub mod tests {
             let desk = Self { turn: worker.lock().unwrap_or_else(|e| e.into_inner()), id: ID.fetch_add(1, Ordering::Relaxed), _pdfium: pdfium };
             desk.turn.1.try_iter().for_each(drop);
             desk.turn.2.ocr.store(false, Ordering::Relaxed);
+            // Whatever engine the test before it used.
+            desk.ask(Req::OcrEngine(Kind::Windows));
             desk.ask(Req::Open { id: desk.id, path: path.into(), password: None });
             desk.until(|r| matches!(r, Resp::Opened { .. }));
             desk

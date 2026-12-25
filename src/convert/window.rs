@@ -77,13 +77,22 @@ pub struct Window {
     jobs: u64,
     /// How many are made since the last message about it.
     made: usize,
+    /// PDFs that are open with something that isn't in the file yet. Nobody may get the words out this way that they
+    /// have just marked or redacted.
+    pub unsaved: Vec<PathBuf>,
+}
+
+/// The same file, however it is called.
+fn same(a: &Path, b: &Path) -> bool {
+    let whole = |p: &Path| std::fs::canonicalize(p).or_else(|_| std::path::absolute(p)).unwrap_or(p.into()).to_string_lossy().to_lowercase();
+    whole(a) == whole(b)
 }
 
 const PAPERS: [(&str, &str); 3] = [("A4", ""), ("A5", "--a5"), ("Letter", "--letter")];
 
 impl Default for Window {
     fn default() -> Self {
-        Self { open: false, files: Vec::new(), to: "pdf", paper: 0, together: true, folder: None, going: false, job: None, news: channel(), jobs: 0, made: 0 }
+        Self { open: false, files: Vec::new(), to: "pdf", paper: 0, together: true, folder: None, going: false, job: None, news: channel(), jobs: 0, made: 0, unsaved: Vec::new() }
     }
 }
 
@@ -149,6 +158,12 @@ impl Window {
 
     fn start(&mut self, ctx: &egui::Context, files: Vec<usize>, password: &str) {
         let from: Vec<_> = files.iter().map(|i| self.files[*i].path.clone()).collect();
+        if from.iter().any(|f| self.unsaved.iter().any(|u| same(f, u))) {
+            for i in files {
+                self.files[i].state = State::Failed(tr("This PDF has marks or changes that aren't saved yet. Shorui converts files as they are on the disk, so redact or save it first.").into());
+            }
+            return ctx.request_repaint();
+        }
         let dir = self.folder.clone().or_else(|| from[0].parent().map(Path::to_path_buf)).unwrap_or_default();
         let name = from[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let stem = name.strip_suffix(".fb2.zip").or(name.rsplit_once('.').map(|n| n.0)).unwrap_or(&name);
@@ -571,6 +586,19 @@ mod tests {
         w.open = false;
         w.show(vec!["C:/made up/d.pdf".into()]);
         assert_eq!(w.files.len(), 1);
+    }
+
+    /// What is only marked, or redacted but not saved, is still in the file on the disk.
+    #[test]
+    fn a_file_with_unsaved_changes_is_not_converted() {
+        let dir = std::env::temp_dir();
+        let mut w = Window::default();
+        w.show(vec![dir.join("shorui made up.PDF")]);
+        w.to = "txt";
+        w.unsaved = vec![dir.join("x").join("..").join("Shorui made up.pdf")];
+        w.going = true;
+        w.poll(&egui::Context::default());
+        assert!(w.job.is_none() && w.files[0].state == State::Failed(tr("This PDF has marks or changes that aren't saved yet. Shorui converts files as they are on the disk, so redact or save it first.").into()));
     }
 
     /// Longer languages, in a small window: what doesn't fit goes to the next line, nothing makes the window wider.

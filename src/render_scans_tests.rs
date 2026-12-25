@@ -464,3 +464,87 @@ fn languages_read() {
     }
     println!("memory at most: {:?} MB", memory());
 }
+
+/// Everything in a file, with what is packed in it unpacked: PDFs, and the zips of Word and EPUB.
+fn all_of(path: &Path) -> String {
+    let bytes = std::fs::read(path).unwrap();
+    let mut out = String::from_utf8_lossy(&bytes).into_owned();
+    if let Some(z) = crate::books::zip::Zip::of(std::io::Cursor::new(bytes)) {
+        z.names().filter_map(|n| z.read(n)).for_each(|b| out += &String::from_utf8_lossy(&b));
+    }
+    out
+}
+
+/// Turns a PDF into each of these and gives back all that is in them.
+fn converted(from: &Path) -> Vec<(&'static str, String)> {
+    let from = from.to_path_buf();
+    // PDFium belongs to one thread at a time.
+    pages::call(move |_| {
+        ["docx", "md", "epub", "txt", "html"].map(|end| {
+            let to = from.with_extension(format!("out.{end}"));
+            let _ = std::fs::remove_file(&to);
+            let made = crate::convert::work::convert(std::slice::from_ref(&from), &to, None, crate::convert::to_pdf::Paper::A4).unwrap();
+            (end, all_of(&made))
+        }).to_vec()
+    }).unwrap()
+}
+
+/// Two lines of a scan as the large engine reads it, and where the first word of the first one is.
+fn a_letter() -> (Recognised, [f32; 4]) {
+    let r = read(&[("Zebrawald lives here", 40.0, 40.0, 7.0, 12.0), ("Okapi stays on this page", 40.0, 90.0, 7.0, 12.0)]);
+    (r, [38.0, 38.0, 40.0 + 9.0 * 7.0, 54.0])
+}
+
+/// What an engine read of a scan before is not used any more once something on it was redacted, whoever says it again.
+#[test]
+fn a_searchable_copy_never_has_what_was_redacted() {
+    let file = testing::file("strict copy.pdf", &[Page::Text("typed"), Page::Scan(64)], false, 0);
+    let d = Desk::open(&file);
+    let kind = Kind::from_key("large").unwrap();
+    d.ask(Req::OcrEngine(kind));
+    let (first, place) = a_letter();
+    let tell = |epoch, r: &Recognised| d.ask(Req::Ocr { id: d.id, page: 1, epoch, kind, stand_in: false, result: Some(r.clone()) });
+    tell(0, &first);
+    let (all, before) = make(&d, "strict before.pdf");
+    assert!(!notice(&all).1 && words_of(&texts(&before, None)[1]).contains("Zebrawald"));
+    let all = d.edit(Edit::Redact { marks: vec![(1, place)], keep_maker: false });
+    assert!(all.iter().any(|r| matches!(r, Resp::Edited { note: "Redacted.", .. })));
+    // Late words about the page as it was, then what is read of it now.
+    tell(0, &first);
+    tell(1, &read(&[("lives here", 110.0, 40.0, 7.0, 12.0), ("Okapi stays on this page", 40.0, 90.0, 7.0, 12.0)]));
+    let (all, copy) = make(&d, "strict after.pdf");
+    assert!(!notice(&all).1, "{:?}", notice(&all));
+    let now = words_of(&texts(&copy, None)[1]);
+    assert!(now.contains("Okapi") && !now.contains("Zebra"), "{now}");
+    // Found by nobody who searches either.
+    d.ask(Req::Search { id: d.id, query: "Zebrawald".into(), stamp: u64::MAX, case: false, whole: false });
+    assert!(!d.until(|r| matches!(r, Resp::SearchDone { .. })).iter().any(|r| matches!(r, Resp::Hits { .. })));
+}
+
+/// A scan that was made searchable, redacted and saved: its text under the picture has lost the words too, so Word,
+/// Markdown and EPUB don't get them.
+#[test]
+fn a_redacted_scan_is_converted_without_what_was_cut() {
+    let file = testing::file("strict convert.pdf", &[Page::Text("Zebrawald typed"), Page::Scan(64)], false, 0);
+    let (first, place) = a_letter();
+    let copy = {
+        let d = Desk::open(&file);
+        said(&d, 1, &first);
+        make(&d, "strict searchable.pdf").1
+    };
+    let d = Desk::open(&copy);
+    // The words come out before, or this would prove nothing.
+    for (end, text) in converted(&copy) {
+        assert!(text.contains("Zebrawald") && text.contains("Okapi"), "{end}: {}", text.len());
+    }
+    let id = d.id;
+    let typed = pages::call(move |w| line_rects(&w.text(id, 0).unwrap().boxes[..9])).unwrap();
+    let marks = typed.into_iter().map(|r| (0, r)).chain([(1, place)]).collect();
+    assert!(d.edit(Edit::Redact { marks, keep_maker: false }).iter().any(|r| matches!(r, Resp::Edited { note: "Redacted.", .. })));
+    let to = testing::folder().join("strict redacted.pdf");
+    d.ask(Req::Save { id, path: to.clone(), over: false });
+    d.until(|r| matches!(r, Resp::JobDone));
+    for (end, text) in converted(&to) {
+        assert!(!text.contains("Zebra") && !text.contains("wald") && text.contains("typed"), "{end}");
+    }
+}

@@ -4661,6 +4661,7 @@ impl App {
                     }
                 }
             });
+            ui.label(RichText::new(tr("The large engine needs a lot of memory while it reads: up to 3 GB, or up to 8 GB on the graphics card.")).font(theme::caption()).color(INK_MUTED));
             if let Some((_, done, total)) = self.ocr_download {
                 let mb = |b: u64| b as f32 / (1 << 20) as f32;
                 ui.add(
@@ -5886,6 +5887,7 @@ impl eframe::App for App {
         self.flush_thumbs();
         self.poll_update(&ctx, now);
         self.poll_download(now);
+        self.converter.unsaved = self.docs.iter().filter(|d| d.unsaved() || d.only_marked()).map(|d| d.path.clone()).collect();
         if let Some(text) = self.converter.poll(&ctx) {
             self.say(text, false, now);
         }
@@ -6903,8 +6905,11 @@ mod tests {
         assert_eq!(now(&b), (false, false, true));
         b.asks();
         // A pull marks, and draws nothing.
+        assert!(b.app.converter.unsaved.is_empty());
         b.pull(pos2(620.0, 350.0), pos2(720.0, 500.0));
         assert!(b.asks().is_empty() && b.app.docs[0].only_marked());
+        b.step(Vec::new());
+        assert_eq!(b.app.converter.unsaved, [b.app.docs[0].path.clone()]);
         b.act(Action::Crop(None));
         assert_eq!(now(&b), (false, true, false));
         b.act(Action::Redact);

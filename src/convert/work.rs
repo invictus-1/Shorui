@@ -130,7 +130,7 @@ fn is_problem(why: &str) -> bool {
     why != "password" && !NORMAL.iter().chain(&books).any(|k| why.ends_with(tr(k))) && !["(os error 2)", "(os error 3)"].iter().any(|n| why.contains(n))
 }
 
-fn convert(from: &[PathBuf], to: &Path, password: Option<&str>, paper: to_pdf::Paper) -> Result<PathBuf, String> {
+pub(crate) fn convert(from: &[PathBuf], to: &Path, password: Option<&str>, paper: to_pdf::Paper) -> Result<PathBuf, String> {
     let end = to.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let first = &from[0];
     for f in from {

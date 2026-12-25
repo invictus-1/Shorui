@@ -22,11 +22,15 @@ A fast PDF reader and editor for Windows, with a bookshelf for your ebooks and c
 
 | Find and select | Annotate |
 | --- | --- |
-| ![Find in document](docs/screenshots/find.png) | ![Highlight, underline, strikeout, note and pen](docs/screenshots/annotations.png) |
+| ![Find in document](docs/screenshots/find.png) | ![A page with a highlight, a frame, an arrow and text, and the bar for drawing](docs/screenshots/annotations.png) |
+
+| Fill in forms | Redact |
+| --- | --- |
+| ![A form with its fields tinted](docs/screenshots/forms.png) | ![The question before marked words are taken out](docs/screenshots/redact.png) |
 
 | Two-page view with the outline | Settings |
 | --- | --- |
-| ![Two pages side by side](docs/screenshots/two-page.png) | ![Settings window](docs/screenshots/settings.png) |
+| ![Two pages side by side](docs/screenshots/two-page.png) | ![Settings with the engines for scanned pages](docs/screenshots/settings.png) |
 
 | Zoom to 6400% | Find in a poor scan (neural OCR) |
 | --- | --- |
@@ -116,7 +120,7 @@ The Android app is in `android`, and `android\build.ps1` builds it. What it need
 - To PDF, EPUB, MOBI, FB2, CBZ, Word, ODT, RTF, a web page, Markdown, text, CSV, JPG or PNG.
 - Many files at once, several pictures into one PDF, and scans into text you can edit.
 - Headings, lists, tables, footnotes, links, pictures, furigana and vertical lines come along. The exact layout doesn't: a Word file or slides become a clean document, not a copy of the page. Old PowerPoint files (.ppt) have to be saved as .pptx first.
-- Everything happens on your PC, with nothing else to install. The original is never changed.
+- Everything happens on your PC, with nothing else to install. The original is never changed. A PDF that is open with marks or changes that aren't saved yet has to be saved first, or the old words would be in the result.
 
 **Annotate**
 - Highlight (H), underline (U) and strike out (S) the selected text. Highlights come in four colours.
