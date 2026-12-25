@@ -152,10 +152,10 @@ fn the_bar_has_what_is_needed() {
     b.step(vec![Event::Key { key: Key::U, physical_key: None, pressed: true, repeat: false, modifiers: keys }]);
     b.step(Vec::new());
     assert_eq!(said(&who).len(), 1);
-    assert!(b.has("Zira") && b.has("1×"));
-    b.click("1×");
+    assert!(b.has("Voice: Zira") && b.has("Speed 1×"));
+    b.click("Speed 1×");
     b.click("1.5×");
-    b.click("Zira");
+    b.click("Voice: Zira");
     // Only those that speak English.
     assert!(!b.has("Hedda (de-DE)"));
     b.click("George (en-GB)");

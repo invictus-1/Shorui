@@ -504,7 +504,7 @@ impl App {
                 ask(Ask::Step(1));
             }
             let plain = |text: String| egui::Button::new(RichText::new(text).font(theme::label()).color(INK)).fill(Color32::TRANSPARENT).stroke(Stroke::NONE);
-            let speed = ui.add(plain(speed_name(r.speed))).on_hover_text(tr("Speed||of reading aloud"));
+            let speed = ui.add(plain(speed_name(r.speed))).on_hover_text(tr("Speed||of reading aloud")).accessible_name(format!("{} {}", tr("Speed||of reading aloud"), speed_name(r.speed)));
             egui::Popup::menu(&speed).show(|ui| {
                 ui.set_min_width(90.0);
                 for s in SPEEDS {
@@ -515,7 +515,7 @@ impl App {
                 }
             });
             if let Some(now) = r.voice(self.aloud.chosen(&self.settings)) {
-                let voice = ui.add(plain(short(&now.name).into())).on_hover_text(tr("Voice||that reads aloud"));
+                let voice = ui.add(plain(short(&now.name).into())).on_hover_text(tr("Voice||that reads aloud")).accessible_name(format!("{}: {}", tr("Voice||that reads aloud"), short(&now.name)));
                 egui::Popup::menu(&voice).show(|ui| {
                     ui.set_min_width(200.0);
                     for v in r.fitting() {
@@ -544,6 +544,14 @@ impl App {
                 let galley = elided(ui, &text, theme::body(), color, (ui.available_width() - SPACE_4).max(0.0));
                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), if other.is_none() { Sense::click() } else { Sense::hover() });
                 ui.painter().galley(pos2(rect.min.x + SPACE_2, rect.center().y - galley.size().y / 2.0), galley, color);
+                // The sentence is heard already, and it may be what is being cut out.
+                let read = self.aloud.note.is_none() && other.is_none() && !waiting;
+                let name = if read { tr("Show what is read") } else { &text };
+                resp.widget_info(|| egui::WidgetInfo::labeled(if other.is_none() { egui::Role::Button } else { egui::Role::Label }, true, name));
+                if self.aloud.note.is_some() {
+                    voice::loud(&resp, egui::accesskit::Live::Assertive);
+                }
+                voice::ring(ui, &resp, rect, RADIUS_MD);
                 let resp = if self.aloud.note.is_some() { resp.on_hover_text(&text) } else { resp };
                 if resp.clicked() {
                     ask(Ask::Show);

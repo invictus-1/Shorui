@@ -789,7 +789,7 @@ pub fn bar(ui: &mut Ui, d: &Drawing, tool: Tool, style: Style, highlight: usize)
         };
         for t in &TOOLS {
             let tip = t.key.map_or_else(|| tr(t.name).to_string(), |k| format!("{}  {}", tr(t.name), k.0));
-            if theme::icon_button(ui, t.icon, &tip, true, t.tool == tool).clicked() {
+            if theme::toggle_button(ui, t.icon, &tip, t.tool == tool).clicked() {
                 out.push(Do::Tool(t.tool));
             }
         }
@@ -859,6 +859,7 @@ fn choice(ui: &mut Ui, on: bool, tip: &str) -> (Rect, Response) {
     if on || resp.hovered() {
         ui.painter().rect_filled(r, CornerRadius::same(RADIUS_MD), if on { ACCENT_DEEP } else { BG_300 });
     }
+    crate::voice::ring(ui, &resp, r, RADIUS_MD);
     (r, resp.on_hover_text(tip))
 }
 
@@ -871,5 +872,6 @@ fn swatch(ui: &mut Ui, [r, g, b]: [u8; 3], name: &str, on: bool) -> Response {
     if on || resp.hovered() {
         p.circle_stroke(at.center(), 10.5, Stroke::new(1.5, if on { ACCENT_BRIGHT } else { INK_MUTED }));
     }
+    crate::voice::ring(ui, &resp, at, RADIUS_MD);
     resp.on_hover_text(name)
 }

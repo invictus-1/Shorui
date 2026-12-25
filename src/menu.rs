@@ -1,7 +1,7 @@
 //! The right-click menus: one look for all of them.
 
 use egui::{
-    Align2, Color32, CornerRadius, Popup, PopupCloseBehavior, Rect, Response, Sense, Stroke, Ui, Vec2, ViewportCommand,
+    Align2, Color32, CornerRadius, Popup, PopupCloseBehavior, Rect, SetOpenCommand, Response, Sense, Stroke, Ui, Vec2, ViewportCommand,
     containers::menu::{MenuState, SubMenu},
     pos2,
     text::{CCursor, CCursorRange},
@@ -11,6 +11,7 @@ use egui::{
 
 use crate::{
     theme::{self, *},
+    voice,
     words::{self, Lang, tr},
 };
 
@@ -20,11 +21,34 @@ const PAD: f32 = 10.0;
 const TICKS: f32 = 30.0;
 const HOVER: Color32 = Color32::from_rgb(0x34, 0x2e, 0x4a);
 
-/// Shows a menu when `resp` is right-clicked, at the pointer. Another right-click moves it there.
+/// The first row of a menu that a key has opened gets the keyboard.
+#[derive(Clone, Copy)]
+struct First;
+
+/// Shows a menu when `resp` is right-clicked, at the pointer. Another right-click moves it there. The key for menus
+/// opens it too, where the keyboard is.
 pub fn show(resp: &Response, width: f32, ticks: bool, add: impl FnOnce(&mut Menu)) {
-    let again = resp.secondary_clicked();
+    show_by(resp, voice::menu_key(resp), width, ticks, add);
+}
+
+pub fn show_by(resp: &Response, key: bool, width: f32, ticks: bool, add: impl FnOnce(&mut Menu)) {
+    let again = resp.secondary_clicked() || key;
     let close = if again { PopupCloseBehavior::IgnoreClicks } else { PopupCloseBehavior::CloseOnClickOutside };
-    let popup = Popup::context_menu(resp).close_behavior(close);
+    let mut popup = Popup::context_menu(resp).close_behavior(close);
+    let kept = popup.get_id().with("by key");
+    if key {
+        let at = if resp.rect.height() > 200.0 { resp.rect.center() } else { resp.rect.left_bottom() };
+        resp.ctx.data_mut(|d| {
+            d.insert_temp(kept, at);
+            d.insert_temp(egui::Id::NULL, First);
+        });
+        popup = popup.open_memory(SetOpenCommand::Bool(true));
+    } else if again {
+        resp.ctx.data_mut(|d| d.remove::<egui::Pos2>(kept));
+    }
+    if let Some(at) = resp.ctx.data(|d| d.get_temp(kept)) {
+        popup = popup.at_position(at);
+    }
     if again {
         MenuState::from_id(&resp.ctx, popup.get_id(), |s| s.open_item = None);
     }
@@ -66,7 +90,14 @@ impl Menu<'_> {
     fn row_with(&mut self, text: &str, key: &str, enabled: bool, color: Color32, more: f32) -> (Rect, Response) {
         let sense = if enabled { Sense::click() } else { Sense::hover() };
         let (rect, resp) = self.ui.allocate_exact_size(vec2(self.width, ROW), sense);
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MenuItem, enabled, text));
+        if !key.is_empty() {
+            self.ui.ctx().accesskit_node_builder(resp.id, |n| n.set_keyboard_shortcut(words::keys(key)));
+        }
+        if enabled && self.ui.data(|d| d.get_temp::<First>(egui::Id::NULL)).is_some() {
+            self.ui.data_mut(|d| d.remove::<First>(egui::Id::NULL));
+            resp.request_focus();
+        }
         let open = MenuState::from_ui(self.ui, |s, _| s.open_item == Some(SubMenu::id_from_widget_id(resp.id)));
         let p = self.ui.painter();
         if enabled && (resp.hovered() || resp.has_focus() || open) {
@@ -111,6 +142,10 @@ impl Menu<'_> {
     /// Something that is on or off.
     pub fn tick(&mut self, on: bool, text: &str, key: &str) -> bool {
         let (rect, resp) = self.row(text, key, true, INK);
+        self.ui.ctx().accesskit_node_builder(resp.id, |n| {
+            n.set_role(egui::Role::MenuItemCheckBox);
+            n.set_toggled(on.into());
+        });
         if on {
             let c = pos2(rect.min.x + TICKS / 2.0 + 1.0, rect.center().y);
             let points = vec![c + vec2(-4.5, 0.0), c + vec2(-1.5, 3.5), c + vec2(4.5, -3.5)];
@@ -128,7 +163,7 @@ impl Menu<'_> {
             let x = right - 22.0 * (colours.len() - i) as f32;
             let spot = Rect::from_min_size(pos2(x, rect.min.y), vec2(22.0, ROW));
             let one = self.ui.interact(spot, resp.id.with(i), Sense::click());
-            one.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{text}: {}", tr(name))));
+            one.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MenuItem, true, format!("{text}: {}", tr(name))));
             let p = self.ui.painter();
             p.circle_filled(spot.center(), 6.0, Color32::from_rgb(*r, *g, *b));
             if one.hovered() || one.has_focus() {

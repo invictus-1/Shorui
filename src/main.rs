@@ -27,6 +27,7 @@ mod testing;
 mod theme;
 mod unsaved;
 mod updates;
+mod voice;
 mod window;
 mod words;
 #[cfg(test)]

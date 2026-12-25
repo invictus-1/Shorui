@@ -20,7 +20,7 @@ use super::{
 use crate::{
     settings,
     theme::{self, *},
-    unsaved,
+    unsaved, voice,
     words::{self, count, fill, tr},
 };
 
@@ -290,8 +290,9 @@ impl Window {
         let modal = egui::Modal::new(Id::unique("convert")).frame(theme::modal_frame()).show(ctx, |ui| {
             ui.set_width(wide);
             ui.spacing_mut().item_spacing.y = SPACE_2;
+            voice::cover(ui, tr("Convert files"));
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tr("Convert files")).font(theme::title()));
+                voice::title(ui, tr("Convert files"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if !self.files.is_empty() && ui.add(plain(tr("Add files"))).clicked() {
                         self.ask();
@@ -340,10 +341,12 @@ impl Window {
 
     fn nothing(&mut self, ui: &mut Ui) {
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 120.0), Sense::click());
-        let line = Stroke::new(1.0, if resp.hovered() { ACCENT_BRIGHT } else { LINE_STRONG });
+        let line = Stroke::new(1.0, if resp.hovered() || resp.has_focus() { ACCENT_BRIGHT } else { LINE_STRONG });
+        let kinds = tr("PDFs, ebooks, Word, Excel, PowerPoint, web pages, text, pictures");
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {kinds}", tr("Drop files here, or click to choose"))));
         ui.painter().rect(rect, CornerRadius::same(RADIUS_MD), BG_100, line, StrokeKind::Inside);
         ui.painter().text(rect.center() - vec2(0.0, 11.0), Align2::CENTER_CENTER, tr("Drop files here, or click to choose"), theme::body(), INK);
-        let mut job = egui::text::LayoutJob::simple(tr("PDFs, ebooks, Word, Excel, PowerPoint, web pages, text, pictures").into(), theme::caption(), INK_MUTED, rect.width() - 2.0 * SPACE_3);
+        let mut job = egui::text::LayoutJob::simple(kinds.into(), theme::caption(), INK_MUTED, rect.width() - 2.0 * SPACE_3);
         job.halign = egui::Align::Center;
         ui.painter().galley(rect.center() + vec2(0.0, 5.0), ui.painter().layout_job(job), INK_MUTED);
         if resp.clicked() {
@@ -361,9 +364,20 @@ impl Window {
                 State::Made(_, ref less) if !less.is_empty() => 62.0,
                 _ => 40.0,
             };
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
+            let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
             if !ui.is_rect_visible(rect) {
                 continue;
+            }
+            let what = match &f.state {
+                State::Waiting if !kinds::can(&f.path, self.to) => not_to(self.to),
+                State::Waiting | State::Locked(..) => String::new(),
+                State::Working(v) => format!("{:.0}%", *v * 100.0),
+                State::Made(_, less) => [tr("Done"), less].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join(", "),
+                State::Failed(why) => why.clone(),
+            };
+            row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, if what.is_empty() { f.name.clone() } else { format!("{}, {what}", f.name) }));
+            if matches!(f.state, State::Made(..) | State::Failed(_)) {
+                voice::loud(&row, egui::accesskit::Live::Polite);
             }
             ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_MD), BG_100);
             let mid = rect.min.y + 20.0;
@@ -372,6 +386,8 @@ impl Window {
             if !busy {
                 let x = Rect::from_center_size(pos2(right - 10.0, mid), vec2(24.0, 24.0));
                 let resp = ui.interact(x, Id::unique(("convert-x", i)), Sense::click()).on_hover_text(tr("Take off the list"));
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {}", tr("Take off the list"), f.name)));
+                voice::ring(ui, &resp, x, RADIUS_SM);
                 theme::paint_icon(ui.painter(), x.center(), Icon::Close, if resp.hovered() { INK } else { INK_MUTED });
                 if resp.clicked() {
                     gone = Some(i);
@@ -384,8 +400,7 @@ impl Window {
             };
             match &mut f.state {
                 State::Waiting if !kinds::can(&f.path, self.to) => {
-                    let name = WRITES.iter().find(|w| w.0 == self.to).map_or("", |w| tr(w.1));
-                    note(ui, &fill("Not to {kind}||what a file can't become: Not to PDF", &[("kind", &name)]), INK_MUTED);
+                    note(ui, &not_to(self.to), INK_MUTED);
                 }
                 State::Waiting => {}
                 State::Working(v) => {
@@ -405,6 +420,8 @@ impl Window {
                     let wide = width(ui, tr("Show in folder"), theme::label()).max(88.0) + 8.0;
                     let show = Rect::from_min_max(pos2(right - wide, mid - 13.0), pos2(right, mid + 13.0));
                     let resp = ui.interact(show, Id::unique(("convert-show", i)), Sense::click()).on_hover_text(p.display().to_string());
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {}", tr("Show in folder"), f.name)));
+                    voice::ring(ui, &resp, show, RADIUS_SM);
                     ui.painter().text(show.right_center(), Align2::RIGHT_CENTER, tr("Show in folder"), theme::label(), if resp.hovered() { INK } else { ACCENT_BRIGHT });
                     if resp.clicked() {
                         settings::show_in_folder(p);
@@ -415,7 +432,7 @@ impl Window {
                     let hint = if *wrong { tr("Not that one. Try again") } else { tr("This PDF has a password") };
                     let wide = (width(ui, hint, theme::body()) + 20.0).clamp(230.0, rect.width() - 2.0 * SPACE_3);
                     let field = Rect::from_min_size(pos2(rect.min.x + SPACE_3, rect.min.y + 36.0), vec2(wide, 24.0));
-                    let resp = ui.put(field, egui::TextEdit::singleline(text).password(true).hint_text(hint).font(theme::body()));
+                    let resp = ui.put(field, egui::TextEdit::singleline(text).password(true).hint_text(hint).font(theme::body())).accessible_name(format!("{}: {hint}", f.name));
                     if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !text.is_empty() && self.job.is_none() {
                         unlock = Some((i, std::mem::take(text)));
                     }
@@ -449,7 +466,9 @@ impl Window {
                         let on = self.to == *end;
                         let text = RichText::new(tr(name)).font(theme::label());
                         let button = if on { egui::Button::new(text.color(ON_ACCENT)).fill(ACCENT) } else { egui::Button::new(text) };
-                        if ui.add_enabled(fits, button).on_hover_text(tr(what)).on_disabled_hover_text(tr("Not from these files")).clicked() && !on {
+                        let resp = ui.add_enabled(fits, button);
+                        voice::chosen(&resp, on);
+                        if resp.on_hover_text(tr(what)).on_disabled_hover_text(tr("Not from these files")).clicked() && !on {
                             self.to = end;
                             // The same files again, as something else.
                             for f in &mut self.files {
@@ -510,6 +529,11 @@ impl Window {
     }
 }
 
+fn not_to(to: &str) -> String {
+    let name = WRITES.iter().find(|w| w.0 == to).map_or("", |w| tr(w.1));
+    fill("Not to {kind}||what a file can't become: Not to PDF", &[("kind", &name)])
+}
+
 fn width(ui: &Ui, text: &str, font: egui::FontId) -> f32 {
     ui.painter().layout_no_wrap(text.into(), font, INK).size().x
 }
@@ -520,6 +544,7 @@ fn side(ui: &mut Ui, text: &str) {
     let wide = all.map(|t| width(ui, t, theme::label()) + 6.0).fold(62.0, f32::max);
     let (rect, _) = ui.allocate_exact_size(vec2(wide, 28.0), Sense::hover());
     ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, text, theme::label(), INK_MUTED);
+    voice::words(ui, rect, text);
 }
 
 /// Takes away half of a result. The name was free before, so it is ours.

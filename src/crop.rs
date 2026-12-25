@@ -152,7 +152,9 @@ pub fn bar(ui: &mut Ui, crop: &mut Crop, page: u32, chosen: Option<usize>, pages
             let text = RichText::new(text).font(theme::label()).color(if on { INK } else { INK_MUTED });
             let button = egui::Button::new(text).corner_radius(CornerRadius::same(RADIUS_MD));
             let button = if on { button.fill(ACCENT_DEEP) } else { button.fill(Color32::TRANSPARENT) };
-            if ui.add(button.stroke(Stroke::NONE)).clicked() {
+            let resp = ui.add(button.stroke(Stroke::NONE));
+            crate::voice::chosen(&resp, on);
+            if resp.clicked() {
                 crop.scope = scope;
             }
         }

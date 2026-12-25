@@ -108,7 +108,9 @@ pub fn bar(ui: &mut Ui, r: &mut Redacting) -> Option<Choice> {
             let chosen = r.text == on;
             let text = RichText::new(name).font(theme::label()).color(if chosen { INK } else { INK_MUTED });
             let button = egui::Button::new(text).corner_radius(CornerRadius::same(RADIUS_MD)).fill(if chosen { ACCENT_DEEP } else { Color32::TRANSPARENT });
-            if ui.add(button.stroke(Stroke::NONE)).clicked() {
+            let resp = ui.add(button.stroke(Stroke::NONE));
+            crate::voice::chosen(&resp, chosen);
+            if resp.clicked() {
                 r.text = on;
             }
         }
