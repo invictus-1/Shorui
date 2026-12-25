@@ -13,14 +13,15 @@ pub const APP: &str = "Shorui";
 /// the folders in `SOURCES`. Those in `TELLING` never get that far.
 #[rustfmt::skip]
 pub const FILES: &[&str] = &[
-    "aloud.rs", "aloud_bar.rs", "app.rs", "book.rs", "cache_guard.rs", "comic.rs", "crop.rs", "css.rs", "doc.rs", "docx.rs", "draw.rs", "edit.rs",
-    "epub.rs", "files.rs", "fill_in.rs", "flow.rs", "forms_tests.rs", "from_book.rs", "from_office.rs", "from_text.rs", "html.rs", "kindle.rs",
-    "kinds.rs", "layout.rs", "letters.rs", "lib.rs", "library.rs", "main.rs", "markdown.rs", "marks.rs", "menu.rs", "mobi.rs", "mod.rs", "neural.rs",
-    "night.rs", "ocr.rs", "odf.rs", "ole.rs", "outline.rs", "packed.rs", "parts.rs", "pdf.rs", "pdf_file.rs", "place.rs", "pptx.rs", "print.rs",
-    "problem_list.rs", "problem_page.rs", "problem_share.rs", "problems.rs", "problems_test.rs", "read.rs", "redact.rs", "redact_page.rs",
-    "redact_tests.rs", "render.rs", "render_forms.rs", "render_pages.rs", "render_redact.rs", "rtf.rs", "serve.rs", "settings.rs", "shutdown.rs",
-    "simple.rs", "single.rs", "snapshots.rs", "soup.rs", "taskbar.rs", "testing.rs", "text.rs", "theme.rs", "to_book.rs", "to_office.rs", "to_pdf.rs",
-    "to_text.rs", "updates.rs", "window.rs", "words.rs", "words_list.rs", "work.rs", "xls.rs", "xlsx.rs", "xml.rs", "zip.rs",
+    "aloud.rs", "aloud_bar.rs", "app.rs", "book.rs", "cache_guard.rs", "columns.rs", "comic.rs", "crop.rs", "css.rs", "doc.rs", "docx.rs",
+    "draw.rs", "edit.rs", "epub.rs", "files.rs", "fill_in.rs", "flow.rs", "forms_tests.rs", "from_book.rs", "from_office.rs", "from_text.rs",
+    "html.rs", "kindle.rs", "kinds.rs", "layout.rs", "letters.rs", "lib.rs", "library.rs", "main.rs", "markdown.rs", "marks.rs", "menu.rs",
+    "mobi.rs", "mod.rs", "neural.rs", "night.rs", "ocr.rs", "odf.rs", "ole.rs", "outline.rs", "packed.rs", "parts.rs", "pdf.rs", "pdf_file.rs",
+    "place.rs", "pptx.rs", "print.rs", "problem_list.rs", "problem_page.rs", "problem_share.rs", "problems.rs", "problems_test.rs", "read.rs",
+    "redact.rs", "redact_page.rs", "redact_tests.rs", "render.rs", "render_forms.rs", "render_pages.rs", "render_redact.rs", "render_scans.rs",
+    "render_scans_tests.rs", "rtf.rs", "scan_copy.rs", "serve.rs", "settings.rs", "shutdown.rs", "simple.rs", "single.rs", "snapshots.rs",
+    "soup.rs", "taskbar.rs", "testing.rs", "text.rs", "theme.rs", "to_book.rs", "to_office.rs", "to_pdf.rs", "to_text.rs", "updates.rs",
+    "window.rs", "words.rs", "words_list.rs", "work.rs", "xls.rs", "xlsx.rs", "xml.rs", "zip.rs",
 ];
 #[cfg(test)]
 pub const SOURCES: &[&str] = &["src", "../src"];
@@ -29,11 +30,12 @@ pub const SOURCES: &[&str] = &["src", "../src"];
 /// without its place, and none of them calls `note` (a test sees to that).
 #[rustfmt::skip]
 pub const TELLING: &[&str] = &[
-    "book.rs", "cache_guard.rs", "comic.rs", "css.rs", "doc.rs", "docx.rs", "edit.rs", "epub.rs", "flow.rs", "forms_tests.rs", "from_book.rs",
-    "from_office.rs", "from_text.rs", "html.rs", "kindle.rs", "kinds.rs", "layout.rs", "letters.rs", "markdown.rs", "marks.rs", "mobi.rs", "night.rs",
-    "ocr.rs", "odf.rs", "ole.rs", "packed.rs", "parts.rs", "pdf.rs", "pdf_file.rs", "pptx.rs", "print.rs", "read.rs", "redact.rs", "redact_tests.rs",
-    "render.rs", "render_forms.rs", "render_pages.rs", "render_redact.rs", "rtf.rs", "simple.rs", "snapshots.rs", "soup.rs", "text.rs", "to_book.rs",
-    "to_office.rs", "to_pdf.rs", "to_text.rs", "work.rs", "xls.rs", "xlsx.rs", "xml.rs", "zip.rs",
+    "book.rs", "cache_guard.rs", "columns.rs", "comic.rs", "css.rs", "doc.rs", "docx.rs", "edit.rs", "epub.rs", "flow.rs", "forms_tests.rs",
+    "from_book.rs", "from_office.rs", "from_text.rs", "html.rs", "kindle.rs", "kinds.rs", "layout.rs", "letters.rs", "markdown.rs", "marks.rs",
+    "mobi.rs", "night.rs", "ocr.rs", "odf.rs", "ole.rs", "packed.rs", "parts.rs", "pdf.rs", "pdf_file.rs", "pptx.rs", "print.rs", "read.rs",
+    "redact.rs", "redact_tests.rs", "render.rs", "render_forms.rs", "render_pages.rs", "render_redact.rs", "render_scans.rs",
+    "render_scans_tests.rs", "rtf.rs", "scan_copy.rs", "simple.rs", "snapshots.rs", "soup.rs", "text.rs", "to_book.rs", "to_office.rs",
+    "to_pdf.rs", "to_text.rs", "work.rs", "xls.rs", "xlsx.rs", "xml.rs", "zip.rs",
 ];
 
 /// Some of their lines say it too, so a crash in them has no place either. What they note themselves doesn't.
