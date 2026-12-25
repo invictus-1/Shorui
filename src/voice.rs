@@ -280,6 +280,10 @@ impl egui::Plugin for Voice {
                 n.set_children(kids);
             }
         }
+        // Words that the mouse can mark take clicks for that. To a reader they are no buttons.
+        for n in nodes.values_mut().filter(|n| matches!(n.role(), Role::Label | Role::Heading)) {
+            n.remove_action(Action::Click);
+        }
         let (mut todo, mut told) = (vec![root], HashSet::new());
         while let Some(id) = todo.pop() {
             if told.insert(id)

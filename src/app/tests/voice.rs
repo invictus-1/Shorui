@@ -58,6 +58,7 @@ impl Bench {
         let told = Told(out.platform_output.accesskit_update.take().unwrap());
         out.drop_without_applying_deltas();
         for (_, n) in &told.0.nodes {
+            assert!(n.role() != Role::Label || !n.supports_action(Press::Click), "{n:?}");
             // Whatever Tab reaches has a name, and is of some kind.
             assert!(!n.supports_action(Press::Focus) || n.role() != Role::Unknown && !name(n).trim().is_empty(), "{n:?}");
         }
@@ -383,7 +384,7 @@ fn a_word_that_is_cut_out_is_never_told() {
         t.get(Role::Document, "a.pdf, Page 1 of 3");
     }
     // Done, not saved.
-    let edited = |epoch| Resp::Edited { id: 1, epoch, sizes: vec![[400.0, 600.0]; 3], outline: Vec::new(), pages: None, moved: false, note: "Redacted.", can_undo: true, can_redo: false };
+    let edited = |epoch| Resp::Edited { id: 1, epoch, sizes: vec![[400.0, 600.0]; 3], outline: Vec::new(), pages: None, moved: false, note: "Redacted.", can_undo: true, can_redo: true };
     b.say(edited(1));
     b.say(Resp::EditDone { id: 1 });
     old(&mut b, stamp);
@@ -396,8 +397,11 @@ fn a_word_that_is_cut_out_is_never_told() {
     }
     // Brought back by choice, it is told again, and not once it's cut out again.
     b.page_says(0, 1, &format!("Go to {WORD} now"));
-    assert!(b.told().page().contains(WORD));
-    b.act(Action::Redo);
+    let t = b.told();
+    assert!(t.page().contains(WORD));
+    let again = t.get(Role::Button, "Redo").0;
+    let t = b.hear(vec![Event::AccessKitActionRequest(ActionRequest { action: Press::Click, target_tree: TreeId::ROOT, target_node: again, data: None })]);
+    assert!(b.app.docs[0].cutting && !t.everything().contains(WORD), "{}", t.everything());
     assert!(!b.told().everything().contains(WORD));
     b.say(edited(2));
     b.say(Resp::EditDone { id: 1 });

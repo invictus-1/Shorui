@@ -1101,7 +1101,7 @@ fn a_screen_reader_hears_every_screen() {
         let mut told = None;
         for time in [0.0, 1.0, 2.0] {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(W, H))), time: Some(time), ..Default::default() };
-            let mut out = ctx.run_ui(input, |ui| drop(s.show(ui)));
+            let mut out = ctx.run_ui(input, |ui| _ = s.show(ui));
             told = out.platform_output.accesskit_update.take();
             out.textures_delta.clear();
         }

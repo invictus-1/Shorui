@@ -4480,6 +4480,10 @@ impl App {
                 }
                 let Some(text) = d.texts.get(page) else { continue };
                 for (i, (area, link)) in text.links.iter().enumerate() {
+                    // Some files have the same one twice.
+                    if i > 0 && text.links[i - 1].0 == *area {
+                        continue;
+                    }
                     let one = ui.interact(on_page(*r, area), Id::unique(("link", d.id, page, i)), Sense::focusable_noninteractive());
                     one.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, link_name(text, area, link)));
                     if voice::entered(&one) {
