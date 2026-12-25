@@ -110,7 +110,7 @@ fn plain_bytes(doc: &PdfDocument<'static>) -> Result<Vec<u8>, PdfiumError> {
 
 impl Worker {
     /// Takes what is under the marks out of the document. Also says how many pages had to become pictures.
-    pub(super) fn redact(&mut self, id: DocId, seen: u64, marks: Vec<(u32, [f32; 4])>) -> Result<(Step, Changed, usize), PdfiumError> {
+    pub(super) fn redact(&mut self, id: DocId, seen: u64, marks: Vec<(u32, [f32; 4])>, keep_maker: bool) -> Result<(Step, Changed, usize), PdfiumError> {
         let other = |text: &'static str| PdfiumError::IoError(std::io::Error::other(tr(text)));
         let mut all: BTreeMap<usize, Vec<Mark>> = BTreeMap::new();
         for (page, r) in marks {
@@ -142,7 +142,7 @@ impl Worker {
         let mut pictures: BTreeMap<usize, Picture> = BTreeMap::new();
         // Each time round, at least one more page is a picture.
         for _ in 0..=all.len() + 1 {
-            let need = match redact(file.clone(), &all, &pictures, &said, &widths) {
+            let need = match redact(file.clone(), &all, &pictures, &said, &widths, keep_maker) {
                 Err(Fail::Refused(_)) => return Err(other(REFUSED)),
                 Err(Fail::Pictures(need)) => need.into_iter().map(|n| n.0).collect(),
                 Ok(bytes) => {

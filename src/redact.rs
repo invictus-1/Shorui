@@ -40,8 +40,9 @@ pub enum Fail {
 pub type Widths<'a> = &'a dyn Fn(&str) -> Option<Vec<f64>>;
 
 /// `file`: as PDFium writes it. `marks`: for each page. `pictures`: of pages that need one. `said`: the words under the
-/// marks, to be looked for in the file's title, its bookmarks, links and descriptions.
-pub fn redact(file: Vec<u8>, marks: &BTreeMap<usize, Vec<Mark>>, pictures: &BTreeMap<usize, Picture>, said: &[String], widths: Widths) -> Result<Vec<u8>, Fail> {
+/// marks, to be looked for in the file's title, its bookmarks, links and descriptions. `keep_maker`: who made the file, and
+/// with which program, stays.
+pub fn redact(file: Vec<u8>, marks: &BTreeMap<usize, Vec<Mark>>, pictures: &BTreeMap<usize, Picture>, said: &[String], widths: Widths, keep_maker: bool) -> Result<Vec<u8>, Fail> {
     let file = File::read(file).ok_or(Fail::Refused("not read"))?;
     let pages = file.pages().ok_or(Fail::Refused("no pages"))?;
     let mut w = Work { f: file, widths, doomed: HashSet::new(), gone: HashSet::new(), hit: HashMap::new(), fonts: HashMap::new(), marks: Vec::new(), numbers: HashSet::new(), kept: HashSet::new(), emptied: HashSet::new(), told: Vec::new() };
@@ -81,6 +82,9 @@ pub fn redact(file: Vec<u8>, marks: &BTreeMap<usize, Vec<Mark>>, pictures: &BTre
     let said = Said::new(&said);
     w.titles(&said);
     w.elsewhere(&said);
+    if !keep_maker {
+        w.makers();
+    }
     w.leave_out(&pages);
     w.forget_gone();
     let out = w.f.write();
@@ -1650,6 +1654,36 @@ impl Work<'_> {
         }
     }
 
+    /// Leaves out who made the file and with what. Of its details only those stay that are known to say something else:
+    /// some programs add a company, or who saved it last. The second copy of them, in XML, goes whole, with its history.
+    fn makers(&mut self) {
+        const STAYS: [&[u8]; 6] = [b"Title", b"Subject", b"Keywords", b"CreationDate", b"ModDate", b"Trapped"];
+        let mut info = self.f.dict(&self.f.trailer, "Info").cloned().unwrap_or(Dict(Vec::new()));
+        info.0.retain(|(k, _)| STAYS.contains(&k.as_slice()));
+        if info.get("Title").is_none()
+            && let Some(xml) = self.f.dict(&self.f.trailer, "Root").and_then(|d| self.f.get(d, "Metadata")).and_then(|o| self.f.plain(o))
+            && let Some(title) = xml_title(&String::from_utf8_lossy(&xml))
+        {
+            let wide = if title.is_ascii() { title.into_bytes() } else { [0xFEFF].into_iter().chain(title.encode_utf16()).flat_map(u16::to_be_bytes).collect() };
+            info.set("Title", Obj::Str(wide));
+        }
+        let info = self.f.add(Obj::Dict(info));
+        self.f.trailer.set("Info", Obj::Ref(info));
+        // Pictures and fonts can have such a copy of their own.
+        let about: HashSet<u32> = self.f.all.iter().filter(|(_, o)| matches!(o, Obj::Stream(d, _) if d.is("Type", "Metadata") || d.is("Subtype", "XML"))).map(|(n, _)| *n).collect();
+        fn strike(o: &mut Obj, about: &HashSet<u32>) {
+            match o {
+                Obj::Arr(a) => a.iter_mut().for_each(|o| strike(o, about)),
+                Obj::Dict(d) | Obj::Stream(d, _) => {
+                    d.0.retain(|(k, o)| k != b"Metadata" || !matches!(o, Obj::Ref(n) if about.contains(n)));
+                    d.0.iter_mut().for_each(|(_, o)| strike(o, about));
+                }
+                _ => {}
+            }
+        }
+        self.f.all.values_mut().for_each(|o| strike(o, &about));
+    }
+
     /// What nobody sees can say the same words anywhere in the file: where a link goes, the name of the place it jumps
     /// to, what a picture is called for screen readers, the name of a field.
     fn elsewhere(&mut self, said: &Said) {
@@ -1795,6 +1829,13 @@ impl Said {
 /// Only letters and numbers, small.
 fn close(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// The title a file's details in XML give.
+fn xml_title(xml: &str) -> Option<String> {
+    let inside = xml.split_once("<dc:title")?.1.split_once("</dc:title>")?.0;
+    let first = inside.split_once("<rdf:li")?.1.split_once('>')?.1.split_once('<')?.0;
+    Some(crate::books::xml::unescape(first).trim().to_string()).filter(|t| !t.is_empty())
 }
 
 /// Small letters, with one space where there are more.
