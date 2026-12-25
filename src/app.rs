@@ -6738,7 +6738,7 @@ mod tests {
         b.app.settings.drawing = Default::default();
         b.step(Vec::new());
         let now = |b: &Bench| (b.app.pen, b.app.docs[0].crop.is_some(), b.app.docs[0].redact.is_some());
-        b.act(Action::Draw(draw::Do::Tool(draw::Tool::Pen)));
+        b.act(Action::Draw(Do::Tool(Tool::Pen)));
         assert_eq!(now(&b), (true, false, false));
         b.act(Action::Redact);
         assert_eq!(now(&b), (false, false, true));
