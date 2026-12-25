@@ -85,6 +85,8 @@ struct Hit {
     after: String,
 }
 
+const MARKED: &str = key("What you marked is still in the file. Choose Redact or Cancel first.");
+
 /// What the sidebar shows.
 #[derive(Clone, Copy, PartialEq)]
 enum SideTab {
@@ -1620,7 +1622,22 @@ impl App {
         }
         let (asked, minimized) = ctx.input(|i| (i.viewport().close_requested(), i.viewport().minimized == Some(true)));
         let mut ask = None;
-        if asked {
+        // Marks look like something was taken out, but the file still has it. When Windows ends nobody waits for that:
+        // the file is as it was.
+        let marked = if asked && !shutdown::asked() && !self.quit_after_save { self.docs.iter().position(DocView::only_marked) } else { None };
+        if let Some(i) = marked {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            // An update that waits for it is called off, too.
+            self.stay();
+            (self.settings_open, self.converter.open) = (false, false);
+            self.books_open = false;
+            self.activate(i);
+            self.say(tr(MARKED), true, ctx.input(|i| i.time));
+            if minimized {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+        } else if asked {
             if unsaved && !self.quit_confirmed {
                 ask = Some(Confirm::Quit);
             } else if busy && !self.quit_anyway {
@@ -2505,7 +2522,7 @@ impl App {
             }
             let doc = if let Action::Close(i) = a { i } else { self.active };
             if matches!(a, Action::Save | Action::SaveAs | Action::Close(_) | Action::Print | Action::Extract(_)) && self.docs.get(doc).is_some_and(DocView::only_marked) {
-                self.say(tr("What you marked is still in the file. Choose Redact or Cancel first."), true, now);
+                self.say(tr(MARKED), true, now);
                 continue;
             }
             match a {
@@ -2578,7 +2595,13 @@ impl App {
                     }
                 }
                 Action::CloseOthers(keep, right) => {
-                    let list: Vec<DocId> = menu::others(self.docs.len(), keep, right).into_iter().map(|i| self.docs[i].id).collect();
+                    let others = menu::others(self.docs.len(), keep, right);
+                    if let Some(&i) = others.iter().find(|i| self.docs[**i].only_marked()) {
+                        self.activate(i);
+                        self.say(tr(MARKED), true, now);
+                        continue;
+                    }
+                    let list: Vec<DocId> = others.into_iter().map(|i| self.docs[i].id).collect();
                     if self.docs.get(self.active).is_some_and(|d| list.contains(&d.id)) {
                         self.activate(keep);
                     }
@@ -6514,6 +6537,10 @@ mod tests {
             b.act(a);
             assert!(b.asks().is_empty() && b.app.docs.len() == 1);
         }
+        // The cross of the window says it too, and closes nothing.
+        b.app.toast = None;
+        assert!(!b.cross() && b.app.confirm.is_none());
+        assert!(b.app.toast.as_ref().is_some_and(|t| t.text == MARKED));
         b.click("Redact");
         assert_eq!(b.app.confirm, Some(Confirm::Redact(1)));
         // The bar behind the question has the same buttons.

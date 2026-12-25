@@ -377,6 +377,36 @@ fn undo_brings_it_back_until_it_is_saved() {
     assert!(!d.until(|r| matches!(r, Resp::JobDone)).iter().any(|r| matches!(r, Resp::Final { .. })));
 }
 
+/// It can't be cut without its password, and what is cut opens without one: the question before says so.
+#[test]
+fn a_file_with_a_password_is_cut_and_opens_without_it() {
+    let file = testing::folder().join("cut-locked.pdf");
+    std::fs::write(&file, include_bytes!("test-files/locked.pdf")).unwrap();
+    let d = Desk::open(&testing::file("beside-cut-locked.pdf", &[testing::Page::Text("open")], false, 0));
+    let (id, _) = pages::open(&file, Some("paper boat".into())).unwrap();
+    let said = |id| pages::text(id, 0).unwrap().chars.iter().collect::<String>();
+    assert_eq!(said(id).trim(), "page 1");
+    pages::edit(id, Edit::Redact { marks: vec![(0, [38.0, 78.0, 86.0, 106.0])] }, None).unwrap();
+    assert_eq!(said(id).trim(), "1");
+    // Undone, it is locked as before, and cut again it isn't.
+    pages::history(id, true).unwrap();
+    assert!(said(id).contains("page") && !pages::bytes(id).unwrap().1);
+    pages::history(id, false).unwrap();
+    assert!(!said(id).contains("page") && pages::bytes(id).unwrap().1);
+    // Saved over the locked one.
+    d.ask(Req::Save { id, path: file.clone(), over: false });
+    let all = d.until(|r| matches!(r, Resp::JobDone));
+    assert!(failure(&all).is_none() && all.iter().any(|r| matches!(r, Resp::Final { .. })));
+    pages::close(id);
+    let bytes = std::fs::read(&file).unwrap();
+    assert!(!bytes.windows(8).any(|w| w == b"/Encrypt"));
+    let (id, sheets) = pages::open(&file, None).unwrap();
+    assert_eq!((said(id).trim(), sheets.sizes.len()), ("1", 3));
+    // The other pages say it too, and weren't marked.
+    assert!(pages::text(id, 1).unwrap().chars.iter().collect::<String>().contains("page 2"));
+    pages::close(id);
+}
+
 #[test]
 fn a_turned_and_cropped_page_is_cut_where_it_was_marked() {
     for turn in [0, 90, 180, 270] {

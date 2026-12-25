@@ -2,7 +2,7 @@
 
 use std::{collections::{HashMap, HashSet}, sync::Arc};
 
-use egui::{Color32, CornerRadius, CursorIcon, EventFilter, FontId, Id, Key, Modifiers, Order, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, vec2};
+use egui::{Color32, CornerRadius, CursorIcon, EventFilter, FocusDirection, FontId, Id, Key, Modifiers, Order, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, vec2};
 
 use crate::{
     menu,
@@ -38,8 +38,8 @@ pub struct Filling {
     chosen: Vec<usize>,
     /// The entry the arrow keys are on.
     at: usize,
-    /// It has the keyboard, or gets it now.
-    begun: bool,
+    /// How often it was shown, up to two: only after that does egui leave it the keys it asks for.
+    shown: u8,
 }
 
 /// What came of a look at the field.
@@ -89,7 +89,7 @@ impl Forms {
 
     pub fn begin(&mut self, page: u32, field: Field, seen: u64) {
         let at = field.chosen.first().copied().unwrap_or(0);
-        self.now = Some(Filling { page, text: field.value.clone(), chosen: field.chosen.clone(), at, field, seen, begun: false });
+        self.now = Some(Filling { page, text: field.value.clone(), chosen: field.chosen.clone(), at, field, seen, shown: 0 });
     }
 
     /// What a tick or a radio button says until the page is read again.
@@ -179,35 +179,22 @@ impl Filling {
     /// Shows the field at this place, `k` times its size, and takes what is typed.
     pub fn show(&mut self, ui: &mut Ui, area: Rect, clip: Rect, k: f32, night: bool) -> Option<Did> {
         let id = Id::unique(("form-field", self.page, self.field.index));
-        let first = !std::mem::replace(&mut self.begun, true);
+        let (first, new) = (self.shown == 0, self.shown < 2);
+        self.shown = (self.shown + 1).min(2);
         let list = matches!(self.field.kind, FieldKind::Drop | FieldKind::List);
         let typed = self.field.kind == FieldKind::Text || self.field.free;
         let mut did = None;
         // Tab is ours: it goes to the next field, not to the next button of the window.
         let filter = EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
-        if first || ui.memory(|m| m.has_focus(id)) {
+        if new || ui.memory(|m| m.has_focus(id)) {
+            // A key pressed right after the field got the keyboard must not carry it away to a button.
+            ui.memory_mut(|m| m.move_focus(FocusDirection::None));
+            // In the order they were pressed: a slow picture can hold more than one.
             ui.input_mut(|i| {
-                if i.consume_key(Modifiers::SHIFT, Key::Tab) {
-                    did = Some(Did::Next(false));
-                } else if i.consume_key(Modifiers::NONE, Key::Tab) {
-                    did = Some(Did::Next(true));
-                } else if i.consume_key(Modifiers::NONE, Key::Escape) {
-                    did = Some(Did::End(false));
-                } else if !self.field.lines && i.consume_key(Modifiers::NONE, Key::Enter) {
-                    did = Some(Did::End(true));
-                } else if list && !self.field.options.is_empty() {
-                    let last = self.field.options.len() - 1;
-                    let (up, down) = (i.consume_key(Modifiers::NONE, Key::ArrowUp), i.consume_key(Modifiers::NONE, Key::ArrowDown));
-                    if up || down {
-                        self.at = if up { self.at.saturating_sub(1) } else if self.chosen.is_empty() && self.at == 0 { 0 } else { (self.at + 1).min(last) };
-                        if !self.field.several {
-                            self.choose(self.at);
-                        }
-                    }
-                    if self.field.several && i.consume_key(Modifiers::NONE, Key::Space) {
-                        self.choose(self.at);
-                    }
-                }
+                i.events.retain(|e| {
+                    let egui::Event::Key { key, pressed: true, modifiers, .. } = e else { return true };
+                    did.is_some() || !self.key(*key, *modifiers, list, &mut did)
+                });
             });
         }
         let (paper, ink) = if night { (Color32::from_rgb(22, 22, 22), Color32::from_rgb(226, 226, 226)) } else { (PAGE, Color32::BLACK) };
@@ -266,6 +253,31 @@ impl Filling {
             if on_list { resp.request_focus() } else { did = Some(Did::End(true)) }
         }
         did
+    }
+
+    /// Takes a key that means something here. False if it is for the text.
+    fn key(&mut self, key: Key, with: Modifiers, list: bool, did: &mut Option<Did>) -> bool {
+        match key {
+            Key::Tab if with.shift_only() => *did = Some(Did::Next(false)),
+            _ if with.any() => return false,
+            Key::Tab => *did = Some(Did::Next(true)),
+            Key::Escape => *did = Some(Did::End(false)),
+            Key::Enter if !self.field.lines => *did = Some(Did::End(true)),
+            Key::ArrowUp | Key::ArrowDown if list && !self.field.options.is_empty() => {
+                let last = self.field.options.len() - 1;
+                self.at = match key {
+                    Key::ArrowUp => self.at.saturating_sub(1),
+                    _ if self.chosen.is_empty() && self.at == 0 => 0,
+                    _ => (self.at + 1).min(last),
+                };
+                if !self.field.several {
+                    self.choose(self.at);
+                }
+            }
+            Key::Space if list && self.field.several && !self.field.options.is_empty() => self.choose(self.at),
+            _ => return false,
+        }
+        true
     }
 
     fn choose(&mut self, k: usize) {
