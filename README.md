@@ -224,7 +224,27 @@ The neural engine is not part of the installer. Choosing it downloads it once fr
 
 Look up finds the longest word at the beginning of what is selected, since Japanese has no spaces, and takes endings off by rule: 食べませんでした leads to 食べる, 高くない to 高い. A result counts only if its kind of word can have that ending. Up to six entries are shown, common words first.
 
-The words come from [JMdict/EDICT](https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project). This package uses the JMdict/EDICT dictionary files. These files are the property of the [Electronic Dictionary Research and Development Group](https://www.edrdg.org/), and are used in conformance with the Group's [licence](https://www.edrdg.org/edrdg/licence.html) (Creative Commons Attribution-ShareAlike 4.0). `tools/dictionary-pack.py` turns the list into the compact file Shorui downloads from the release `ocr-models-2`: 13 MB, which take about as much memory once a word has been looked up. It is checked, kept and removed like the packs for the neural engine.
+The words come from [JMdict/EDICT](https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project). This package uses the JMdict/EDICT dictionary files. These files are the property of the [Electronic Dictionary Research and Development Group](https://www.edrdg.org/), and are used in conformance with the Group's [licence](https://www.edrdg.org/edrdg/licence.html) ([Creative Commons Attribution-ShareAlike 4.0](https://creativecommons.org/licenses/by-sa/4.0/)). Copyright: James William Breen and the Electronic Dictionary Research and Development Group. The group has nothing to do with Shorui and doesn't endorse it.
+
+`tools/dictionary-pack.py` turns the list into the compact file Shorui downloads from the release `ocr-models-2`: 13 MB, which take about as much memory once a word has been looked up. Changed in it: another form, and only the English meanings. The converted list is under the same licence, and Shorui claims no copyright on it. It is checked, kept and removed like the packs for the neural engine. Settings show the day of the word list. When a newer Shorui knows a newer list, the one you have goes on working until you choose "Update the dictionary" and the new one is there and in use.
+
+#### A newer word list
+
+The licence asks for regular updates from the newest list, so this is done **before every Shorui release**:
+
+1. Fetch the newest list: `https://www.edrdg.org/pub/Nihongo/JMdict_e.gz`, into an empty folder. It is a download, so the owner says yes first. Take `JMdict_e` (English only), not `JMdict`.
+2. Build it twice with the next number (1 was the list of 2026-12-25), and compare. Both have to be the same, byte for byte:
+
+   ```powershell
+   python -X utf8 tools/dictionary-pack-test.py
+   python -I -X utf8 tools/dictionary-pack.py <folder>\JMdict_e.gz <out 1> 2
+   python -I -X utf8 tools/dictionary-pack.py <folder>\JMdict_e.gz <out 2> 2
+   Get-FileHash <out 1>\*.zip, <out 2>\*.zip
+   ```
+
+3. Put the lines it prints into the code. The `Edition` goes **first** in `DICTIONARIES` (`src/neural.rs`), the two files into `MODELS` and the `.ok` line into `MARKS` (`src/cache_guard.rs`), before the last one there. **The older ones stay in all three lists**: whoever has one keeps it until the update. If the pack is uploaded to another release than `ocr-models-2`, `release` gets its name.
+4. Try it: `cargo test -- dictionary lookup neural cache_guard`, and with the real pack `$env:SHORUI_PACKS = "<out 1>"; cargo test the_real_one -- --ignored --nocapture`.
+5. Upload the pack before the Shorui that asks for it, with its line of `SHA256SUMS.txt` and the text about JMdict in the release's description.
 
 Measured on a test set of five deliberately bad scans (JPEG, noise, blur, up to 2° of skew, 105 to 150 dpi), share of characters read correctly:
 

@@ -2,14 +2,15 @@
 //!
 //! The word list is JMdict, made into a pack of our own (`tools/dictionary-pack.py`). It isn't shipped with Shorui: like
 //! the text recognition it is downloaded once from this project's releases after a click (`neural::install_dictionary`),
-//! and lies in a folder of its own. The first look reads it, checks it against its checksum and keeps it, packed as it
+//! and lies in a folder of its own. A newer Shorui can know a newer one: the one that is there goes on working, and the
+//! settings offer the other (`neural::DICTIONARIES`). The first look reads it, checks it against its checksum and keeps it, packed as it
 //! is. Nothing that is looked up is sent anywhere or written down.
 
 mod endings;
 mod pack;
 
 use crate::{
-    neural,
+    neural::{self, Edition},
     words::{key, tr},
 };
 use pack::{Entry, Form, Pack, Reader, folded};
@@ -20,7 +21,6 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering::Relaxed},
     },
 };
 
@@ -29,14 +29,12 @@ const LOOKED_AT: usize = 60;
 /// Entries in the card.
 const SHOWN: usize = 6;
 
-/// Where the pack is, and once it was needed, the pack.
+/// Where the packs are, and once one was needed, that one.
 pub struct Shelf {
     dir: PathBuf,
-    /// Its length and checksum, if it isn't the one Shorui downloads.
-    made_up: Option<(u64, String)>,
-    pack: Mutex<Option<Arc<Pack>>>,
-    /// It was read and isn't what it should be: it has to be downloaded again.
-    damaged: AtomicBool,
+    /// Those there can be, the newest first.
+    editions: &'static [Edition],
+    open: Mutex<Option<Arc<Pack>>>,
 }
 
 /// The only one, for the window and for the page with the books.
@@ -46,7 +44,7 @@ pub fn shelf() -> &'static Arc<Shelf> {
     let dir = crate::ocr::data_dir;
     #[cfg(test)]
     let dir = crate::testing::folder;
-    SHELF.get_or_init(|| Arc::new(Shelf::new(dir().join("dictionary"), None)))
+    SHELF.get_or_init(|| Arc::new(Shelf::new(dir().join("dictionary"), neural::DICTIONARIES)))
 }
 
 /// Why nothing can be looked up.
@@ -67,73 +65,80 @@ impl No {
 }
 
 impl Shelf {
-    pub fn new(dir: PathBuf, made_up: Option<(u64, String)>) -> Self {
-        Self { dir, made_up, pack: Mutex::new(None), damaged: AtomicBool::new(false) }
+    pub fn new(dir: PathBuf, editions: &'static [Edition]) -> Self {
+        Self { dir, editions, open: Mutex::new(None) }
     }
 
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
-    /// Whether it is there and, as far as is known, whole. Quick enough to ask while a window is drawn.
-    pub fn ready(&self) -> bool {
-        !self.damaged.load(Relaxed)
-            && match &self.made_up {
-                Some((len, _)) => self.file().metadata().is_ok_and(|m| m.len() == *len),
-                None => neural::has_dictionary(&self.dir),
-            }
+    /// The one to download.
+    pub fn newest(&self) -> &'static Edition {
+        &self.editions[0]
     }
 
+    /// The newest that is there and, as far as is known, whole. Quick enough to ask while a window is drawn.
+    pub fn has(&self) -> Option<&'static Edition> {
+        self.editions.iter().find(|e| neural::pack_whole(&self.dir, &e.pack))
+    }
+
+    /// There is none to use, as it was found damaged.
     pub fn damaged(&self) -> bool {
-        self.damaged.load(Relaxed)
+        self.has().is_none() && self.any_damaged()
     }
 
-    fn file(&self) -> PathBuf {
-        self.dir.join(neural::DICTIONARY_FILE)
+    fn any_damaged(&self) -> bool {
+        self.editions.iter().any(|e| neural::is_damaged(&self.dir, &e.pack))
     }
 
-    /// Another file lies there now, or none: forgets the one it has.
+    /// Another file lies there now, or none: lets go of the one it has.
     pub fn renew(&self) {
-        *self.pack.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        self.damaged.store(false, Relaxed);
+        *self.open.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
-    /// Reads it the first time, which takes a moment.
-    fn pack(&self) -> Result<Arc<Pack>, No> {
-        let mut has = self.pack.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(p) = &*has {
+    /// Takes them all away. False if something had to stay.
+    pub fn remove(&self) -> bool {
+        let whole = neural::remove_dictionary(&self.dir);
+        self.editions.iter().for_each(|e| neural::set_damaged(&self.dir, &e.pack, false));
+        self.renew();
+        whole
+    }
+
+    /// Reads the newest one the first time, which takes a moment. If that one is damaged, an older one does. Older ones
+    /// go once the newest is in use.
+    pub fn open(&self) -> Result<Arc<Pack>, No> {
+        let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = &*open {
             return Ok(p.clone());
         }
-        if self.damaged() {
-            return Err(No::Damaged);
+        while let Some(e) = self.has() {
+            let Some(p) = self.read(e).and_then(Pack::of) else {
+                neural::set_damaged(&self.dir, &e.pack, true);
+                continue;
+            };
+            if std::ptr::eq(e, self.newest()) {
+                for old in self.editions[1..].iter().filter(|e| self.dir.join(format!("{}.ok", e.pack.file)).exists()) {
+                    crate::cache_guard::retire(&self.dir, old.pack.file);
+                }
+            }
+            return Ok(open.insert(Arc::new(p)).clone());
         }
-        if !self.ready() {
-            return Err(No::Dictionary);
-        }
-        let read = || {
-            use std::io::Read;
-            let file = std::fs::File::open(self.file()).ok()?;
-            // One more, or it would grow at the end to twice as much.
-            let mut data = Vec::with_capacity(file.metadata().ok()?.len().min(pack::MOST) as usize + 1);
-            file.take(pack::MOST + 1).read_to_end(&mut data).ok()?;
-            let sum = self.made_up.as_ref().map_or(neural::dictionary_sum(), |m| m.1.as_str());
-            (format!("{:x}", Sha256::digest(&data)) == sum).then_some(data)
-        };
-        let Some(p) = read().and_then(Pack::of) else {
-            self.damaged.store(true, Relaxed);
-            return Err(No::Damaged);
-        };
-        Ok(has.insert(Arc::new(p)).clone())
+        Err(if self.any_damaged() { No::Damaged } else { No::Dictionary })
+    }
+
+    fn read(&self, e: &Edition) -> Option<Vec<u8>> {
+        use std::io::Read;
+        let (.., len, sum) = crate::cache_guard::models().find(|m| m.0 == e.pack.file && m.1 == e.file)?;
+        // One more, or it would grow at the end to twice as much.
+        let mut data = Vec::with_capacity(len.min(pack::MOST) as usize + 1);
+        std::fs::File::open(self.dir.join(e.file)).ok()?.take(len.min(pack::MOST) + 1).read_to_end(&mut data).ok()?;
+        (format!("{:x}", Sha256::digest(&data)) == sum).then_some(data)
     }
 
     /// Looks up the longest word this text begins with.
     pub fn look(&self, text: &str) -> Result<Found, No> {
-        let pack = self.pack()?;
-        find(&pack, text).ok_or_else(|| {
-            self.renew();
-            self.damaged.store(true, Relaxed);
-            No::Damaged
-        })
+        find(&*self.open()?, text).ok_or(No::Damaged)
     }
 
     /// The same for the page with the books.
@@ -434,12 +439,45 @@ pub mod made {
         [head, list, number(first.len()), first.clone(), u32s(&[0, entries.len()]), u32s(&[0, block.len()]), entries, block].concat()
     }
 
+    /// A pack of its own with this in it, known like a real one. Every name only for one content.
+    pub fn edition(name: &str, made: &'static str, data: &[u8]) -> Edition {
+        let leak = |s: String| -> &'static str { s.leak() };
+        let sum = |b: &[u8]| -> &'static str { format!("{:x}", Sha256::digest(b)).leak() };
+        let (file, zip) = (leak(format!("jmdict-{name}.bin")), leak(format!("dictionary-{name}.zip")));
+        let packed = packed(file, data);
+        let pack = neural::Pack { file: zip, sha256: sum(&packed), bytes: packed.len() as u64, release: "made-up" };
+        let mut all = crate::cache_guard::MADE_UP.lock().unwrap();
+        if !all.0.iter().any(|m| m.1 == file) {
+            all.0.push((zip, file, data.len() as u64, sum(data)));
+            all.1.push((leak(format!("{zip}.ok")), pack.sha256));
+        }
+        Edition { pack, file, made }
+    }
+
+    /// A zip archive with one file, nothing packed.
+    pub fn packed(name: &str, data: &[u8]) -> Vec<u8> {
+        let size = (data.len() as u32).to_le_bytes();
+        let head = [&[20, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0][..], &size, &size, &(name.len() as u16).to_le_bytes(), &[0, 0]].concat();
+        let mut out = [b"PK\x03\x04", &head[..], name.as_bytes(), data].concat();
+        let (at, dir) = (out.len() as u32, [b"PK\x01\x02\x14\0", &head[..], &[0; 14], name.as_bytes()].concat());
+        out.extend(&dir);
+        out.extend([b"PK\x05\x06\0\0\0\0\x01\0\x01\0", &(dir.len() as u32).to_le_bytes()[..], &at.to_le_bytes(), &[0, 0]].concat());
+        out
+    }
+
+    /// Lays it on the shelf, with this in it in place of what belongs there.
+    pub fn lay(dir: &Path, e: &Edition, file: &[u8]) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join(e.file), file).unwrap();
+        std::fs::write(dir.join(format!("{}.ok", e.pack.file)), e.pack.sha256).unwrap();
+    }
+
     /// A shelf in a new folder with this file on it, which counts as whole if it is like `right`.
     pub fn shelf(name: &str, file: &[u8], right: &[u8]) -> Arc<Shelf> {
         let dir = crate::testing::folder().join(format!("dictionary-{name}"));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(neural::DICTIONARY_FILE), file).unwrap();
-        Arc::new(Shelf::new(dir, Some((right.len() as u64, format!("{:x}", Sha256::digest(right))))))
+        let e = edition(name, "2026-01-01", right);
+        lay(&dir, &e, file);
+        Arc::new(Shelf::new(dir, vec![e].leak()))
     }
 }
 
@@ -533,25 +571,91 @@ mod tests {
     fn one_that_is_missing_or_damaged_says_so() {
         let good = made::pack(made::WORDS);
         let s = made::shelf("whole", &good, &good);
-        assert!(s.ready() && s.look("食べる").is_ok());
+        assert!(s.has().is_some() && s.look("食べる").is_ok());
         // Taken away under it: it goes on with what it has until it is told.
-        std::fs::remove_file(s.file()).unwrap();
-        assert!(s.look("食べる").is_ok() && !s.ready());
+        std::fs::remove_file(s.dir().join(s.newest().file)).unwrap();
+        assert!(s.look("食べる").is_ok() && s.has().is_none());
         s.renew();
         assert_eq!(s.look("食べる").err(), Some(No::Dictionary));
-        // One byte is another one.
+        // Cut short.
+        assert_eq!(made::shelf("short", &good[..good.len() - 1], &good).look("食べる").err(), Some(No::Dictionary));
+    }
+
+    fn fetch(s: &Shelf, from: &Path) -> Result<(), String> {
+        let from = format!("file:///{}/", from.display().to_string().replace('\\', "/"));
+        neural::dictionary_into(s, Some(&from), &std::sync::mpsc::channel().0, &egui::Context::default())
+    }
+
+    /// Where these can be fetched.
+    fn server(name: &str, all: &[(&Edition, &[u8])]) -> PathBuf {
+        let from = crate::testing::folder().join(format!("dictionary-server-{name}"));
+        std::fs::create_dir_all(&from).unwrap();
+        all.iter().for_each(|(e, data)| std::fs::write(from.join(e.pack.file), made::packed(e.file, data)).unwrap());
+        from
+    }
+
+    fn left(s: &Shelf) -> usize {
+        std::fs::read_dir(s.dir()).unwrap().count()
+    }
+
+    /// One byte is another one: found out by the first look, and fetched again. Taken away it is gone, too.
+    #[test]
+    fn a_damaged_one_is_fetched_again() {
+        let good = made::pack(made::WORDS);
         let mut bad = good.clone();
         bad[good.len() / 2] ^= 1;
         let s = made::shelf("damaged", &bad, &good);
-        assert!(s.ready());
+        assert!(s.has().is_some());
         assert_eq!(s.look("食べる").err(), Some(No::Damaged));
-        assert!(!s.ready() && s.damaged() && s.answer("食べる")["why"].as_str().unwrap().contains("damaged"));
-        // Fetched again.
-        std::fs::write(s.file(), &good).unwrap();
+        assert!(s.has().is_none() && s.damaged() && s.answer("食べる")["why"].as_str().unwrap().contains("damaged"));
+        // No net: it stays as it is.
+        assert!(fetch(&s, Path::new("C:/nowhere-at-all")).is_err() && s.damaged());
+        let from = server("damaged", &[(s.newest(), &good)]);
+        fetch(&s, &from).unwrap();
+        assert!(s.has().is_some() && !s.damaged() && s.look("食べる").is_ok());
+        // Damaged again, and its mark with it, before anybody looked.
+        made::lay(s.dir(), s.newest(), &bad);
+        std::fs::write(s.dir().join(format!("{}.ok", s.newest().pack.file)), "0".repeat(64)).unwrap();
+        fetch(&s, &from).unwrap();
+        assert!(s.look("食べる").is_ok());
+        made::lay(s.dir(), s.newest(), &bad);
+        assert!(s.remove() && left(&s) == 0 && !s.damaged());
+        assert_eq!(s.look("食べる").err(), Some(No::Dictionary));
+    }
+
+    /// A newer Shorui knows a newer one: the older goes on until that one is there, whole, and used.
+    #[test]
+    fn a_newer_one_takes_the_place_of_the_older() {
+        let (first, second) = (made::pack(&made::WORDS[..3]), made::pack(made::WORDS));
+        let all: &'static [Edition] = vec![made::edition("two", "2027-02-02", &second), made::edition("one", "2027-01-01", &first)].leak();
+        let s = Shelf::new(crate::testing::folder().join("dictionary-newer"), all);
+        assert!(s.has().is_none());
+        made::lay(s.dir(), &all[1], &first);
+        let found = |word: &str| !s.look(word).unwrap().entries.is_empty();
+        assert!(s.has().unwrap().made == "2027-01-01" && found("食べる") && !found("日本語"));
+        // It can't be had, or comes damaged: nothing changes.
+        assert!(fetch(&s, Path::new("C:/nowhere-at-all")).is_err());
+        let mut bad = made::packed(all[0].file, &second);
+        *bad.last_mut().unwrap() ^= 1;
+        let from = server("newer", &[]);
+        std::fs::write(from.join(all[0].pack.file), bad).unwrap();
+        assert!(fetch(&s, &from).is_err());
+        assert!(s.has().unwrap().made == "2027-01-01" && found("食べる") && left(&s) == 2);
+        // It is there, but damaged on the way to the disk: the older one still does, also in the next Shorui.
+        let mut bad = second.clone();
+        bad[second.len() / 2] ^= 1;
+        made::lay(s.dir(), &all[0], &bad);
         s.renew();
-        assert!(s.ready() && s.look("食べる").is_ok());
-        // Cut short.
-        assert_eq!(made::shelf("short", &good[..good.len() - 1], &good).look("食べる").err(), Some(No::Dictionary));
+        assert!(found("食べる") && s.has().unwrap().made == "2027-01-01" && !s.damaged() && left(&s) == 4);
+        // And now whole. Only then the older one goes.
+        fetch(&s, &server("newer", &[(&all[0], &second)])).unwrap();
+        assert!(found("日本語") && s.has().unwrap().made == "2027-02-02");
+        assert_eq!(left(&s), 2);
+        assert!(s.dir().join(all[0].file).exists());
+        // Not there, but on the shelf by name: files of somebody else stay.
+        std::fs::write(s.dir().join(all[1].file), "mine").unwrap();
+        s.renew();
+        assert!(found("日本語") && left(&s) == 3);
     }
 
     /// Damaged at random, past its checksum: an answer or a no, never a panic, and never much memory.
@@ -620,15 +724,16 @@ mod tests {
         Pack::of(b.to_vec()).unwrap().lengths().0
     }
 
-    /// Not a test by itself: with the real pack, in the folder SHORUI_DICTIONARY. Says how long it takes.
+    /// Not a test by itself: with the real pack, in the folder SHORUI_PACKS. Says how long it takes.
     #[test]
     #[ignore = "needs the pack"]
     fn the_real_one() {
-        let dir = PathBuf::from(std::env::var("SHORUI_DICTIONARY").unwrap());
-        let s = Shelf::new(dir, Some((neural::dictionary_file_size(), neural::dictionary_sum().into())));
+        let dir = PathBuf::from(std::env::var("SHORUI_PACKS").unwrap());
+        let s = Shelf::new(crate::testing::folder().join("dictionary-real"), neural::DICTIONARIES);
+        fetch(&s, &dir).unwrap();
         let from = Instant::now();
         s.look("本").unwrap();
-        println!("first look {:?}, in memory {} KB", from.elapsed(), s.pack().unwrap().size() >> 10);
+        println!("first look {:?}, in memory {} KB", from.elapsed(), s.open().unwrap().size() >> 10);
         let mut slowest = (std::time::Duration::ZERO, "");
         let mut wrong = Vec::new();
         for (text, first) in [
@@ -650,5 +755,6 @@ mod tests {
         }
         assert!(wrong.is_empty(), "{wrong:?}");
         println!("slowest {slowest:?}");
+        assert!(s.remove() && left(&s) == 0);
     }
 }

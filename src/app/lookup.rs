@@ -10,6 +10,7 @@ use std::sync::mpsc;
 const LICENCE: &str = "https://www.edrdg.org/edrdg/licence.html";
 /// Names, the same in every language.
 const SOURCE: &str = "JMdict/EDICT, EDRDG, CC BY-SA 4.0";
+const COPYRIGHT: &str = "© James William Breen, Electronic Dictionary Research and Development Group";
 /// An answer is there at once, but for the first one. Until then nothing is shown, unless it takes this long.
 const PATIENCE: f64 = 0.25;
 
@@ -68,6 +69,20 @@ impl Lookup {
     /// Whether an answer is still to come.
     pub fn waiting(&self) -> bool {
         self.card.as_ref().is_some_and(|c| c.answer.is_none())
+    }
+
+    /// The button that downloads the newest dictionary, and why that didn't work.
+    fn fetch(&mut self, ui: &mut Ui, ctx: &egui::Context, name: &str) {
+        let size = self.shelf.newest().pack.bytes;
+        let text = fill("{name}, {n} MB download", &[("name", &name), ("n", &size.div_ceil(1 << 20))]);
+        if ui.add_enabled(!self.removing, egui::Button::new(RichText::new(text).font(theme::label()))).clicked() {
+            self.error = None;
+            self.download = Some((0, size));
+            neural::install_dictionary(self.shelf.clone(), self.pack_tx.clone(), ctx.clone());
+        }
+        if let Some(why) = self.error.as_deref().or(self.shelf.damaged().then(|| tr("The dictionary is damaged. Download it again."))) {
+            ui.label(RichText::new(why).font(theme::caption()).color(DANGER));
+        }
     }
 }
 
@@ -147,7 +162,6 @@ impl App {
                 neural::Progress::Failed(why) => (self.lookup.download, self.lookup.error) = (None, Some(why)),
                 neural::Progress::Done(_) | neural::Progress::Dictionary => {
                     self.lookup.download = None;
-                    self.lookup.shelf.renew();
                     self.say(tr("The dictionary is ready."), false, now);
                 }
             }
@@ -234,34 +248,30 @@ impl App {
             let mb = |b: u64| format!("{:.0}", b as f32 / (1 << 20) as f32);
             ui.add(egui::ProgressBar::new(if total > 0 { done as f32 / total as f32 } else { 0.0 }).desired_height(6.0).fill(ACCENT));
             small(ui, &fill("Downloading {done} of {total} MB", &[("done", &mb(done)), ("total", &mb(total))]), INK_MUTED);
-        } else if l.shelf.ready() {
+        } else if let Some(has) = l.shelf.has() {
             ui.label(RichText::new(tr("It's ready. Select a word in a PDF or a book, right-click it and choose \"Look up\".")).font(theme::body()));
+            small(ui, &fill("Word list of {date}", &[("date", &has.made)]), INK_MUTED);
+            let newest = l.shelf.newest();
+            if !std::ptr::eq(has, newest) {
+                small(ui, &fill("There is a newer word list, of {date}. This one works until the newer one is ready.", &[("date", &newest.made)]), INK_MUTED);
+                l.fetch(ui, ctx, tr("Update the dictionary"));
+            }
             if ui.add_enabled(!l.removing, egui::Link::new(RichText::new(tr("Remove the dictionary")).font(theme::caption()))).clicked() {
                 l.removing = true;
                 l.error = None;
-                l.shelf.renew();
                 let (shelf, tx, ctx) = (l.shelf.clone(), l.tx.clone(), ctx.clone());
                 std::thread::spawn(move || {
-                    let whole = neural::remove_dictionary(shelf.dir());
-                    shelf.renew();
-                    let _ = tx.send(News::Removed(whole));
+                    let _ = tx.send(News::Removed(shelf.remove()));
                     ctx.request_repaint();
                 });
             }
         } else {
-            let text = fill("{name}, {n} MB download", &[("name", &tr("Japanese dictionary")), ("n", &neural::dictionary_size().div_ceil(1 << 20))]);
-            if ui.add_enabled(!l.removing, egui::Button::new(RichText::new(text).font(theme::label()))).clicked() {
-                l.error = None;
-                l.download = Some((0, neural::dictionary_size()));
-                neural::install_dictionary(l.shelf.dir().to_path_buf(), l.pack_tx.clone(), ctx.clone());
-            }
-            if let Some(why) = l.error.as_deref().or(l.shelf.damaged().then(|| tr("The dictionary is damaged. Download it again."))) {
-                small(ui, why, DANGER);
-            }
+            l.fetch(ui, ctx, tr("Japanese dictionary"));
         }
         small(ui, tr("Shows how a Japanese word is read and what it means, also for forms like 食べた. The meanings are in English only."), INK_MUTED);
         small(ui, tr("A one-time download from Shorui's GitHub releases, checked against a fixed checksum. After that it works without the internet. Nothing you look up is sent anywhere."), INK_MUTED);
         small(ui, tr("This uses the JMdict/EDICT dictionary files. They are the property of the Electronic Dictionary Research and Development Group, and are used in conformance with the Group's licence (CC BY-SA 4.0)."), INK_MUTED);
+        small(ui, COPYRIGHT, INK_MUTED);
         if ui.link(RichText::new("edrdg.org").font(theme::caption())).clicked() {
             settings::open_url(LICENCE);
         }

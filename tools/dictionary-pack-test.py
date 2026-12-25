@@ -1,9 +1,9 @@
 """Tries tools/dictionary-pack.py with small made-up lists: python tools/dictionary-pack-test.py
 
-A good one gives the same pack twice. One that wants something from outside, or isn't as expected, ends the run and
+A good one gives the same pack twice, with nothing but its English meanings. One that wants something from outside, or isn't as expected, ends the run and
 leaves no pack.
 """
-import gzip, pathlib, subprocess, sys, tempfile
+import gzip, io, pathlib, subprocess, sys, tempfile, zipfile
 
 TOOL = pathlib.Path(__file__).with_name('dictionary-pack.py')
 HEAD = '''<?xml version="1.0" encoding="UTF-8"?>
@@ -47,8 +47,8 @@ BAD = {
 def run(folder, name, text):
     source, out = folder / f'{name}.gz', folder / f'{name}-out'
     source.write_bytes(gzip.compress(text.encode()))
-    r = subprocess.run([sys.executable, '-I', '-X', 'utf8', TOOL, source, out], capture_output=True, text=True, encoding='utf-8', timeout=60)
-    pack = out / 'shorui-dictionary-ja-1.zip'
+    r = subprocess.run([sys.executable, '-I', '-X', 'utf8', TOOL, source, out, '7'], capture_output=True, text=True, encoding='utf-8', timeout=60)
+    pack = out / 'shorui-dictionary-ja-7.zip'
     return r, pack.read_bytes() if pack.exists() else None
 
 
@@ -57,6 +57,11 @@ with tempfile.TemporaryDirectory(prefix='dictionary-pack-') as d:
     (r, one), (_, two) = run(d, 'one', GOOD), run(d, 'two', GOOD)
     if not one or one != two or '1 entries, 2 words' not in r.stdout:
         wrong.append(f'a good one: {r.stdout} {r.stderr}')
+    # Meanings in another language are left out: the same words in the pack as without them.
+    _, more = run(d, 'more', GOOD.replace('</gloss>', '</gloss>\n<gloss xml:lang="ger">Unterlagen</gloss>'))
+    words = lambda pack: zipfile.ZipFile(io.BytesIO(pack)).read('jmdict-7.bin')
+    if not more or words(more) != words(one):
+        wrong.append('meanings in another language')
     for n, (what, text) in enumerate(BAD.items()):
         r, pack = run(d, str(n), text)
         if r.returncode == 0 or pack:

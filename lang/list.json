@@ -35,7 +35,7 @@
   },
   "A file in the OCR pack didn't match its checksum.": {
     "at": [
-      "src/neural.rs:495"
+      "src/neural.rs:517"
     ]
   },
   "A file with some of them was damaged, so Shorui began a new one. The damaged one was kept beside it.": {
@@ -50,7 +50,7 @@
   },
   "A one-time download from Shorui's GitHub releases, checked against a fixed checksum. After that it works without the internet. Nothing you look up is sent anywhere.": {
     "at": [
-      "src/app/lookup.rs:263"
+      "src/app/lookup.rs:272"
     ]
   },
   "A page with your text is missing. Try again.": {
@@ -133,7 +133,7 @@
   },
   "Add note": {
     "at": [
-      "src/app.rs:4977",
+      "src/app.rs:4980",
       "src/draw.rs:777"
     ]
   },
@@ -170,19 +170,19 @@
   },
   "Add||button: the note": {
     "at": [
-      "src/app.rs:4991"
+      "src/app.rs:4994"
     ],
     "hint": "button: the note",
     "room": "button, one line"
   },
   "Adverb": {
     "at": [
-      "src/dictionary.rs:335"
+      "src/dictionary.rs:340"
     ]
   },
   "Adverb, with と": {
     "at": [
-      "src/dictionary.rs:336"
+      "src/dictionary.rs:341"
     ]
   },
   "Alignment": {
@@ -319,7 +319,7 @@
   },
   "Attached files, videos, sounds, 3D models and scripts are left out of the whole document, because they could hold them too.": {
     "at": [
-      "src/app.rs:5067"
+      "src/app.rs:5070"
     ]
   },
   "Author": {
@@ -336,7 +336,7 @@
   },
   "Auxiliary word": {
     "at": [
-      "src/dictionary.rs:349"
+      "src/dictionary.rs:354"
     ]
   },
   "Back to the original": {
@@ -452,7 +452,7 @@
       "src/app.rs:3690",
       "src/app.rs:3694",
       "src/app.rs:3843",
-      "src/app.rs:5939",
+      "src/app.rs:5942",
       "ui/main.js:81",
       "ui/reader.js:1558",
       "ui/reader.js:1676"
@@ -545,7 +545,7 @@
   },
   "Can't create {folder}. {why}": {
     "at": [
-      "src/neural.rs:445",
+      "src/neural.rs:465",
       "installer/src/main.rs:316"
     ],
     "places": {
@@ -594,7 +594,7 @@
   },
   "Can't load ONNX Runtime. {why}": {
     "at": [
-      "src/neural.rs:632"
+      "src/neural.rs:666"
     ],
     "places": {
       "why": "the reason, a whole sentence with its full stop"
@@ -646,7 +646,7 @@
   },
   "Can't read the download.": {
     "at": [
-      "src/neural.rs:490"
+      "src/neural.rs:511"
     ]
   },
   "Can't read the uninstaller. {why}": {
@@ -725,11 +725,11 @@
   },
   "Cancel": {
     "at": [
-      "src/app.rs:4995",
-      "src/app.rs:5035",
-      "src/app.rs:5095",
-      "src/app.rs:5175",
-      "src/app.rs:5246",
+      "src/app.rs:4998",
+      "src/app.rs:5038",
+      "src/app.rs:5098",
+      "src/app.rs:5178",
+      "src/app.rs:5249",
       "src/crop.rs:165",
       "src/redact_page.rs:124",
       "installer/src/main.rs:920",
@@ -897,8 +897,8 @@
   "Close": {
     "at": [
       "src/app.rs:3158",
-      "src/app/lookup.rs:278",
-      "src/app/lookup.rs:279",
+      "src/app/lookup.rs:288",
+      "src/app/lookup.rs:289",
       "src/convert/window.rs:325",
       "installer/src/main.rs:864",
       "installer/src/main.rs:962",
@@ -912,12 +912,12 @@
   },
   "Close Shorui and open it again to finish removing the dictionary.": {
     "at": [
-      "src/neural.rs:375"
+      "src/neural.rs:434"
     ]
   },
   "Close Shorui and open it again to finish removing the previous engine.": {
     "at": [
-      "src/neural.rs:450"
+      "src/neural.rs:470"
     ]
   },
   "Close Shorui and open it again.": {
@@ -932,7 +932,7 @@
   },
   "Close anyway": {
     "at": [
-      "src/app.rs:5132"
+      "src/app.rs:5135"
     ],
     "room": "button, one line"
   },
@@ -991,7 +991,7 @@
   },
   "Conjunction": {
     "at": [
-      "src/dictionary.rs:345"
+      "src/dictionary.rs:350"
     ]
   },
   "Contents": {
@@ -1321,8 +1321,8 @@
   },
   "Dictionary": {
     "at": [
-      "src/app/lookup.rs:179",
-      "src/app/lookup.rs:275",
+      "src/app/lookup.rs:193",
+      "src/app/lookup.rs:285",
       "ui/lookup.js:17",
       "ui/lookup.js:21"
     ]
@@ -1342,7 +1342,7 @@
   },
   "Discard||button: the changes": {
     "at": [
-      "src/app.rs:5172"
+      "src/app.rs:5175"
     ],
     "hint": "button: the changes",
     "room": "button, one line"
@@ -1354,7 +1354,7 @@
   },
   "Done": {
     "at": [
-      "src/app.rs:4822",
+      "src/app.rs:4824",
       "src/draw.rs:847",
       "src/problem_page.rs:83",
       "ui/reader.js:503",
@@ -1367,13 +1367,13 @@
   },
   "Downloading the installer. Shorui closes when it starts.": {
     "at": [
-      "src/app.rs:4897"
+      "src/app.rs:4900"
     ]
   },
   "Downloading {done} of {total} MB": {
     "at": [
       "src/app.rs:4690",
-      "src/app/lookup.rs:236"
+      "src/app/lookup.rs:250"
     ],
     "places": {
       "done": "MB so far",
@@ -1391,7 +1391,7 @@
   "Downloading||a new version": {
     "at": [
       "src/app.rs:4767",
-      "src/app.rs:4909"
+      "src/app.rs:4912"
     ],
     "hint": "a new version",
     "room": "button, one line"
@@ -1561,7 +1561,7 @@
   },
   "Expression": {
     "at": [
-      "src/dictionary.rs:343"
+      "src/dictionary.rs:348"
     ]
   },
   "Extract page": {
@@ -1625,7 +1625,7 @@
   },
   "Fill it in": {
     "at": [
-      "src/app.rs:5092"
+      "src/app.rs:5095"
     ]
   },
   "Fill the screen": {
@@ -2018,7 +2018,7 @@
   },
   "If you fill it in, its digital signature is no longer valid. \"Save as\" keeps the signed file as it is.": {
     "at": [
-      "src/app.rs:5074"
+      "src/app.rs:5077"
     ]
   },
   "If you paid someone for it, the money didn't go to the people who made it.": {
@@ -2028,7 +2028,7 @@
   },
   "If you save over {name}, its digital signature is no longer valid. \"Save as\" keeps the signed file as it is.": {
     "at": [
-      "src/app.rs:5022"
+      "src/app.rs:5025"
     ],
     "places": {
       "name": "name of a file"
@@ -2149,12 +2149,12 @@
   },
   "Interjection": {
     "at": [
-      "src/dictionary.rs:344"
+      "src/dictionary.rs:349"
     ]
   },
   "Intransitive||kind of verb": {
     "at": [
-      "src/dictionary.rs:340"
+      "src/dictionary.rs:345"
     ],
     "hint": "kind of verb"
   },
@@ -2173,7 +2173,7 @@
   },
   "Irregular verb": {
     "at": [
-      "src/dictionary.rs:338"
+      "src/dictionary.rs:343"
     ]
   },
   "It couldn't be copied.": {
@@ -2256,7 +2256,7 @@
   },
   "It's ready. Select a word in a PDF or a book, right-click it and choose \"Look up\".": {
     "at": [
-      "src/app/lookup.rs:238"
+      "src/app/lookup.rs:252"
     ]
   },
   "It's usually over soon. Try again later.": {
@@ -2272,10 +2272,15 @@
     ],
     "room": "short label before choices or a slider"
   },
+  "Its files are damaged. Download them again in Settings.": {
+    "at": [
+      "src/neural.rs:756"
+    ]
+  },
   "Its files aren't downloaded yet.": {
     "at": [
-      "src/neural.rs:714",
-      "src/neural.rs:716"
+      "src/neural.rs:749",
+      "src/neural.rs:759"
     ]
   },
   "I||letter on the button for italic": {
@@ -2287,8 +2292,8 @@
   },
   "Japanese dictionary": {
     "at": [
-      "src/app/lookup.rs:225",
-      "src/app/lookup.rs:252"
+      "src/app/lookup.rs:239",
+      "src/app/lookup.rs:269"
     ]
   },
   "Just opened": {
@@ -2317,7 +2322,7 @@
   },
   "Keep open": {
     "at": [
-      "src/app.rs:5135"
+      "src/app.rs:5138"
     ],
     "room": "button, one line"
   },
@@ -2353,14 +2358,14 @@
   },
   "Later||button": {
     "at": [
-      "src/app.rs:4912"
+      "src/app.rs:4915"
     ],
     "hint": "button",
     "room": "button, one line"
   },
   "Leave out who made the file": {
     "at": [
-      "src/app.rs:5084"
+      "src/app.rs:5087"
     ]
   },
   "Leave without them": {
@@ -2470,8 +2475,8 @@
   },
   "Looking it up": {
     "at": [
-      "src/app/lookup.rs:194",
-      "src/app/lookup.rs:289"
+      "src/app/lookup.rs:208",
+      "src/app/lookup.rs:299"
     ]
   },
   "Looks the same everywhere, ready to print": {
@@ -2525,7 +2530,7 @@
   },
   "Missing file in {pack}.": {
     "at": [
-      "src/neural.rs:493"
+      "src/neural.rs:515"
     ],
     "places": {
       "pack": "name of a download"
@@ -2575,52 +2580,52 @@
   },
   "Neural OCR for Chinese, Japanese and English with the large models, running on the graphics card.": {
     "at": [
-      "src/neural.rs:175"
+      "src/neural.rs:188"
     ]
   },
   "Neural OCR for Chinese, Japanese and English with the large models, running on the processor.": {
     "at": [
-      "src/neural.rs:176"
+      "src/neural.rs:189"
     ]
   },
   "Neural OCR for Chinese, Japanese and English, running on the graphics card.": {
     "at": [
-      "src/neural.rs:148"
+      "src/neural.rs:161"
     ]
   },
   "Neural OCR for Chinese, Japanese and English, running on the processor.": {
     "at": [
-      "src/neural.rs:149"
+      "src/neural.rs:162"
     ]
   },
   "Neural OCR for Cyrillic-script languages, running on the graphics card.": {
     "at": [
-      "src/neural.rs:166"
+      "src/neural.rs:179"
     ]
   },
   "Neural OCR for Cyrillic-script languages, running on the processor.": {
     "at": [
-      "src/neural.rs:167"
+      "src/neural.rs:180"
     ]
   },
   "Neural OCR for Korean and English, running on the graphics card.": {
     "at": [
-      "src/neural.rs:157"
+      "src/neural.rs:170"
     ]
   },
   "Neural OCR for Korean and English, running on the processor.": {
     "at": [
-      "src/neural.rs:158"
+      "src/neural.rs:171"
     ]
   },
   "Neural OCR for Latin-script languages, running on the graphics card.": {
     "at": [
-      "src/neural.rs:139"
+      "src/neural.rs:152"
     ]
   },
   "Neural OCR for Latin-script languages, running on the processor.": {
     "at": [
-      "src/neural.rs:140"
+      "src/neural.rs:153"
     ]
   },
   "Neural OCR is ready.": {
@@ -2635,27 +2640,27 @@
   },
   "Neural: Chinese & Japanese": {
     "at": [
-      "src/neural.rs:147"
+      "src/neural.rs:160"
     ]
   },
   "Neural: Cyrillic": {
     "at": [
-      "src/neural.rs:165"
+      "src/neural.rs:178"
     ]
   },
   "Neural: Korean": {
     "at": [
-      "src/neural.rs:156"
+      "src/neural.rs:169"
     ]
   },
   "Neural: Large, Chinese & Japanese": {
     "at": [
-      "src/neural.rs:174"
+      "src/neural.rs:187"
     ]
   },
   "Neural: Latin": {
     "at": [
-      "src/neural.rs:138"
+      "src/neural.rs:151"
     ]
   },
   "New books in that folder are no longer added. Those on the shelf stay.": {
@@ -2726,7 +2731,7 @@
   },
   "No download stream.": {
     "at": [
-      "src/neural.rs:465"
+      "src/neural.rs:486"
     ]
   },
   "No font for this text was found.": {
@@ -2799,8 +2804,8 @@
   },
   "Not found in the dictionary.": {
     "at": [
-      "src/app/lookup.rs:201",
-      "src/app/lookup.rs:287",
+      "src/app/lookup.rs:215",
+      "src/app/lookup.rs:297",
       "ui/lookup.js:24"
     ]
   },
@@ -2908,22 +2913,22 @@
   },
   "Noun": {
     "at": [
-      "src/dictionary.rs:324"
+      "src/dictionary.rs:329"
     ]
   },
   "Noun, used behind another": {
     "at": [
-      "src/dictionary.rs:326"
+      "src/dictionary.rs:331"
     ]
   },
   "Noun, used in front of another": {
     "at": [
-      "src/dictionary.rs:325"
+      "src/dictionary.rs:330"
     ]
   },
   "Number||kind of word": {
     "at": [
-      "src/dictionary.rs:328"
+      "src/dictionary.rs:333"
     ],
     "hint": "kind of word"
   },
@@ -2967,7 +2972,7 @@
   },
   "Only before a noun": {
     "at": [
-      "src/dictionary.rs:333"
+      "src/dictionary.rs:338"
     ]
   },
   "Only pictures can be put together into one file.": {
@@ -2983,7 +2988,7 @@
   },
   "Only what is marked goes: the same words in other places stay.": {
     "at": [
-      "src/app.rs:5066"
+      "src/app.rs:5069"
     ]
   },
   "Open Shorui": {
@@ -3042,7 +3047,7 @@
       "src/app.rs:3705",
       "src/app.rs:3810",
       "src/app.rs:3837",
-      "src/app.rs:5243",
+      "src/app.rs:5246",
       "ui/reader.js:64",
       "ui/reader.js:323"
     ],
@@ -3234,7 +3239,7 @@
   },
   "Particle": {
     "at": [
-      "src/dictionary.rs:346"
+      "src/dictionary.rs:351"
     ]
   },
   "Password": {
@@ -3246,7 +3251,7 @@
   },
   "Password needed": {
     "at": [
-      "src/app.rs:5226"
+      "src/app.rs:5229"
     ]
   },
   "Paste": {
@@ -3314,7 +3319,7 @@
   },
   "Prefix": {
     "at": [
-      "src/dictionary.rs:347"
+      "src/dictionary.rs:352"
     ]
   },
   "Present||show the pages as a presentation": {
@@ -3355,7 +3360,7 @@
   },
   "Pronoun": {
     "at": [
-      "src/dictionary.rs:327"
+      "src/dictionary.rs:332"
     ]
   },
   "Purple": {
@@ -3476,7 +3481,7 @@
   },
   "Redact what is marked?": {
     "at": [
-      "src/app.rs:5059"
+      "src/app.rs:5062"
     ]
   },
   "Redact: take text and pictures out for good": {
@@ -3498,7 +3503,7 @@
   },
   "Redact||button": {
     "at": [
-      "src/app.rs:5092",
+      "src/app.rs:5095",
       "src/redact_page.rs:116"
     ],
     "hint": "button"
@@ -3566,7 +3571,7 @@
   },
   "Remove the dictionary": {
     "at": [
-      "src/app/lookup.rs:239"
+      "src/app/lookup.rs:259"
     ]
   },
   "Remove the downloaded engines": {
@@ -3748,7 +3753,7 @@
   },
   "Save all||button": {
     "at": [
-      "src/app.rs:5169"
+      "src/app.rs:5172"
     ],
     "hint": "button",
     "room": "button, one line"
@@ -3756,7 +3761,7 @@
   "Save as": {
     "at": [
       "src/app.rs:949",
-      "src/app.rs:5029"
+      "src/app.rs:5032"
     ],
     "room": "menu entry, one line"
   },
@@ -3773,13 +3778,13 @@
   },
   "Save changes?": {
     "at": [
-      "src/app.rs:5151",
-      "src/app.rs:5156"
+      "src/app.rs:5154",
+      "src/app.rs:5159"
     ]
   },
   "Save over it": {
     "at": [
-      "src/app.rs:5032"
+      "src/app.rs:5035"
     ],
     "room": "button, one line"
   },
@@ -3818,7 +3823,7 @@
     "at": [
       "src/app.rs:964",
       "src/app.rs:3237",
-      "src/app.rs:5169"
+      "src/app.rs:5172"
     ],
     "hint": "button",
     "room": "menu entry, one line; button, one line"
@@ -3926,7 +3931,7 @@
       "src/app.rs:3205",
       "src/app.rs:3853",
       "src/app.rs:4592",
-      "src/app/lookup.rs:197",
+      "src/app/lookup.rs:211",
       "ui/lookup.js:23",
       "ui/reader.js:1556",
       "ui/shelf.js:52"
@@ -4042,7 +4047,7 @@
   },
   "Shorui is still printing or saving a file. It closes by itself when that is done.": {
     "at": [
-      "src/app.rs:5125"
+      "src/app.rs:5128"
     ]
   },
   "Shorui is uninstalled.": {
@@ -4067,7 +4072,7 @@
   },
   "Shorui {version} is ready to install. You have {old}.": {
     "at": [
-      "src/app.rs:4888"
+      "src/app.rs:4891"
     ],
     "places": {
       "old": "number of the version you have",
@@ -4126,7 +4131,7 @@
   },
   "Shows how a Japanese word is read and what it means, also for forms like 食べた. The meanings are in English only.": {
     "at": [
-      "src/app/lookup.rs:262"
+      "src/app/lookup.rs:271"
     ]
   },
   "Show||which books": {
@@ -4176,7 +4181,7 @@
   },
   "Some files of the dictionary stayed. Shorui will retry busy files next time. Unverified files stay.": {
     "at": [
-      "src/app/lookup.rs:139"
+      "src/app/lookup.rs:154"
     ]
   },
   "Some pages couldn't be read and are empty: {pages}": {
@@ -4252,7 +4257,7 @@
   },
   "Still working": {
     "at": [
-      "src/app.rs:5124"
+      "src/app.rs:5127"
     ]
   },
   "Stop": {
@@ -4297,7 +4302,7 @@
   },
   "Suffix": {
     "at": [
-      "src/dictionary.rs:348"
+      "src/dictionary.rs:353"
     ]
   },
   "Take marks away": {
@@ -4330,7 +4335,7 @@
   },
   "Text, pictures, drawings, notes and form fields under {n} marks are taken out of the document.": {
     "at": [
-      "src/app.rs:5062"
+      "src/app.rs:5065"
     ],
     "forms": [
       "Text, pictures, drawings, notes and form fields under {n} mark are taken out of the document.",
@@ -4394,7 +4399,7 @@
   },
   "That password didn't open {name}.": {
     "at": [
-      "src/app.rs:5228"
+      "src/app.rs:5231"
     ],
     "places": {
       "name": "name of a file"
@@ -4407,12 +4412,12 @@
   },
   "The Japanese dictionary is damaged. Download it again in Settings.": {
     "at": [
-      "src/dictionary.rs:64"
+      "src/dictionary.rs:62"
     ]
   },
   "The Japanese dictionary isn't downloaded yet. You can get it in Settings.": {
     "at": [
-      "src/dictionary.rs:63"
+      "src/dictionary.rs:61"
     ]
   },
   "The Kindle is full.": {
@@ -4547,17 +4552,17 @@
   },
   "The dictionary is damaged. Download it again.": {
     "at": [
-      "src/app/lookup.rs:258"
+      "src/app/lookup.rs:83"
     ]
   },
   "The dictionary is ready.": {
     "at": [
-      "src/app/lookup.rs:151"
+      "src/app/lookup.rs:165"
     ]
   },
   "The digital signature is no longer valid then.": {
     "at": [
-      "src/app.rs:5069"
+      "src/app.rs:5072"
     ]
   },
   "The disk is full.": {
@@ -4578,7 +4583,7 @@
   },
   "The download didn't match its checksum.": {
     "at": [
-      "src/neural.rs:488"
+      "src/neural.rs:509"
     ]
   },
   "The download didn't pass a check, so it wasn't used.": {
@@ -4588,7 +4593,7 @@
   },
   "The download failed. Check the connection and try again.": {
     "at": [
-      "src/neural.rs:425"
+      "src/neural.rs:445"
     ]
   },
   "The download failed. Try again.": {
@@ -4725,12 +4730,12 @@
   },
   "The names of the author, of the programs and of who wrote the notes go, the title stays. The PDF printer of Windows writes your Windows user name there.": {
     "at": [
-      "src/app.rs:5085"
+      "src/app.rs:5088"
     ]
   },
   "The neural OCR files are missing. Download them again in Settings.": {
     "at": [
-      "src/neural.rs:629"
+      "src/neural.rs:663"
     ]
   },
   "The neural engines read poor scans better and place every character exactly. They are a one-time download from Shorui's GitHub releases, checked against a fixed checksum, and run on this PC, on the graphics card when it can. Nothing you read is sent anywhere.": {
@@ -4829,12 +4834,12 @@
   },
   "The saved file opens without its password.": {
     "at": [
-      "src/app.rs:5070"
+      "src/app.rs:5073"
     ]
   },
   "The server doesn't have this file right now. Try again later.": {
     "at": [
-      "src/neural.rs:425"
+      "src/neural.rs:445"
     ]
   },
   "The small file that checks the list was damaged. It was kept beside it and a new one was written. The list itself is as it was.": {
@@ -4892,14 +4897,22 @@
   },
   "There is a different file in the OCR folder. Check it before trying again.": {
     "at": [
-      "src/neural.rs:307",
-      "src/neural.rs:323"
+      "src/neural.rs:367",
+      "src/neural.rs:383"
     ]
   },
   "There is a different file in the dictionary folder. Check it before trying again.": {
     "at": [
-      "src/neural.rs:373"
+      "src/neural.rs:432"
     ]
+  },
+  "There is a newer word list, of {date}. This one works until the newer one is ready.": {
+    "at": [
+      "src/app/lookup.rs:256"
+    ],
+    "places": {
+      "date": "a day, as 2026-12-25"
+    }
   },
   "There is already a file with that name.": {
     "at": [
@@ -5062,8 +5075,8 @@
   },
   "This PDF is signed": {
     "at": [
-      "src/app.rs:5021",
-      "src/app.rs:5059"
+      "src/app.rs:5024",
+      "src/app.rs:5062"
     ]
   },
   "This PDF isn't open any more.": {
@@ -5285,7 +5298,7 @@
   },
   "This uses the JMdict/EDICT dictionary files. They are the property of the Electronic Dictionary Research and Development Group, and are used in conformance with the Group's licence (CC BY-SA 4.0).": {
     "at": [
-      "src/app/lookup.rs:264"
+      "src/app/lookup.rs:273"
     ]
   },
   "Those pages aren't there any more.": {
@@ -5337,7 +5350,7 @@
   },
   "Transitive||kind of verb": {
     "at": [
-      "src/dictionary.rs:339"
+      "src/dictionary.rs:344"
     ],
     "hint": "kind of verb"
   },
@@ -5424,7 +5437,7 @@
   },
   "Two traces can stay: the gap is as wide as the words were, and the file's fonts can still list single letters of them.": {
     "at": [
-      "src/app.rs:5068"
+      "src/app.rs:5071"
     ]
   },
   "Two||pages": {
@@ -5497,7 +5510,7 @@
   },
   "Unknown OCR pack.": {
     "at": [
-      "src/neural.rs:501"
+      "src/neural.rs:523"
     ]
   },
   "Unpin": {
@@ -5519,23 +5532,28 @@
   },
   "Update available": {
     "at": [
-      "src/app.rs:4886"
+      "src/app.rs:4889"
     ]
   },
   "Update now": {
     "at": [
-      "src/app.rs:4909"
+      "src/app.rs:4912"
     ],
     "room": "button, one line"
   },
   "Update now downloads the installer from GitHub, then Shorui closes so the installer can run.": {
     "at": [
-      "src/app.rs:4901"
+      "src/app.rs:4904"
     ]
   },
   "Update now shows the page with the new version. Close Shorui, then put the new files over the old ones. The Data folder keeps your settings.": {
     "at": [
-      "src/app.rs:4899"
+      "src/app.rs:4902"
+    ]
+  },
+  "Update the dictionary": {
+    "at": [
+      "src/app/lookup.rs:257"
     ]
   },
   "Updates": {
@@ -5660,7 +5678,7 @@
   },
   "What's new": {
     "at": [
-      "src/app.rs:4892"
+      "src/app.rs:4895"
     ]
   },
   "When a PDF opens": {
@@ -5790,17 +5808,17 @@
   },
   "With する a verb": {
     "at": [
-      "src/dictionary.rs:337"
+      "src/dictionary.rs:342"
     ]
   },
   "With たる before a noun": {
     "at": [
-      "src/dictionary.rs:334"
+      "src/dictionary.rs:339"
     ]
   },
   "With の before a noun": {
     "at": [
-      "src/dictionary.rs:332"
+      "src/dictionary.rs:337"
     ]
   },
   "Without serifs": {
@@ -5811,8 +5829,16 @@
   },
   "Word for counting": {
     "at": [
-      "src/dictionary.rs:329"
+      "src/dictionary.rs:334"
     ]
+  },
+  "Word list of {date}": {
+    "at": [
+      "src/app/lookup.rs:253"
+    ],
+    "places": {
+      "date": "a day, as 2026-12-25"
+    }
   },
   "Write a note": {
     "at": [
@@ -5850,7 +5876,7 @@
   },
   "You can undo it until you save. After that nobody can bring it back.": {
     "at": [
-      "src/app.rs:5063"
+      "src/app.rs:5066"
     ]
   },
   "You have the latest version.": {
@@ -6134,7 +6160,7 @@
   },
   "{form} is a form of it.": {
     "at": [
-      "src/app/lookup.rs:321",
+      "src/app/lookup.rs:331",
       "ui/lookup.js:33"
     ],
     "places": {
@@ -6161,7 +6187,7 @@
   },
   "{name} has changes that aren't saved.": {
     "at": [
-      "src/app.rs:5151"
+      "src/app.rs:5154"
     ],
     "places": {
       "name": "name of a file"
@@ -6169,7 +6195,7 @@
   },
   "{name} is locked.": {
     "at": [
-      "src/app.rs:5228"
+      "src/app.rs:5231"
     ],
     "places": {
       "name": "name of a file"
@@ -6205,7 +6231,7 @@
   "{name}, {n} MB download": {
     "at": [
       "src/app.rs:4665",
-      "src/app/lookup.rs:252"
+      "src/app/lookup.rs:77"
     ],
     "places": {
       "n": "how many MB",
@@ -6261,7 +6287,7 @@
   },
   "{n} documents have changes that aren't saved.": {
     "at": [
-      "src/app.rs:5155"
+      "src/app.rs:5158"
     ],
     "forms": [
       "{n} document has changes that aren't saved.",
@@ -6531,7 +6557,7 @@
   },
   "{title} (edited)": {
     "at": [
-      "src/app.rs:5941"
+      "src/app.rs:5944"
     ],
     "places": {
       "title": "name of the open PDF"
@@ -6574,23 +6600,23 @@
   },
   "い-adjective": {
     "at": [
-      "src/dictionary.rs:330"
+      "src/dictionary.rs:335"
     ]
   },
   "う-verb||kind of verb, godan": {
     "at": [
-      "src/dictionary.rs:342"
+      "src/dictionary.rs:347"
     ],
     "hint": "kind of verb, godan"
   },
   "な-adjective": {
     "at": [
-      "src/dictionary.rs:331"
+      "src/dictionary.rs:336"
     ]
   },
   "る-verb||kind of verb, ichidan": {
     "at": [
-      "src/dictionary.rs:341"
+      "src/dictionary.rs:346"
     ],
     "hint": "kind of verb, ichidan"
   }

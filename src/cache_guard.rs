@@ -247,16 +247,17 @@ pub const MODELS: &[(&str, &str, u64, &str)] = &[
         74011,
         "17665d27ed39f0deb82007859992d626d3105d0ee4578c120b7c72138dc04d05",
     ),
-    // Printed by `tools/dictionary-pack.py`. It lies in a folder of its own.
+    // Printed by `tools/dictionary-pack.py`. They lie in a folder of their own. The older ones stay in this list, so
+    // they go on working until a newer one is there, and can be taken away.
     (
         "shorui-dictionary-ja-1.zip",
-        "JMDICT-LICENCE.txt",
-        850,
-        "c8243f36f225fbbc66edd1f20776485b2f1c92944272e9f05c9ff5957174e792",
+        "JMDICT-LICENCE-1.txt",
+        1206,
+        "be8fdd03e7b5f86a8b396cdce26c744c198c3226e031f55c6c82e0bdb6f80ce5",
     ),
     (
         "shorui-dictionary-ja-1.zip",
-        "jmdict.bin",
+        "jmdict-1.bin",
         12830396,
         "b54ede96534ed402b2465d9198b28c97063a83d718571b8ad95793de98ccb491",
     ),
@@ -289,10 +290,35 @@ const MARKS: &[(&str, &str)] = &[
     ),
     (
         "shorui-dictionary-ja-1.zip.ok",
-        "81263eaf026933f517904e0cb24678f483d2cb64e81fc8383c51e2c18fbe2f89",
+        "35a4ba9ce43b423b25d806ae3361492f19fdcbfb042264e801fe8a84f8e631f0",
     ),
     ("shorui-ocr.pending", "Shorui verified OCR removal v1"),
 ];
+
+type Model = (&'static str, &'static str, u64, &'static str);
+
+/// Packs a test made up: their files, and their marks.
+#[cfg(test)]
+#[allow(dead_code)]
+pub static MADE_UP: std::sync::Mutex<(Vec<Model>, Vec<(&str, &str)>)> = std::sync::Mutex::new((Vec::new(), Vec::new()));
+
+/// Every file there is a pack for.
+pub fn models() -> impl Iterator<Item = Model> {
+    #[cfg(test)]
+    let made_up = MADE_UP.lock().unwrap().0.clone();
+    #[cfg(not(test))]
+    let made_up = [];
+    MODELS.iter().copied().chain(made_up)
+}
+
+/// Every note that a pack is there, without the one about a removal.
+fn marks() -> impl Iterator<Item = (&'static str, &'static str)> {
+    #[cfg(test)]
+    let made_up = MADE_UP.lock().unwrap().1.clone();
+    #[cfg(not(test))]
+    let made_up = [];
+    MARKS[..MARKS.len() - 1].iter().copied().chain(made_up)
+}
 
 #[cfg(test)]
 #[allow(dead_code)]
@@ -333,17 +359,16 @@ pub fn pending_note(data: &[u8]) -> bool {
 
 fn matches_engine(name: &str, data: &[u8]) -> bool {
     use sha2::{Digest, Sha256};
-    MARKS.iter().any(|&(n, s)| n == name && data == s.as_bytes())
+    marks().any(|(n, s)| n == name && data == s.as_bytes())
         || (name == MARKS.last().unwrap().0 && pending_note(data))
-        || MODELS
-            .iter()
-            .any(|&(_, n, len, hash)| n == name && len == data.len() as u64 && format!("{:x}", Sha256::digest(data)) == hash)
+        || models()
+            .any(|(_, n, len, hash)| n == name && len == data.len() as u64 && format!("{:x}", Sha256::digest(data)) == hash)
 }
 
 /// What versions before 1.5.0 could leave there: an empty note "remove", and a download that wasn't finished.
 fn old_leftover(name: &str, data: &[u8]) -> bool {
     match name.strip_suffix(".part") {
-        Some(zip) => MODELS.iter().any(|m| m.0 == zip) && b"PK\x03\x04".starts_with(&data[..data.len().min(4)]),
+        Some(zip) => models().any(|m| m.0 == zip) && b"PK\x03\x04".starts_with(&data[..data.len().min(4)]),
         None => name == "remove" && data.is_empty(),
     }
 }
@@ -369,7 +394,7 @@ fn discard(dir: &Path, name: &str) -> Result<(), Kept> {
         .open(dir.join(name))
         .map_err(|e| busy(&e))?;
     let m = f.metadata().map_err(|_| Kept::Other)?;
-    let largest = MODELS.iter().map(|m| m.2).max().unwrap_or(0);
+    let largest = models().map(|m| m.2).max().unwrap_or(0);
     if m.file_attributes() & 0x400 != 0 || !m.is_file() || m.len() > largest {
         return Err(Kept::Other);
     }
@@ -392,23 +417,46 @@ fn discard(dir: &Path, name: &str) -> Result<(), Kept> {
     .map_err(|_| Kept::Busy)
 }
 
-/// Takes away the files of this pack that aren't any more what was put there, so it can be put there again. Only in a
-/// folder with the pack's mark, by their names, and none that is larger than it was: a file that changed on the disk
-/// under its mark was ours. (Asked for by a click on "Download".)
+/// Whether every file of this pack is, byte for byte, what was put there. It reads all of them: up to half a second.
 #[allow(dead_code)]
+pub fn sound(dir: &Path, pack: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    models().filter(|m| m.0 == pack).all(|(_, name, len, hash)| {
+        let Ok(f) = fs::File::options().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(dir.join(name)) else { return false };
+        if !f.metadata().is_ok_and(|m| m.is_file() && m.len() == len) {
+            return false;
+        }
+        let (mut f, mut sum, mut part) = (f.take(len + 1), Sha256::new(), vec![0; 1 << 20]);
+        loop {
+            match f.read(&mut part) {
+                Ok(0) => return format!("{:x}", sum.finalize()) == hash,
+                Ok(n) => sum.update(&part[..n]),
+                Err(_) => return false,
+            }
+        }
+    })
+}
+
+/// Takes away the files of this pack that aren't any more what was put there: so it can be put there again, or go as a
+/// whole. Only in a folder with the pack's mark, by their names, and none that is larger than it was: a file that
+/// changed on the disk under its mark was ours. A mark that is damaged itself, but as long as one, goes too.
 pub fn clear_damaged(dir: &Path, pack: &str) {
     use sha2::{Digest, Sha256};
     let mark = format!("{pack}.ok");
+    let Some((_, sum)) = marks().find(|m| m.0 == mark) else { return };
     let Ok(_held) = hold_chain(dir) else { return };
-    let marked = MARKS.iter().find(|m| m.0 == mark).is_some_and(|m| fs::read(dir.join(&mark)).is_ok_and(|b| b == m.1.as_bytes()));
-    for (_, name, len, hash) in MODELS.iter().filter(|m| marked && m.0 == pack) {
+    if !dir.join(&mark).symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == sum.len() as u64) {
+        return;
+    }
+    // The mark last, as the others need it.
+    for (name, len, hash) in models().filter(|m| m.0 == pack).map(|m| (m.1, m.2, Some(m.3))).chain([(mark.as_str(), sum.len() as u64, None)]) {
         let Ok(f) = fs::File::options().access_mode(0x80010000).share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(dir.join(name)) else { continue };
-        if !f.metadata().is_ok_and(|m| m.is_file() && m.file_attributes() & 0x400 == 0 && m.len() <= *len) {
+        if !f.metadata().is_ok_and(|m| m.is_file() && m.file_attributes() & 0x400 == 0 && m.len() <= len) {
             continue;
         }
         let mut data = Vec::new();
-        // One that can't be read to its end is damaged, too.
-        if (&f).take(*len + 1).read_to_end(&mut data).is_ok() && format!("{:x}", Sha256::digest(&data)) == *hash {
+        // One that can't be read to its end is damaged, too. Another pack's file of the same name isn't.
+        if (&f).take(len + 1).read_to_end(&mut data).is_ok() && (hash.is_some_and(|h| format!("{:x}", Sha256::digest(&data)) == h) || matches_engine(name, &data)) {
             continue;
         }
         let info = FILE_DISPOSITION_INFO { DeleteFile: true };
@@ -419,18 +467,34 @@ pub fn clear_damaged(dir: &Path, pack: &str) {
     }
 }
 
+/// Takes one pack away, when a newer one took its place. What is in use now stays, and goes the next time.
+#[allow(dead_code)]
+pub fn retire(dir: &Path, pack: &str) {
+    clear_damaged(dir, pack);
+    let Ok(_held) = hold_chain(dir) else { return };
+    let shared = |name: &str| models().any(|m| m.1 == name && m.0 != pack);
+    let left = models().filter(|m| m.0 == pack && !shared(m.1)).filter(|m| !matches!(discard(dir, m.1), Ok(()) | Err(Kept::Absent))).count();
+    // The mark stays with what is left, or nobody would look for it again.
+    if left == 0 {
+        let _ = discard(dir, &format!("{pack}.ok"));
+    }
+}
+
 /// Only retry locked candidates on the next app start. Never trust the old empty 'remove' flag.
 pub fn engines(dir: &Path, retry: bool) -> bool {
     use std::io::Write;
     let Ok(_held) = hold_chain(dir) else { return false };
     let (flag, text) = MARKS.last().copied().unwrap();
     let mut busy = false;
-    let marks = MARKS.iter().map(|m| m.0).filter(|n| *n != flag);
-    for name in marks.chain(MODELS.iter().map(|m| m.1)) {
+    // Files that were damaged under their mark are ours, too.
+    for (mark, _) in marks() {
+        clear_damaged(dir, mark.trim_end_matches(".ok"));
+    }
+    for name in marks().map(|m| m.0).chain(models().map(|m| m.1)) {
         busy |= discard(dir, name) == Err(Kept::Busy);
     }
     let _ = discard(dir, "remove");
-    for (mark, _) in MARKS.iter().filter(|m| m.0 != flag) {
+    for (mark, _) in marks() {
         let _ = discard(dir, &mark.replace(".ok", ".part"));
     }
     if retry && busy {

@@ -1,7 +1,10 @@
-"""Makes the Japanese dictionary Shorui downloads: python tools/dictionary-pack.py <JMdict_e.gz> <out>
+"""Makes the Japanese dictionary Shorui downloads: python tools/dictionary-pack.py <JMdict_e.gz> <out> <number>
 
 JMdict_e.gz is the English edition of JMdict from https://www.edrdg.org. The same file always gives the same pack, byte
 for byte with the same Python. At the end it prints the lines for src/neural.rs and src/cache_guard.rs. Uploads nothing.
+The number goes up with every new list: 1 was the one of 2026-12-25. README.md, "A newer word list", has the steps.
+
+Only the English meanings are taken: those in other languages have other owners.
 
 The file is read line by line, not by an XML library: only the short names its own head explains (<!ENTITY n "noun">)
 and the five every XML file has are put in, nothing is ever fetched, and any line that isn't as expected ends the run.
@@ -12,19 +15,24 @@ import gzip, hashlib, itertools, pathlib, re, struct, sys, unicodedata, zipfile,
 MAGIC = b'SHJMD01\n'
 MOST = 400 << 20
 ENTRIES, KEYS = 256, 512  # in one packed block
-NAME = 'shorui-dictionary-ja-1.zip'
 NOTICE = '''Japanese dictionary for Shorui
 
-This package uses the JMdict/EDICT dictionary file. This file is the property of the Electronic Dictionary
-Research and Development Group, and is used in conformance with the Group's licence.
+This package uses the JMdict/EDICT dictionary files. These files are the property of the Electronic Dictionary
+Research and Development Group, and are used in conformance with the Group's licence.
+
+Copyright (C) James William Breen and the Electronic Dictionary Research and Development Group.
+Licence: Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0).
 
   The project: https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project
   The group's licence: https://www.edrdg.org/edrdg/licence.html
   Creative Commons Attribution-ShareAlike 4.0: https://creativecommons.org/licenses/by-sa/4.0/
 
-jmdict.bin was made from JMdict_e of {made} (SHA-256 {sha}) by Shorui's
-tools/dictionary-pack.py: put into another, compact form, with cross-references, sources of loanwords and the
-sequence numbers left out. It is under the same licence, Creative Commons Attribution-ShareAlike 4.0.
+jmdict-{number}.bin was converted by Shorui's tools/dictionary-pack.py from JMdict_e, edition of {made}
+(SHA-256 {sha}).
+Changed: put into another, compact form, with only the English meanings; cross-references, sources of loanwords
+and the sequence numbers are left out. It is under the same licence, CC BY-SA 4.0. Shorui claims no copyright on it.
+
+The Electronic Dictionary Research and Development Group has nothing to do with Shorui and doesn't endorse it.
 There is no warranty of any kind.
 '''
 LINE = re.compile(r'<(\w+)((?: [\w:]+="[^"<&]*")*)>([^<>]*)</\1>|<(/?)(\w+)>|<(\w+)((?: [\w:]+="[^"<&]*")*)/>')
@@ -144,6 +152,8 @@ def read(entry, tag):
         elif name in ('stagk', 'stagr'):
             now[name[4]].append(s)
         elif name == 'gloss':
+            if any(lang != 'eng' for lang in re.findall(r'xml:lang="([^"]*)"', attributes)):
+                continue
             kind = re.search(r'g_type="(\w+)"', attributes)
             assert '\n' not in s
             now['gloss'].append({'lit': 'lit. ', 'fig': 'fig. '}.get(kind[1], '') + s if kind else s)
@@ -177,7 +187,9 @@ def blocks(all):
     return b''.join(all), list(itertools.accumulate(map(len, all), initial=0))
 
 
-def main(source, out):
+def main(source, out, number):
+    number = int(number)
+    NAME = f'shorui-dictionary-ja-{number}.zip'
     raw = pathlib.Path(source).read_bytes()
     with gzip.open(source) as f:
         whole = f.read(MOST + 1)
@@ -210,7 +222,7 @@ def main(source, out):
     front = MAGIC + made.encode() + b'\0\0' + u32([longest, len(tags), len(items), ENTRIES, len(entry_at) - 1, len(key_at) - 1])
     front += b''.join(text(t) + text(names[t]) for t in tags) + b''.join(varint(len(k)) + k for k in firsts) + u32(entry_at) + u32(key_at)
     book = front + entry_data + key_data
-    files = {'JMDICT-LICENCE.txt': NOTICE.format(made=made, sha=hashlib.sha256(raw).hexdigest()).encode(), 'jmdict.bin': book}
+    files = {f'JMDICT-LICENCE-{number}.txt': NOTICE.format(made=made, sha=hashlib.sha256(raw).hexdigest(), number=number).encode(), f'jmdict-{number}.bin': book}
     out = pathlib.Path(out)
     out.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out / NAME, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
@@ -221,7 +233,7 @@ def main(source, out):
     data = (out / NAME).read_bytes()
     whole = hashlib.sha256(data).hexdigest()
     print(f'made {made}: {len(items)} entries, {len(keys)} words, {len(tags)} short names, longest {longest}')
-    print(f'pub const DICTIONARY: Pack = Pack {{\n    file: "{NAME}",\n    sha256: "{whole}",\n    bytes: {len(data)},\n    release: SECOND,\n}};')
+    print(f'    Edition {{\n        pack: Pack {{\n            file: "{NAME}",\n            sha256: "{whole}",\n            bytes: {len(data)},\n            release: SECOND,\n        }},\n        file: "jmdict-{number}.bin",\n        made: "{made}",\n    }},')
     for n in sorted(files):
         print(f'    (\n        "{NAME}",\n        "{n}",\n        {len(files[n])},\n        "{hashlib.sha256(files[n]).hexdigest()}",\n    ),')
     print(f'    (\n        "{NAME}.ok",\n        "{whole}",\n    ),')

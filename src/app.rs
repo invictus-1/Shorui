@@ -4818,10 +4818,13 @@ impl App {
 
             });
             ui.add_space(SPACE_3);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(primary(tr("Done"))).clicked() {
-                    close = true;
-                }
+            // In a line of its own: by itself it takes all the height there was before the window got smaller.
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(primary(tr("Done"))).clicked() {
+                        close = true;
+                    }
+                });
             });
         });
         // It finds its size over a few frames.
@@ -5340,7 +5343,11 @@ impl App {
             9 => vec![Action::Settings],
             10 => {
                 (self.settings_open, self.scan_copy) = (false, None);
-                vec![Action::Lookup(lookup::Ask::Word("食べました".into()))]
+                // A word of the page, if it has this one: selected, and read as the menu reads it.
+                let d = &mut self.docs[self.active];
+                let from = d.texts[&0].chars.windows(2).position(|w| w == ['食', 'べ']);
+                d.sel = from.map(|i| ((0, i as u32), (0, i as u32 + 4)));
+                vec![Action::Lookup(lookup::Ask::Word(lookup::word(d).unwrap_or("食べました".into())))]
             }
             _ => vec![Action::Lookup(lookup::Ask::Settings)],
         };

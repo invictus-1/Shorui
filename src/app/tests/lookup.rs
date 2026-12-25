@@ -181,13 +181,13 @@ fn it_leads_to_the_settings() {
         let place = texts(&mut b, vec2(1200.0, 800.0)).into_iter().find(|t| t.0 == "Settings").unwrap().1.center();
         b.press(place);
         assert!(b.app.settings_open);
-        assert!(b.has("Japanese dictionary, 13 MB download"));
+        assert!(b.has("Japanese dictionary, 1 MB download"));
         b.app.settings_open = false;
         b.step(Vec::new());
     }
     b.app.lookup.shelf = made::shelf("there", &pack, &pack);
     b.act(Action::Lookup(lookup::Ask::Settings));
-    assert!(shows(&mut b, "Remove the dictionary") && !b.has("Japanese dictionary, 13 MB download"));
+    assert!(shows(&mut b, "Remove the dictionary") && !b.has("Japanese dictionary, 1 MB download"));
 }
 
 /// They open at the dictionary, also where most of them has to be scrolled to.
@@ -201,4 +201,35 @@ fn the_settings_open_at_the_dictionary() {
     let all = texts(&mut b, small);
     let y = |what: &str| all.iter().find(|t| t.0 == what && t.1.is_positive()).map(|t| t.1.min.y);
     assert!(y("Japanese dictionary").unwrap() < y("Settings").unwrap() + 60.0 && y("Language").is_none(), "{all:?}");
+}
+
+/// A newer Shorui offers its newer dictionary, and says how old the one is that is there.
+#[test]
+fn a_newer_dictionary_is_offered() {
+    let mut b = bench(&["a.pdf"], "offered");
+    let (first, second) = (made::pack(&made::WORDS[..3]), made::pack(made::WORDS));
+    let all: &'static [neural::Edition] = vec![made::edition("offer-two", "2027-02-02", &second), made::edition("offer-one", "2027-01-01", &first)].leak();
+    let shelf = Arc::new(crate::dictionary::Shelf::new(crate::testing::folder().join("dictionary-offer"), all));
+    made::lay(shelf.dir(), &all[1], &first);
+    b.app.lookup.shelf = shelf.clone();
+    b.act(Action::Lookup(lookup::Ask::Settings));
+    assert!(shows(&mut b, "Word list of 2027-01-01") && shows(&mut b, "There is a newer word list, of 2027-02-02."));
+    assert!(b.has("Update the dictionary, 1 MB download"));
+    // Once it is there, nothing is offered any more.
+    made::lay(shelf.dir(), &all[0], &second);
+    assert!(shows(&mut b, "Word list of 2027-02-02") && !b.has("Update the dictionary, 1 MB download"));
+}
+
+/// Settings that are open while the window gets smaller stay inside, their title and the button at their end.
+#[test]
+fn the_settings_shrink_with_the_window() {
+    let mut b = bench(&["a.pdf"], "shrink");
+    b.app.settings_open = true;
+    for (from, to) in [(800.0, 360.0), (500.0, 360.0), (1000.0, 600.0)] {
+        texts(&mut b, vec2(1200.0, from));
+        texts(&mut b, vec2(560.0, to));
+        let all = texts(&mut b, vec2(560.0, to));
+        let place = |what: &str| all.iter().find(|t| t.0 == what).unwrap_or_else(|| panic!("{what}: {all:?}")).1;
+        assert!(place("Settings").min.y > 20.0 && place("Done").max.y < to - 20.0, "{from} {to}: {} {}", place("Settings"), place("Done"));
+    }
 }

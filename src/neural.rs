@@ -18,7 +18,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::OnceLock,
+    sync::{Mutex, OnceLock},
 };
 
 use ort::{
@@ -64,7 +64,7 @@ pub struct Pack {
     pub sha256: &'static str,
     pub bytes: u64,
     /// The release it is in. A release once made stays as it is, so what someone has downloaded goes on being right.
-    release: &'static str,
+    pub release: &'static str,
 }
 
 /// ONNX Runtime (DirectML build), DirectML and the detection model. Needed by every language.
@@ -104,14 +104,27 @@ pub const LARGE: Pack = Pack {
     bytes: 155632309,
     release: SECOND,
 };
-/// The Japanese dictionary, made by `tools/dictionary-pack.py`. It has a folder of its own (`dictionary.rs`).
-const DICTIONARY: Pack = Pack {
-    file: "shorui-dictionary-ja-1.zip",
-    sha256: "81263eaf026933f517904e0cb24678f483d2cb64e81fc8383c51e2c18fbe2f89",
-    bytes: 12824789,
-    release: SECOND,
-};
-pub const DICTIONARY_FILE: &str = "jmdict.bin";
+/// A Japanese dictionary, made by `tools/dictionary-pack.py`.
+pub struct Edition {
+    pub pack: Pack,
+    /// The file in it that is read.
+    pub file: &'static str,
+    /// The day of its word list.
+    pub made: &'static str,
+}
+
+/// The newest first: that is the one to download. The older ones stay in this list and in `cache_guard`: who has one of
+/// them goes on with it, and is offered the newest. They have a folder of their own (`dictionary.rs`).
+pub const DICTIONARIES: &[Edition] = &[Edition {
+    pack: Pack {
+        file: "shorui-dictionary-ja-1.zip",
+        sha256: "35a4ba9ce43b423b25d806ae3361492f19fdcbfb042264e801fe8a84f8e631f0",
+        bytes: 12824947,
+        release: SECOND,
+    },
+    file: "jmdict-1.bin",
+    made: "2026-12-25",
+}];
 const FIRST: &str = "ocr-models-1";
 const SECOND: &str = "ocr-models-2";
 
@@ -210,12 +223,29 @@ pub fn dir() -> PathBuf {
     crate::ocr::data_dir().join("ocr")
 }
 
+/// Packs that were found damaged since Shorui started, by their folder.
+static DAMAGED: Mutex<Vec<(PathBuf, &'static str)>> = Mutex::new(Vec::new());
+
+pub fn is_damaged(dir: &Path, p: &Pack) -> bool {
+    DAMAGED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|d| d.0 == dir && d.1 == p.file)
+}
+
+pub fn set_damaged(dir: &Path, p: &Pack, yes: bool) {
+    let mut all = DAMAGED.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|d| d.0 != dir || d.1 != p.file);
+    if yes {
+        all.push((dir.to_path_buf(), p.file));
+    }
+}
+
 /// Its mark, and every one of its files there at its size: a file an antivirus took, or one cut short, makes it
-/// download again instead of an engine that can never start. (Sizes only: this is asked while Settings is drawn.)
-fn pack_whole(dir: &Path, p: &Pack) -> bool {
-    std::fs::read_to_string(dir.join(format!("{}.ok", p.file))).is_ok_and(|s| s.trim() == p.sha256)
-        && crate::cache_guard::MODELS.iter().filter(|m| m.0 == p.file).all(|(_, name, size, _)| {
-            dir.join(name).symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == *size)
+/// download again instead of an engine that can never start. (Sizes only: this is asked while Settings is drawn. One
+/// that was found damaged when it was to be used isn't whole either.)
+pub fn pack_whole(dir: &Path, p: &Pack) -> bool {
+    !is_damaged(dir, p)
+        && std::fs::read_to_string(dir.join(format!("{}.ok", p.file))).is_ok_and(|s| s.trim() == p.sha256)
+        && crate::cache_guard::models().filter(|m| m.0 == p.file).all(|(_, name, size, _)| {
+            dir.join(name).symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == size)
         })
 }
 
@@ -237,6 +267,54 @@ fn a_pack_with_a_file_missing_is_downloaded_again() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Damaged, but as long as before: it isn't started, and the settings offer to download it again.
+#[test]
+fn a_damaged_engine_is_found_out() {
+    let dir = crate::testing::folder().join("damaged-engine");
+    std::fs::create_dir_all(&dir).unwrap();
+    let latin = Kind::from_key("latin").unwrap();
+    for p in packs(latin) {
+        std::fs::write(dir.join(format!("{}.ok", p.file)), p.sha256).unwrap();
+        for m in crate::cache_guard::models().filter(|m| m.0 == p.file) {
+            std::fs::File::create(dir.join(m.1)).unwrap().set_len(m.2).unwrap();
+        }
+    }
+    assert!(packs(latin).iter().all(|p| pack_whole(&dir, p)));
+    let why = Neural::load(&dir, latin).err().unwrap();
+    assert!(why.contains("damaged"), "{why}");
+    assert!(!packs(latin).iter().any(|p| pack_whole(&dir, p)));
+}
+
+/// By a click it comes again, also if nobody noticed before. The same with the mark damaged.
+#[test]
+fn a_damaged_pack_is_fetched_again() {
+    use crate::dictionary::made;
+    let (dir, from) = (crate::testing::folder().join("damaged-pack"), crate::testing::folder().join("damaged-pack-server"));
+    let p: &'static Pack = &Box::leak(Box::new(made::edition("engine", "", b"a made-up engine"))).pack;
+    std::fs::create_dir_all(&from).unwrap();
+    std::fs::write(from.join(p.file), made::packed("jmdict-engine.bin", b"a made-up engine")).unwrap();
+    let here = format!("file:///{}/", from.display().to_string().replace('\\', "/"));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let get = || fetch(&dir, Some(&here), vec![p], [Problem::ReaderDownload, Problem::ReaderDamaged, Problem::ReaderSave], &tx, &egui::Context::default());
+    let (file, mark) = (dir.join("jmdict-engine.bin"), dir.join(format!("{}.ok", p.file)));
+    get().unwrap();
+    for damaged in [&file, &mark] {
+        let whole = std::fs::read(damaged).unwrap();
+        std::fs::write(damaged, vec![b'x'; whole.len()]).unwrap();
+        get().unwrap();
+        assert_eq!(std::fs::read(damaged).unwrap(), whole);
+        assert!(pack_whole(&dir, p) && rx.try_iter().count() > 0);
+    }
+    // Whole, it isn't fetched once more.
+    get().unwrap();
+    assert_eq!(rx.try_iter().count(), 0);
+    // Under its mark a damaged one is taken away, too. Without the mark it could be anybody's.
+    std::fs::write(&file, vec![b'x'; 16]).unwrap();
+    assert!(crate::cache_guard::engines(&dir, false));
+    std::fs::write(&file, vec![b'x'; 16]).unwrap();
+    assert!(get().is_err() && !crate::cache_guard::engines(&dir, false) && file.exists());
+}
+
 pub fn installed(kind: Kind) -> bool {
     packs(kind).into_iter().all(|p| pack_whole(&dir(), p))
 }
@@ -244,24 +322,6 @@ pub fn installed(kind: Kind) -> bool {
 /// Bytes still to download before `kind` can run.
 pub fn download_size(kind: Kind) -> u64 {
     packs(kind).into_iter().filter(|p| !pack_whole(&dir(), p)).map(|p| p.bytes).sum()
-}
-
-pub fn has_dictionary(dir: &Path) -> bool {
-    pack_whole(dir, &DICTIONARY)
-}
-
-/// Bytes to download for it.
-pub fn dictionary_size() -> u64 {
-    DICTIONARY.bytes
-}
-
-pub fn dictionary_sum() -> &'static str {
-    crate::cache_guard::MODELS.iter().find(|m| m.0 == DICTIONARY.file && m.1 == DICTIONARY_FILE).map_or("", |m| m.3)
-}
-
-#[cfg(test)]
-pub fn dictionary_file_size() -> u64 {
-    crate::cache_guard::MODELS.iter().find(|m| m.1 == DICTIONARY_FILE).unwrap().2
 }
 
 pub enum Progress {
@@ -356,18 +416,17 @@ pub fn install(kind: Kind, tx: std::sync::mpsc::Sender<Progress>, ctx: egui::Con
     });
 }
 
-/// The same for the dictionary. A damaged one there gives way to it.
-pub fn install_dictionary(dir: PathBuf, tx: std::sync::mpsc::Sender<Progress>, ctx: egui::Context) {
+/// The same for the newest dictionary. An older one there is used until the new one is, and goes then.
+pub fn install_dictionary(shelf: std::sync::Arc<crate::dictionary::Shelf>, tx: std::sync::mpsc::Sender<Progress>, ctx: egui::Context) {
     std::thread::spawn(move || {
-        let result = dictionary_into(&dir, std::env::var("SHORUI_OCR_URL").ok().as_deref(), &tx, &ctx);
+        let result = dictionary_into(&shelf, std::env::var("SHORUI_OCR_URL").ok().as_deref(), &tx, &ctx);
         let _ = tx.send(result.map_or_else(Progress::Failed, |()| Progress::Dictionary));
         ctx.request_repaint();
     });
 }
 
-fn dictionary_into(dir: &Path, from: Option<&str>, tx: &std::sync::mpsc::Sender<Progress>, ctx: &egui::Context) -> Result<(), String> {
-    crate::cache_guard::clear_damaged(dir, DICTIONARY.file);
-    fetch(dir, from, vec![&DICTIONARY], [Problem::DictionaryDownload, Problem::DictionaryDamaged, Problem::DictionarySave], tx, ctx).map_err(|why| {
+pub fn dictionary_into(shelf: &crate::dictionary::Shelf, from: Option<&str>, tx: &std::sync::mpsc::Sender<Progress>, ctx: &egui::Context) -> Result<(), String> {
+    fetch(shelf.dir(), from, vec![&shelf.newest().pack], [Problem::DictionaryDownload, Problem::DictionaryDamaged, Problem::DictionarySave], tx, ctx).map_err(|why| {
         // These name the other folder.
         if crate::words::is(&why, "There is a different file in the OCR folder. Check it before trying again.") {
             tr("There is a different file in the dictionary folder. Check it before trying again.").into()
@@ -376,48 +435,9 @@ fn dictionary_into(dir: &Path, from: Option<&str>, tx: &std::sync::mpsc::Sender<
         } else {
             why
         }
-    })
-}
-
-#[test]
-fn a_dictionary_that_cant_be_had_leaves_nothing() {
-    let dir = crate::testing::folder().join("dictionary-fails");
-    let (tx, _rx) = std::sync::mpsc::channel();
-    let empty = crate::testing::folder().join("no-packs");
-    let from = format!("file:///{}/", empty.display().to_string().replace('\\', "/"));
-    assert!(dictionary_into(&dir, Some(&from), &tx, &egui::Context::default()).is_err());
-    // Another file under its name, as long as ours: that is refused as a download.
-    std::fs::create_dir_all(&empty).unwrap();
-    std::fs::write(empty.join(DICTIONARY.file), vec![0; DICTIONARY.bytes as usize]).unwrap();
-    let why = dictionary_into(&dir, Some(&from), &tx, &egui::Context::default()).unwrap_err();
-    assert!(why.contains("checksum"), "{why}");
-    assert!(!has_dictionary(&dir) && !dir.join(DICTIONARY_FILE).exists());
-}
-
-/// With the real pack, in the folder SHORUI_PACKS, and what is in it, in SHORUI_DICTIONARY: fetched over a damaged one, used, and taken away.
-#[test]
-#[ignore = "needs the pack"]
-fn the_dictionary_comes_and_goes() {
-    let from = format!("file:///{}/", std::env::var("SHORUI_PACKS").unwrap().replace('\\', "/"));
-    let dir = crate::testing::folder().join("dictionary-real");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(DICTIONARY_FILE), vec![7; dictionary_file_size() as usize]).unwrap();
-    let real = PathBuf::from(std::env::var("SHORUI_DICTIONARY").unwrap());
-    std::fs::copy(real.join("JMDICT-LICENCE.txt"), dir.join("JMDICT-LICENCE.txt")).unwrap();
-    std::fs::write(dir.join(format!("{}.ok", DICTIONARY.file)), DICTIONARY.sha256).unwrap();
-    let shelf = crate::dictionary::Shelf::new(dir.clone(), None);
-    assert!(shelf.look("食べた").is_err() && shelf.damaged());
-    let (tx, _rx) = std::sync::mpsc::channel();
-    dictionary_into(&dir, Some(&from), &tx, &egui::Context::default()).unwrap();
+    })?;
     shelf.renew();
-    assert_eq!(shelf.look("食べた").unwrap().entries[0].heading(), "食べる");
-    // Once more: it is there, so nothing is fetched.
-    dictionary_into(&dir, Some("file:///nowhere/"), &tx, &egui::Context::default()).unwrap();
-    assert!(remove_dictionary(&dir));
-    shelf.renew();
-    assert!(!shelf.ready() && !shelf.damaged() && shelf.look("食べた").is_err());
-    let left: Vec<_> = std::fs::read_dir(&dir).map(|d| d.flatten().map(|f| f.file_name()).collect()).unwrap_or_default();
-    assert!(!left.iter().any(|f| f.to_string_lossy().contains("jmdict") || f.to_string_lossy().contains("LICENCE")), "{left:?}");
+    shelf.open().map(drop).map_err(|no| no.why().into())
 }
 
 /// What there is to say when curl ended with this. 22: the server answered, but with an error, as when a file isn't there.
@@ -449,7 +469,8 @@ fn fetch(dir: &Path, from: Option<&str>, packs: Vec<&'static Pack>, problems: [P
     if !matches!(dir.join("shorui-ocr.pending").try_exists(), Ok(false)) {
         return Err(tr("Close Shorui and open it again to finish removing the previous engine.").into());
     }
-    let missing: Vec<&Pack> = packs.into_iter().filter(|p| !pack_whole(dir, p)).collect();
+    // Asked for by a click, so it is worth reading them all: by its size alone a damaged one would never come again.
+    let missing: Vec<&Pack> = packs.into_iter().filter(|p| !pack_whole(dir, p) || !crate::cache_guard::sound(dir, p.file)).collect();
     let total: u64 = missing.iter().map(|p| p.bytes).sum();
     let mut before = 0;
     for p in missing {
@@ -488,8 +509,9 @@ fn fetch(dir: &Path, from: Option<&str>, packs: Vec<&'static Pack>, problems: [P
             return Err(tr("The download didn't match its checksum.").into());
         }
         let zip = crate::books::zip::Zip::of(std::io::Cursor::new(bytes)).ok_or(tr("Can't read the download."))?;
+        crate::cache_guard::clear_damaged(dir, p.file);
         let mut count = 0;
-        for &(pack, name, len, hash) in crate::cache_guard::MODELS.iter().filter(|m| m.0 == p.file) {
+        for (pack, name, len, hash) in crate::cache_guard::models().filter(|m| m.0 == p.file) {
             let data = zip.read_large(name, len).ok_or_else(|| fill("Missing file in {pack}.", &[("pack", &pack)]))?;
             if data.len() as u64 != len || format!("{:x}", Sha256::digest(&data)) != hash {
                 return Err(tr("A file in the OCR pack didn't match its checksum.").into());
@@ -501,6 +523,7 @@ fn fetch(dir: &Path, from: Option<&str>, packs: Vec<&'static Pack>, problems: [P
             return Err(tr("Unknown OCR pack.").into());
         }
         put_once(dir, &format!("{}.ok", p.file), p.sha256.as_bytes())?;
+        set_damaged(dir, p, false);
         before += p.bytes;
     }
     Ok(())
@@ -571,6 +594,16 @@ fn new_packs_beside_the_old_ones() {
     }
     // What was there before wasn't touched, and isn't fetched again.
     assert!(old.iter().all(|o| times().contains(o)));
+    // One byte of a model is another one, on the disk: it isn't started, comes again, and starts.
+    let model = dir.join("rec-cyrillic.onnx");
+    let mut data = std::fs::read(&model).unwrap();
+    let at = data.len() / 2;
+    data[at] ^= 1;
+    std::fs::write(&model, data).unwrap();
+    let cyrillic = Kind::from_key("cyrillic").unwrap();
+    assert!(whole("cyrillic") && Neural::load(&dir, cyrillic).err().unwrap().contains("damaged") && !whole("cyrillic"));
+    put("cyrillic", &here).unwrap();
+    assert!(whole("cyrillic") && packs(cyrillic).iter().all(|p| crate::cache_guard::sound(&dir, p.file)));
     put("latin", "https://127.0.0.1:9/").unwrap();
     assert!(crate::cache_guard::engines(&dir, false), "{:?}", times());
     std::fs::remove_dir_all(&root).unwrap();
@@ -578,6 +611,7 @@ fn new_packs_beside_the_old_ones() {
 
 /// Retain everything outside the trusted per-file inventory.
 pub fn remove() -> bool {
+    READERS.iter().map(|r| &r.pack).chain([&RUNTIME]).for_each(|p| set_damaged(&dir(), p, false));
     crate::cache_guard::engines(&dir(), true)
 }
 
@@ -710,8 +744,17 @@ pub struct Neural {
 
 impl Neural {
     pub fn load(dir: &Path, kind: Kind) -> Result<Self, String> {
-        if !installed(kind) && std::env::var_os("SHORUI_OCR_UNCHECKED").is_none() {
-            return Err(tr("Its files aren't downloaded yet.").into());
+        if std::env::var_os("SHORUI_OCR_UNCHECKED").is_none() {
+            if packs(kind).into_iter().any(|p| !pack_whole(dir, p)) {
+                return Err(tr("Its files aren't downloaded yet.").into());
+            }
+            // A damaged model can start all the same and read nonsense, and a damaged DLL would be run. This takes a
+            // moment with the largest one, starting it takes longer.
+            let bad: Vec<_> = packs(kind).into_iter().filter(|p| !crate::cache_guard::sound(dir, p.file)).collect();
+            if !bad.is_empty() {
+                bad.into_iter().for_each(|p| set_damaged(dir, p, true));
+                return Err(tr("Its files are damaged. Download them again in Settings.").into());
+            }
         }
         let reader = reader(kind).ok_or(tr("Its files aren't downloaded yet."))?;
         let env = environment(dir)?;
