@@ -245,6 +245,7 @@ pub enum Icon {
     RotateCw,
     RotateCcw,
     Crop,
+    Redact,
     Trash,
     Search,
     Up,
@@ -390,6 +391,12 @@ pub fn paint_icon(p: &Painter, c: Pos2, icon: Icon, color: Color32) {
         Icon::Crop => {
             poly(&[(-3.5, -7.0), (-3.5, 3.5), (7.0, 3.5)]);
             poly(&[(-7.0, -3.5), (3.5, -3.5), (3.5, 7.0)]);
+        }
+        // Lines of text, one of them covered.
+        Icon::Redact => {
+            seg((-6.5, -5.5), (6.5, -5.5));
+            p.rect_filled(Rect::from_min_max(at(-7.0, -2.5), at(5.0, 2.5)), 1, color);
+            seg((-6.5, 5.5), (3.0, 5.5));
         }
         Icon::Search => {
             p.circle_stroke(at(-1.5, -1.5), 4.5, s);

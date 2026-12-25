@@ -361,6 +361,13 @@ pub fn cache_store(key: &str, kind: Kind, page: u32, r: &Recognised) {
     let _ = f.write_all(&buf);
 }
 
+/// Deletes what was read of this file, by whichever engine.
+pub fn cache_forget(key: &str) {
+    for path in [Kind::Windows, Kind::Latin, Kind::Cjk].map(|k| cache_path(key, k)) {
+        crate::cache_guard::remove_scan(&path);
+    }
+}
+
 /// Deletes the oldest cache files while the cache is larger than its limit.
 pub fn cache_trim() {
     let Ok(entries) = std::fs::read_dir(data_dir().join("ocr-cache")) else { return };

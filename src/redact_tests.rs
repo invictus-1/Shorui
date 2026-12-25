@@ -1,0 +1,460 @@
+//! The promise of redaction: what was marked is in no byte of the saved file, packed or not.
+
+use super::*;
+use crate::{
+    render::{
+        Edit, Req, Resp, pages,
+        tests::{Desk, failure, save, step, words},
+    },
+    testing,
+};
+
+/// A file of these objects. The first is the root.
+fn file(parts: &[Vec<u8>], trailer: &str) -> Vec<u8> {
+    let (mut out, mut at) = (b"%PDF-1.7\n".to_vec(), Vec::new());
+    for (k, p) in parts.iter().enumerate() {
+        at.push(out.len());
+        out.extend(format!("{} 0 obj\n", k + 1).bytes());
+        out.extend(p);
+        out.extend(b"\nendobj\n");
+    }
+    let start = out.len();
+    out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", at.len() + 1).bytes());
+    at.iter().for_each(|a| out.extend(format!("{a:010} 00000 n \n").bytes()));
+    out.extend(format!("trailer<</Size {}/Root 1 0 R{trailer}>>\nstartxref\n{start}\n%%EOF", at.len() + 1).bytes());
+    out
+}
+
+fn thing(s: &str) -> Vec<u8> {
+    s.as_bytes().to_vec()
+}
+
+fn stream(head: &str, data: &[u8]) -> Vec<u8> {
+    let mut out = format!("<<{head}/Length {}>>stream\n", data.len()).into_bytes();
+    out.extend(data);
+    out.extend(b"\nendstream");
+    out
+}
+
+fn squeezed(head: &str, data: &[u8]) -> Vec<u8> {
+    stream(&format!("{head}/Filter/FlateDecode"), &miniz_oxide::deflate::compress_to_vec_zlib(data, 6))
+}
+
+/// A file with pages of 400 by 600 that draw this. `names`: what they can show, and `page`: what else a page has.
+/// Object 3 is the font, page `k` is 4 + 2 * k, and `more` come behind the pages.
+fn drawn(draws: &[&str], names: &str, page: &str, root: &str, more: &[Vec<u8>]) -> Vec<u8> {
+    let kids: String = (0..draws.len()).map(|k| format!("{} 0 R ", 4 + 2 * k)).collect();
+    let mut parts = vec![
+        thing(&format!("<</Type/Catalog/Pages 2 0 R{root}>>")),
+        thing(&format!("<</Type/Pages/Kids[{kids}]/Count {}/MediaBox[0 0 400 600]/Resources<</Font<</F 3 0 R>>{names}>>>>", draws.len())),
+        thing("<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"),
+    ];
+    for (k, d) in draws.iter().enumerate() {
+        parts.push(thing(&format!("<</Type/Page/Parent 2 0 R/Contents {} 0 R{}>>", 5 + 2 * k, if k == 0 { page } else { "" })));
+        parts.push(squeezed("", d.as_bytes()));
+    }
+    parts.extend_from_slice(more);
+    file(&parts, "")
+}
+
+fn open(name: &str, bytes: &[u8]) -> Desk {
+    let path = testing::folder().join(name);
+    std::fs::write(&path, bytes).unwrap();
+    Desk::open(&path)
+}
+
+/// Marks this on the first page, in points from the top-left corner.
+fn cut(d: &Desk, areas: &[[f32; 4]]) -> Vec<Resp> {
+    d.edit(Edit::Redact { marks: areas.iter().map(|a| (0, *a)).collect() })
+}
+
+/// All of a file: as it is, and every stream unpacked.
+fn everything(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let f = File::read(bytes.to_vec()).expect("the saved file isn't plain");
+    let mut all = vec![bytes.to_vec()];
+    for o in f.all.values() {
+        if let Obj::Stream(d, data) = o {
+            all.push(f.unpack(d, f.raw(data)).expect("a stream").0);
+        }
+        // Texts written in other ways.
+        let mut plain = Vec::new();
+        strings(o, &mut plain);
+        all.push(plain);
+    }
+    all
+}
+
+fn strings(o: &Obj, out: &mut Vec<u8>) {
+    match o {
+        Obj::Str(s) => {
+            out.extend(s);
+            out.push(b' ');
+            out.extend(text(s).bytes());
+            out.push(b' ');
+        }
+        Obj::Arr(a) => a.iter().for_each(|o| strings(o, out)),
+        Obj::Dict(d) | Obj::Stream(d, _) => d.0.iter().for_each(|(_, o)| strings(o, out)),
+        _ => {}
+    }
+}
+
+fn holds(bytes: &[u8], word: &str) -> bool {
+    everything(bytes).iter().any(|b| b.windows(word.len()).any(|w| w == word.as_bytes()))
+}
+
+/// Saves it and looks for each word: `gone` in no part of the file, `kept` in some.
+fn proof(d: &Desk, name: &str, gone: &[&str], kept: &[&str]) -> Vec<u8> {
+    let bytes = std::fs::read(save(d, name)).unwrap();
+    for w in gone {
+        assert!(!holds(&bytes, w), "{w} is still in {name}");
+    }
+    for w in kept {
+        assert!(holds(&bytes, w), "{w} is missing in {name}");
+    }
+    bytes
+}
+
+/// How many pages became pictures, by what was said.
+fn pictures(all: &[Resp]) -> bool {
+    assert_eq!(failure(all), None);
+    assert!(all.iter().any(|r| matches!(r, Resp::Edited { note: "Redacted.", .. })));
+    all.iter().any(|r| matches!(r, Resp::Notice { text, .. } if text.contains("became")))
+}
+
+#[test]
+fn text_is_gone_from_every_place_that_told_it() {
+    // The letters under the mark are written in one piece, in pieces, and by two other commands.
+    let draws = "/P <</MCID 0/ActualText(Zebra1)>> BDC BT /F 20 Tf 40 500 Td (Left Zebra1 right) Tj ET EMC \
+        BT /F 20 Tf 40 460 Td [(Lead Zeb) -30 (ra2) 20 ( tail)] TJ 0 -24 TD (Zebra3) ' ET \
+        /Span <</ActualText(Quagga told)>> BDC BT /F 20 Tf 40 100 Td (Quagga) Tj ET EMC";
+    let root = "/Outlines 8 0 R/StructTreeRoot 10 0 R/Metadata 13 0 R/PieceInfo<</X(Zebra1 piece)>>";
+    let more = [
+        thing("<</First 9 0 R/Last 9 0 R/Count 1>>"),
+        thing("<</Parent 8 0 R/Title(About Zebra1)/Dest[4 0 R/Fit]>>"),
+        thing("<</Type/StructTreeRoot/K 11 0 R>>"),
+        thing("<</S/P/P 10 0 R/Pg 4 0 R/K[0 12 0 R]/Alt(Zebra1 alt)/ActualText<FEFF005A00650062007200610031>>>"),
+        thing("<</S/Span/P 11 0 R/Pg 6 0 R/K 0/Alt(Okapi alt)>>"),
+        stream("/Type/Metadata/Subtype/XML", b"<x>about zebra1</x>"),
+        stream("/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray", b"Zebra1 thumb"),
+    ];
+    let bytes = drawn(&[draws, "BT /F 20 Tf 40 500 Td (Okapi) Tj ET"], "", "/Thumb 14 0 R/PieceInfo<</Y(Zebra1 page)>>", root, &more);
+    let d = open("cut-text.pdf", &bytes);
+    // "Left " is 47 wide, "Zebra1" 62. The second line begins further right.
+    let all = cut(&d, &[[80.0, 82.0, 146.0, 104.0], [91.0, 122.0, 157.0, 144.0], [38.0, 170.0, 110.0, 194.0]]);
+    assert!(!pictures(&all));
+    let now = words(&d, 0);
+    assert!(now.contains("Left") && now.contains("right") && now.contains("Lead") && now.contains("tail") && now.contains("Quagga") && !now.contains("Zeb"), "{now:?}");
+    let out = proof(&d, "cut-text-saved.pdf", &["Zebra", "zebra", "Zeb", "ra2"], &["Quagga told", "Okapi", "Okapi alt", "Left "]);
+    // Written once, whole and without anything older.
+    assert_eq!(out.windows(5).filter(|w| *w == b"%%EOF").count(), 1);
+    // What stays doesn't move.
+    let place = |d: &Desk, w: &str| {
+        let (id, w) = (d.id, w.to_string());
+        pages::call(move |x| {
+            let t = x.text(id, 0).unwrap();
+            let all: String = t.chars.iter().collect();
+            t.boxes[all[..all.find(&w).unwrap()].chars().count()][0]
+        })
+        .unwrap()
+    };
+    let after = place(&d, "tail");
+    drop(d);
+    let d = open("cut-text-before.pdf", &bytes);
+    assert!((place(&d, "tail") - after).abs() < 0.1, "{after}");
+}
+
+#[test]
+fn pictures_lose_what_is_covered() {
+    // Dots that count up, so that each row can be found again. One raw, one as a JPEG, with a mask that has a shape.
+    let raw: Vec<u8> = (0..100 * 100 * 3u32).map(|k| (k % 251) as u8).collect();
+    let mask = vec![255u8; 50 * 50];
+    let photo: Vec<u8> = (0..64 * 64).flat_map(|k| if k % 64 < 32 { [200, 40, 40] } else { [40, 40, 200] }).collect();
+    let more = [
+        squeezed("/Type/XObject/Subtype/Image/Width 100/Height 100/ColorSpace/DeviceRGB/BitsPerComponent 8/SMask 11 0 R", &raw),
+        stream("/Type/XObject/Subtype/Image/Width 64/Height 64/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode", &jpeg(&photo, 64, 64, false).unwrap()),
+        thing("null"),
+        squeezed("/Type/XObject/Subtype/Image/Width 50/Height 50/ColorSpace/DeviceGray/BitsPerComponent 8", &mask),
+    ];
+    // Every page lists both pictures. The second page shows neither, the third the raw one.
+    let draws = ["q 200 0 0 200 100 300 cm /A Do Q q 200 0 0 200 100 50 cm /B Do Q", "0 0 10 10 re f"];
+    let bytes = drawn(&draws, "/XObject<</A 8 0 R/B 9 0 R>>", "", "", &more);
+    let d = open("cut-pictures.pdf", &bytes);
+    // The lower left quarter of the first, all of the second.
+    assert!(!pictures(&cut(&d, &[[100.0, 200.0, 200.0, 300.0], [90.0, 340.0, 310.0, 560.0]])));
+    let out = std::fs::read(save(&d, "cut-pictures-saved.pdf")).unwrap();
+    let f = File::read(out.clone()).unwrap();
+    let pics: Vec<(usize, Vec<u8>)> = f.all.values().filter_map(|o| {
+        let Obj::Stream(d, data) = o else { return None };
+        d.is("Subtype", "Image").then(|| (d.get("Width").unwrap().num().unwrap() as usize, f.unpack(d, f.raw(data)).unwrap().0))
+    }).collect();
+    assert_eq!(pics.len(), 3, "an old picture is still there");
+    let of = |w: usize| &pics.iter().find(|p| p.0 == w).unwrap().1;
+    for y in 0..100usize {
+        for x in 0..100usize {
+            let dot = &of(100)[(y * 100 + x) * 3..][..3];
+            let old = &raw[(y * 100 + x) * 3..][..3];
+            if x < 50 && y >= 50 { assert_eq!(dot, [0, 0, 0], "{x} {y}") } else if x > 51 || y < 48 { assert_eq!(dot, old, "{x} {y}") }
+        }
+    }
+    assert!((25..50).all(|y| of(50)[y * 50..y * 50 + 25].iter().all(|v| *v == 0)));
+    let seen = image::load_from_memory(of(64)).unwrap().into_rgb8();
+    assert!(seen.pixels().all(|p| p.0.iter().all(|v| *v < 12)), "the JPEG still shows something");
+}
+
+#[test]
+fn drawings_are_cut_at_the_edge_of_a_mark() {
+    // A line across, a filled corner, a curve and a shape that is wholly under the mark.
+    let draws = "2 w 20 300 m 380 300 l S 1 0 0 rg 100 200 77.125 91.5 re f 0 0 1 RG 50 350 m 150 450 250 250 350 350 c S \
+        0 1 0 rg 151.375 281.625 m 161.375 288.875 l 171.125 281.625 l h B 0 0 0 rg 300 500 20.5 20.5 re f";
+    let d = open("cut-drawing.pdf", &drawn(&[draws], "", "", "", &[]));
+    assert!(!pictures(&cut(&d, &[[150.0, 240.0, 250.0, 320.0]])));
+    let bytes = std::fs::read(save(&d, "cut-drawing-saved.pdf")).unwrap();
+    let f = File::read(bytes).unwrap();
+    let page = f.pages().unwrap()[0];
+    let draws = f.plain(f.get(f.all[&page].dict().unwrap(), "Contents").unwrap()).unwrap();
+    let words = String::from_utf8_lossy(&draws).into_owned();
+    for gone in ["151.375", "161.375", "171.125", "281.625", "77.125 291.5"] {
+        assert!(!words.contains(gone), "{gone} in {words}");
+    }
+    assert!(words.contains("300 500 20.5 20.5 re"));
+    // No corner of anything that is left lies inside the mark (x 150 to 250, y 280 to 360).
+    let mut r = Reader::new(&draws, 0, true);
+    let mut args = Vec::new();
+    while let Some(o) = r.next() {
+        match o {
+            Obj::Op(w) => {
+                if matches!(w.as_slice(), b"m" | b"l") {
+                    let [x, y] = nums::<2>(&args).unwrap();
+                    assert!(!(x > 150.01 && x < 249.99 && y > 280.01 && y < 359.99), "{x} {y}");
+                }
+                args.clear();
+            }
+            o => args.push(o),
+        }
+    }
+}
+
+#[test]
+fn drawings_in_drawings_are_cut_for_this_page_only() {
+    let more = [
+        squeezed("/Type/XObject/Subtype/Form/BBox[0 0 400 600]/Matrix[1 0 0 1 10 0]/Resources<</Font<</G 3 0 R>>/XObject<</Y 9 0 R>>>>", b"BT /G 20 Tf 40 500 Td (Outer) Tj ET /Y Do"),
+        squeezed("/Type/XObject/Subtype/Form/BBox[0 0 400 600]/Resources<</Font<</F 3 0 R>>>>", b"BT /F 20 Tf 40 400 Td (Zebra Inner) Tj ET"),
+    ];
+    let names = "/XObject<</X 8 0 R>>";
+    let d = open("cut-forms.pdf", &drawn(&["/X Do", "BT /F 20 Tf 40 500 Td (Second) Tj ET"], names, "", "", &more));
+    assert!(words(&d, 0).contains("Zebra"));
+    assert!(!pictures(&cut(&d, &[[45.0, 180.0, 107.0, 206.0]])));
+    let now = words(&d, 0);
+    assert!(now.contains("Outer") && now.contains("Inner") && !now.contains("Zebra"), "{now:?}");
+    // The second page listed it too, without showing it.
+    proof(&d, "cut-forms-saved.pdf", &["Zebra"], &["Outer", "Second"]);
+
+    // Shown on another page as well, it stays there: only this page was marked.
+    drop(d);
+    let d = open("cut-forms-both.pdf", &drawn(&["/X Do", "/X Do"], names, "", "", &more));
+    assert!(!pictures(&cut(&d, &[[45.0, 180.0, 107.0, 206.0]])));
+    assert!(!words(&d, 0).contains("Zebra") && words(&d, 1).contains("Zebra"));
+}
+
+#[test]
+fn notes_links_and_fields_under_a_mark_go() {
+    let more = [
+        thing("<</Type/Annot/Subtype/Highlight/Rect[40 490 200 520]/QuadPoints[40 520 200 520 40 490 200 490]/Contents(Zebra marked)/Popup 9 0 R>>"),
+        thing("<</Type/Annot/Subtype/Popup/Rect[300 10 390 60]/Parent 8 0 R/Contents(Zebra window)>>"),
+        thing("<</Type/Annot/Subtype/Text/Rect[300 300 320 320]/IRT 8 0 R/Contents(Zebra answer)>>"),
+        thing("<</Type/Annot/Subtype/Link/Rect[40 440 200 470]/A<</S/URI/URI(https://zebra.example)>>>>"),
+        thing("<</Type/Annot/Subtype/Text/Rect[300 200 320 220]/Contents(Okapi note)>>"),
+        // A field shown twice, once under the mark, in a group that has the value too.
+        thing("<</T(group)/V(Zebra group)/Kids[14 0 R]>>"),
+        thing("<</FT/Tx/T(name)/V(Zebra typed)/DV(Zebra first)/Parent 13 0 R/Kids[15 0 R 16 0 R]/DA(/F 12 Tf)>>"),
+        thing("<</Type/Annot/Subtype/Widget/Parent 14 0 R/Rect[40 390 200 420]/F 4/AP<</N 17 0 R>>>>"),
+        thing("<</Type/Annot/Subtype/Widget/Parent 14 0 R/Rect[40 90 200 120]/F 4/AP<</N 17 0 R>>>>"),
+        squeezed("/Type/XObject/Subtype/Form/BBox[0 0 160 30]/Resources<</Font<</F 3 0 R>>>>", b"BT /F 12 Tf 2 5 Td (Zebra shown) Tj ET"),
+        thing("<</Type/Annot/Subtype/Widget/FT/Tx/T(other)/V(Okapi typed)/Rect[40 40 200 70]/F 4/DA(/F 12 Tf)>>"),
+    ];
+    let page = "/Annots[8 0 R 9 0 R 10 0 R 11 0 R 12 0 R 15 0 R 16 0 R 18 0 R]";
+    let root = "/AcroForm<</Fields[13 0 R 18 0 R]/CO[14 0 R]/DR<</Font<</F 3 0 R>>>>/XFA[(datasets)(<name>Zebra xfa</name>)]>>";
+    let d = open("cut-notes.pdf", &drawn(&["0 0 1 1 re f", "0 0 1 1 re f"], "", page, root, &more));
+    assert!(!pictures(&cut(&d, &[[30.0, 70.0, 210.0, 220.0]])));
+    let bytes = proof(&d, "cut-notes-saved.pdf", &["Zebra", "zebra"], &["Okapi note", "Okapi typed"]);
+    let f = File::read(bytes).unwrap();
+    let page = f.pages().unwrap()[0];
+    assert_eq!(f.get(f.all[&page].dict().unwrap(), "Annots").unwrap().arr().unwrap().len(), 2);
+}
+
+#[test]
+fn what_can_t_be_cut_becomes_a_picture() {
+    let line = "BT /F 20 Tf 40 500 Td (Zebra secret) Tj ET BT /F 20 Tf 40 300 Td (Okapi) Tj ET";
+    let kinds: [(&str, String, &str, Vec<Vec<u8>>); 5] = [
+        // Letters the file draws itself.
+        ("drawn", "BT /T 20 Tf 40 500 Td (a) Tj ET".into(), "/Font<</F 3 0 R/T 8 0 R>>", vec![
+            thing("<</Type/Font/Subtype/Type3/FontBBox[0 0 10 10]/FontMatrix[0.1 0 0 0.1 0 0]/CharProcs<</a 9 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[10]>>"),
+            stream("", b"10 0 0 0 10 10 d1 0 0 7.5 7.25 re f % Zebra"),
+        ]),
+        // A pattern of small drawings.
+        ("pattern", "/Pattern cs /Z scn 30 480 200 50 re f".into(), "/Font<</F 3 0 R>>/Pattern<</Z 8 0 R>>", vec![
+            stream("/Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 50 50]/XStep 50/YStep 50/Resources<</Font<</F 3 0 R>>>>", b"BT /F 10 Tf 0 10 Td (Zebra) Tj ET"),
+        ]),
+        // A soft mask.
+        ("mask", format!("/G gs {line}"), "/Font<</F 3 0 R>>/ExtGState<</G<</SMask<</S/Luminosity/G 8 0 R>>>>>>", vec![
+            stream("/Type/XObject/Subtype/Form/Group<</S/Transparency/CS/DeviceGray>>/BBox[0 0 400 600]", b"1 g 0 0 400 600 re f % Zebra"),
+        ]),
+        // A font that doesn't say how wide its letters are.
+        ("font", line.replace("/F 20", "/N 20"), "/Font<</F 3 0 R/N 8 0 R>>", vec![thing("<</Type/Font/Subtype/TrueType/BaseFont/Nobody>>")]),
+        // Commands that can't be read.
+        ("broken", format!("{line} (open"), "", vec![]),
+    ];
+    for (name, draws, names, more) in kinds {
+        // The list of names has a font already, so these come first.
+        let mut bytes = drawn(&[&draws, "0 0 1 1 re f"], "", "", "", &more);
+        if !names.is_empty() {
+            let list = "/Font<</F 3 0 R>>";
+            let text = bytes.windows(list.len()).position(|w| w == list.as_bytes()).unwrap();
+            // Built again with the longer list: the places in the table move.
+            bytes.splice(text..text + list.len(), names.bytes());
+            bytes = moved(bytes);
+        }
+        let d = open(&format!("cut-{name}.pdf"), &bytes);
+        let all = cut(&d, &[[30.0, 70.0, 240.0, 125.0]]);
+        assert!(pictures(&all), "{name}");
+        assert_eq!(words(&d, 0).trim(), "", "{name}");
+        let out = proof(&d, &format!("cut-{name}-saved.pdf"), &["Zebra", "secret"], &[]);
+        // It is one picture, with black where the mark was and the rest as before.
+        let f = File::read(out).unwrap();
+        let pics: Vec<_> = f.all.values().filter(|o| o.dict().is_some_and(|d| d.is("Subtype", "Image"))).collect();
+        assert_eq!(pics.len(), 1, "{name}");
+        let Obj::Stream(dict, data) = pics[0] else { panic!() };
+        let (w, h) = (dict.get("Width").unwrap().num().unwrap(), dict.get("Height").unwrap().num().unwrap());
+        let dots = f.unpack(dict, f.raw(data)).unwrap().0;
+        let step = dots.len() / (w * h) as usize;
+        let at = |x: f64, y: f64| dots[((y / 600.0 * h) as usize * w as usize + (x / 400.0 * w) as usize) * step];
+        assert!((35..235).step_by(5).all(|x| (75..120).step_by(3).all(|y| at(f64::from(x), f64::from(y)) == 0)), "{name}");
+        assert_eq!(at(390.0, 590.0), 255, "{name}");
+        // Its text is kept as dots.
+        if matches!(name, "mask" | "font") {
+            assert!((40..100).any(|x| (285..300).any(|y| at(f64::from(x), f64::from(y)) < 100)), "{name}: the rest is gone");
+        }
+    }
+}
+
+/// The same objects with a new table.
+fn moved(bytes: Vec<u8>) -> Vec<u8> {
+    let (mut parts, mut at) = (Vec::new(), 0);
+    let find = |from: usize, what: &[u8]| bytes[from..].windows(what.len()).position(|w| w == what).map(|p| p + from);
+    while let Some(from) = find(at, b" 0 obj\n") {
+        let to = find(from, b"\nendobj\n").unwrap();
+        parts.push(bytes[from + 7..to].to_vec());
+        at = to;
+    }
+    file(&parts, "")
+}
+
+#[test]
+fn undo_brings_it_back_until_it_is_saved() {
+    let d = open("cut-undo.pdf", &drawn(&["BT /F 20 Tf 40 500 Td (Zebra stays) Tj ET"], "", "", "", &[]));
+    let area = [38.0, 80.0, 98.0, 106.0];
+    cut(&d, &[area]);
+    assert!(!words(&d, 0).contains("Zebra"));
+    step(&d, true);
+    assert!(words(&d, 0).contains("Zebra stays"));
+    step(&d, false);
+    assert!(!words(&d, 0).contains("Zebra") && words(&d, 0).contains("stays"));
+    let path = testing::folder().join("cut-undo-saved.pdf");
+    d.ask(Req::Save { id: d.id, path: path.clone(), over: false });
+    let all = d.until(|r| matches!(r, Resp::JobDone));
+    assert!(all.iter().any(|r| matches!(r, Resp::Final { .. })) && failure(&all).is_none());
+    // There is nothing to undo any more, also not in memory.
+    let id = d.id;
+    assert_eq!(pages::call(move |w| (w.docs[&id].undo.len(), w.docs[&id].redo.len())), Ok((0, 0)));
+    step(&d, true);
+    assert!(!words(&d, 0).contains("Zebra"));
+    // Undone before it is saved, there was no redaction.
+    drop(d);
+    let d = open("cut-undo-2.pdf", &drawn(&["BT /F 20 Tf 40 500 Td (Zebra stays) Tj ET"], "", "", "", &[]));
+    cut(&d, &[area]);
+    step(&d, true);
+    d.ask(Req::Save { id: d.id, path, over: false });
+    assert!(!d.until(|r| matches!(r, Resp::JobDone)).iter().any(|r| matches!(r, Resp::Final { .. })));
+}
+
+/// It can't be cut without its password, and what is cut opens without one: the question before says so.
+#[test]
+fn a_file_with_a_password_is_cut_and_opens_without_it() {
+    let file = testing::folder().join("cut-locked.pdf");
+    std::fs::write(&file, include_bytes!("test-files/locked.pdf")).unwrap();
+    let d = Desk::open(&testing::file("beside-cut-locked.pdf", &[testing::Page::Text("open")], false, 0));
+    let (id, _) = pages::open(&file, Some("paper boat".into())).unwrap();
+    let said = |id| pages::text(id, 0).unwrap().chars.iter().collect::<String>();
+    assert_eq!(said(id).trim(), "page 1");
+    pages::edit(id, Edit::Redact { marks: vec![(0, [38.0, 78.0, 86.0, 106.0])] }, None).unwrap();
+    assert_eq!(said(id).trim(), "1");
+    // Undone, it is locked as before, and cut again it isn't.
+    pages::history(id, true).unwrap();
+    assert!(said(id).contains("page") && !pages::bytes(id).unwrap().1);
+    pages::history(id, false).unwrap();
+    assert!(!said(id).contains("page") && pages::bytes(id).unwrap().1);
+    // Saved over the locked one.
+    d.ask(Req::Save { id, path: file.clone(), over: false });
+    let all = d.until(|r| matches!(r, Resp::JobDone));
+    assert!(failure(&all).is_none() && all.iter().any(|r| matches!(r, Resp::Final { .. })));
+    pages::close(id);
+    let bytes = std::fs::read(&file).unwrap();
+    assert!(!bytes.windows(8).any(|w| w == b"/Encrypt"));
+    let (id, sheets) = pages::open(&file, None).unwrap();
+    assert_eq!((said(id).trim(), sheets.sizes.len()), ("1", 3));
+    // The other pages say it too, and weren't marked.
+    assert!(pages::text(id, 1).unwrap().chars.iter().collect::<String>().contains("page 2"));
+    pages::close(id);
+}
+
+#[test]
+fn a_turned_and_cropped_page_is_cut_where_it_was_marked() {
+    for turn in [0, 90, 180, 270] {
+        let page = format!("/Rotate {turn}/CropBox[20 30 390 580]");
+        let d = open("cut-turned.pdf", &drawn(&["BT /F 20 Tf 40 500 Td (Zebra stays) Tj ET"], "", &page, "", &[]));
+        let id = d.id;
+        // Where the first five letters are, as the window has it.
+        let areas = pages::call(move |w| crate::render::line_rects(&w.text(id, 0).unwrap().boxes[..5])).unwrap();
+        assert!(!pictures(&cut(&d, &areas)), "{turn}");
+        let now = words(&d, 0);
+        assert!(now.contains("stays") && !now.contains("Zebra"), "{turn}: {now:?}");
+        proof(&d, "cut-turned-saved.pdf", &["Zebra", "Zebr", "ebra"], &["stays"]);
+    }
+}
+
+#[test]
+fn wide_and_upright_fonts_are_counted_right() {
+    // Two bytes a letter, letters of their own width, and one that says its codes itself.
+    let own = b"begincmap 1 begincodespacerange <00> <7F> endcodespacerange 1 begincodespacerange <8000> <FFFF> endcodespacerange 1 begincidrange <20> <7E> 1 endcidrange endcmap";
+    let head = |codes: &str| format!("<</Type/Font/Subtype/Type0/BaseFont/Some/Encoding {codes}/DescendantFonts[7 0 R]>>");
+    let more = [
+        thing(&head("/Identity-H")),
+        thing("<</Type/Font/Subtype/CIDFontType2/BaseFont/Some/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 500/W[1[1000 250] 5 6 2000]>>"),
+        thing(&head("9 0 R")),
+        stream("/Type/CMap/CMapName/Own", own),
+    ];
+    let f = File::read(drawn(&["n"], "", "", "", &more)).unwrap();
+    let mut w = Work { f, widths: &|_| None, doomed: HashSet::new(), gone: HashSet::new(), hit: HashMap::new(), fonts: HashMap::new(), marks: Vec::new(), numbers: HashSet::new(), told: Vec::new() };
+    let on = |f: &Font, s: &[u8]| f.letters(s).unwrap().iter().map(|l| (l.bytes, l.on)).collect::<Vec<_>>();
+    let f = w.font_of(&Obj::Ref(6)).unwrap();
+    assert_eq!(on(&f, &[0, 1, 0, 2, 0, 3, 0, 5, 0, 6]), [(2, 1.0), (2, 0.25), (2, 0.5), (2, 2.0), (2, 2.0)]);
+    assert!(f.letters(&[0]).is_err());
+    let f = w.font_of(&Obj::Ref(8)).unwrap();
+    // A space is letter 1 and "!" letter 2 here.
+    assert_eq!(on(&f, b" !\"\x80\x01"), [(1, 1.0), (1, 0.25), (1, 0.5), (2, 0.5)]);
+    assert!(f.letters(&[0x7F, 0x80]).is_err());
+}
+
+#[test]
+fn damaged_and_strange_files_change_nothing() {
+    // A page tree in a circle can't come from PDFium, and older parts of a file can't either.
+    assert_eq!(redact(b"no file".to_vec(), &BTreeMap::new(), &BTreeMap::new(), &[], &|_| None), Err(Fail::Refused("not read")));
+    let good = drawn(&["n"], "", "", "", &[]);
+    for cut in (0..good.len()).step_by(7) {
+        // None of these may panic.
+        let _ = redact(good[..cut].to_vec(), &BTreeMap::from([(0, vec![[0.0, 0.0, 10.0, 10.0]])]), &BTreeMap::new(), &[], &|_| None);
+        let mut bad = good.clone();
+        bad[cut] = bad[cut].wrapping_add(13);
+        let _ = redact(bad, &BTreeMap::from([(0, vec![[0.0, 0.0, 10.0, 10.0]])]), &BTreeMap::new(), &[], &|_| None);
+    }
+}

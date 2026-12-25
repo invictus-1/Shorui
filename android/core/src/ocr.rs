@@ -49,4 +49,6 @@ pub fn cache_load(_: &str, _: Kind) -> Vec<(u32, Recognised)> {
 
 pub fn cache_store(_: &str, _: Kind, _: u32, _: &Recognised) {}
 
+pub fn cache_forget(_: &str) {}
+
 pub fn cache_trim() {}
