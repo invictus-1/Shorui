@@ -40,7 +40,7 @@ pub enum Fail {
 pub type Widths<'a> = &'a dyn Fn(&str) -> Option<Vec<f64>>;
 
 /// `file`: as PDFium writes it. `marks`: for each page. `pictures`: of pages that need one. `said`: the words under the
-/// marks, to be looked for in the file's title and bookmarks.
+/// marks, to be looked for in the file's title, its bookmarks, links and descriptions.
 pub fn redact(file: Vec<u8>, marks: &BTreeMap<usize, Vec<Mark>>, pictures: &BTreeMap<usize, Picture>, said: &[String], widths: Widths) -> Result<Vec<u8>, Fail> {
     let file = File::read(file).ok_or(Fail::Refused("not read"))?;
     let pages = file.pages().ok_or(Fail::Refused("no pages"))?;
@@ -78,7 +78,9 @@ pub fn redact(file: Vec<u8>, marks: &BTreeMap<usize, Vec<Mark>>, pictures: &BTre
     w.let_go(&pages)?;
     w.descriptions()?;
     let said = [said, &w.told].concat();
+    let said = Said::new(&said);
     w.titles(&said);
+    w.elsewhere(&said);
     w.leave_out(&pages);
     w.forget_gone();
     let out = w.f.write();
@@ -200,6 +202,9 @@ enum Codes {
     Own(Vec<(usize, u32, u32)>, Vec<(u32, u32, u32)>),
 }
 
+/// Notes that hold something of their own to open or to play.
+const MEDIA: [&str; 6] = ["FileAttachment", "Sound", "Movie", "Screen", "RichMedia", "3D"];
+
 /// Stands in for a font that is gone, where a page still names it.
 fn any_font() -> Obj {
     let mut d = Dict::default();
@@ -297,13 +302,14 @@ struct Shape {
 }
 
 /// A stretch the page marks as belonging together: where its beginning was written, what is to stand there if something
-/// in it goes, its number, and whether something went.
+/// in it goes, its number, whether something went, and whether nothing at all is drawn in it.
 struct Stretch {
     from: usize,
     to: usize,
     new: Option<Vec<u8>>,
     number: Option<i64>,
     cut: bool,
+    empty: bool,
     text: Option<String>,
 }
 
@@ -597,6 +603,14 @@ impl Work<'_> {
             let args_now = std::mem::take(&mut args);
             let a = &args_now;
             const BAD: &str = "a command without its numbers";
+            let letters = |o: &Obj| matches!(o, Obj::Str(s) if !s.is_empty()) || o.arr().is_some_and(|a| a.iter().any(|o| matches!(o, Obj::Str(s) if !s.is_empty())));
+            if match op.as_slice() {
+                b"Tj" | b"TJ" | b"'" | b"\"" => a.last().is_some_and(letters),
+                b"Do" | b"sh" | b"BI" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" => true,
+                _ => false,
+            } {
+                open.iter().flatten().for_each(|k| stretches[*k].empty = false);
+            }
             // Paths first: they are kept back until it is said what becomes of them.
             match op.as_slice() {
                 b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" => {
@@ -806,7 +820,7 @@ impl Work<'_> {
                 }
                 b"BDC" | b"BMC" => {
                     let start = out.len();
-                    let mut st = Stretch { from: start, to: start, new: None, number: None, cut: false, text: None };
+                    let mut st = Stretch { from: start, to: start, new: None, number: None, cut: false, empty: true, text: None };
                     let about = match a.last() {
                         Some(Obj::Dict(d)) if op == b"BDC" => Some(d.clone()),
                         Some(Obj::Name(n)) if op == b"BDC" => std::str::from_utf8(n).ok().and_then(|n| self.f.dict(self.f.dict(&names, "Properties")?, n)).cloned(),
@@ -925,6 +939,10 @@ impl Work<'_> {
         }
         open.iter().for_each(|_| out.extend(b"EMC\n"));
         before.iter().for_each(|_| out.extend(b"Q\n"));
+        // Some programs write the words apart from the drawing that shows them: nobody would see that they are still there.
+        for st in stretches.iter_mut().filter(|s| changed && s.empty && !s.cut && s.new.is_some()) {
+            (st.cut, st.text) = (true, None);
+        }
         // What describes a stretch goes where something of it went. From the end, so the places stay right.
         for st in stretches.iter().rev().filter(|s| s.cut) {
             if let Some(n) = st.number {
@@ -1293,12 +1311,12 @@ impl Work<'_> {
         Ok(())
     }
 
-    /// Files inside of the file, sounds and scripts, wherever they are: nobody sees what they hold, and it may be what
+    /// Files inside of the file, films, sounds, models and scripts, wherever they are: nobody sees what they hold, and it may be what
     /// was cut.
     fn leave_out(&mut self, pages: &[u32]) {
         for page in pages {
             let list = self.f.all.get(page).and_then(Obj::dict).and_then(|d| self.f.get(d, "Annots")).and_then(Obj::arr).unwrap_or(&[]).to_vec();
-            let holds = |o: &Obj| self.f.follow(o).dict().is_some_and(|d| d.is("Subtype", "FileAttachment") || d.is("Subtype", "Sound"));
+            let holds = |o: &Obj| self.f.follow(o).dict().is_some_and(|d| MEDIA.iter().any(|k| d.is("Subtype", k)));
             if !list.iter().any(holds) {
                 continue;
             }
@@ -1321,14 +1339,16 @@ impl Work<'_> {
         // A file that is only a folder for others says so here.
         d.remove("Collection");
         if let Some(mut names) = self.f.dict(&d, "Names").cloned() {
-            names.strip(&["EmbeddedFiles", "JavaScript"]);
+            names.strip(&["EmbeddedFiles", "JavaScript", "Renditions", "AlternatePresentations"]);
             d.set("Names", Obj::Dict(names));
         }
         self.f.all.insert(root, Obj::Dict(d));
     }
 
+    /// A script, or what plays one of the [`MEDIA`]. A part of the text can be called like that too, but it has a parent.
     fn script(&self, o: &Obj) -> bool {
-        self.f.follow(o).dict().is_some_and(|d| d.is("S", "JavaScript") || d.get("JS").is_some() && d.is("S", "Rendition"))
+        let plays = |d: &Dict| ["Rendition", "Movie", "Sound", "GoTo3DView", "RichMediaExecute"].iter().any(|k| d.is("S", k));
+        self.f.follow(o).dict().is_some_and(|d| d.is("S", "JavaScript") || plays(d) && d.get("P").is_none())
     }
 
     /// The name of a file, perhaps with the file itself.
@@ -1594,24 +1614,19 @@ impl Work<'_> {
     }
 
     /// The file's title and its bookmarks may say the same words. Where they do, they are taken out there too.
-    fn titles(&mut self, said: &[String]) {
-        let said: Vec<String> = said.iter().map(|s| plain(s)).filter(|s| s.chars().count() >= 3).collect();
-        if said.is_empty() {
+    fn titles(&mut self, said: &Said) {
+        if said.0.is_empty() {
             return;
         }
-        let same = |t: &str| {
-            let t = plain(t);
-            t.chars().count() >= 3 && said.iter().any(|s| t.contains(s.as_str()) || s.contains(&t))
-        };
         let Some(root) = self.f.dict(&self.f.trailer, "Root").cloned() else { return };
         // Of the file's details only what is written in words: dates and programs' names stay.
         if let Some(mut info) = self.f.dict(&self.f.trailer, "Info").cloned() {
-            info.0.retain(|(k, v)| matches!(k.as_slice(), b"CreationDate" | b"ModDate" | b"Producer" | b"Creator") || !matches!(self.f.follow(v), Obj::Str(s) if same(&text(s))));
+            info.0.retain(|(k, v)| matches!(k.as_slice(), b"CreationDate" | b"ModDate" | b"Producer" | b"Creator") || !matches!(self.f.follow(v), Obj::Str(s) if said.same(s)));
             let info = self.f.add(Obj::Dict(info));
             self.f.trailer.set("Info", Obj::Ref(info));
         }
         if let Some(o) = self.f.get(&root, "Metadata")
-            && self.f.plain(o).is_none_or(|b| { let t = plain(&String::from_utf8_lossy(&b)); said.iter().any(|s| t.contains(s.as_str())) })
+            && self.f.plain(o).is_none_or(|b| said.tells(&b))
             && let Some(Obj::Ref(n)) = self.f.trailer.get("Root").cloned()
             && let Some(d) = self.f.all.get_mut(&n).and_then(Obj::dict_mut)
         {
@@ -1627,13 +1642,159 @@ impl Work<'_> {
             next.extend([d.get("First").cloned(), d.get("Next").cloned()]);
             let title = d.get("Title").cloned();
             if let Some(o) = title
-                && matches!(self.f.follow(&o), Obj::Str(s) if same(&text(s)))
+                && matches!(self.f.follow(&o), Obj::Str(s) if said.same(s))
                 && let Some(d) = self.f.all.get_mut(&n).and_then(Obj::dict_mut)
             {
                 d.set("Title", Obj::Str(b"---".to_vec()));
             }
         }
     }
+
+    /// What nobody sees can say the same words anywhere in the file: where a link goes, the name of the place it jumps
+    /// to, what a picture is called for screen readers, the name of a field.
+    fn elsewhere(&mut self, said: &Said) {
+        let Some(Obj::Ref(root)) = self.f.trailer.get("Root").cloned() else { return };
+        let Some(mut d) = self.f.all.get(&root).and_then(Obj::dict).cloned() else { return };
+        if said.0.is_empty() {
+            return;
+        }
+        // Places with a name that tells: the links to them get the place itself.
+        let mut places = HashMap::new();
+        let place = |o: &Obj| match self.f.follow(o) {
+            Obj::Dict(d) => self.f.get(d, "D").cloned().unwrap_or(Obj::Null),
+            o => o.clone(),
+        };
+        if let Some(mut named) = self.f.dict(&d, "Dests").cloned() {
+            named.0.retain(|(k, o)| !said.tells(k) || places.insert(k.clone(), place(o)).is_some());
+            d.set("Dests", Obj::Dict(named));
+        }
+        if let Some(mut names) = self.f.dict(&d, "Names").cloned()
+            && let Some(tree) = names.get("Dests").cloned()
+        {
+            let (mut all, mut next, mut seen) = (Vec::new(), vec![tree], HashSet::new());
+            while let Some(o) = next.pop() {
+                if matches!(o, Obj::Ref(n) if !seen.insert(n)) {
+                    continue;
+                }
+                let Some(d) = self.f.follow(&o).dict() else { continue };
+                next.extend(self.f.get(d, "Kids").and_then(Obj::arr).unwrap_or(&[]).iter().rev().cloned());
+                for pair in self.f.get(d, "Names").and_then(Obj::arr).unwrap_or(&[]).chunks_exact(2) {
+                    let Obj::Str(name) = self.f.follow(&pair[0]) else { continue };
+                    if said.tells(name) {
+                        places.insert(name.clone(), place(&pair[1]));
+                    } else {
+                        all.extend([Obj::Str(name.clone()), pair[1].clone()]);
+                    }
+                }
+            }
+            if !places.is_empty() {
+                names.set("Dests", Obj::Dict(Dict(vec![(b"Names".to_vec(), Obj::Arr(all))])));
+                d.set("Names", Obj::Dict(names));
+            }
+        }
+        self.f.all.insert(root, Obj::Dict(d));
+        let numbers: Vec<u32> = self.f.all.keys().copied().collect();
+        for n in numbers {
+            let new = self.hushed(&self.f.all[&n], n, said, &places, 0);
+            self.f.all.insert(n, new);
+        }
+    }
+
+    fn hushed(&self, o: &Obj, n: u32, said: &Said, places: &HashMap<Vec<u8>, Obj>, deep: usize) -> Obj {
+        if deep > DEEP {
+            return o.clone();
+        }
+        let dict = |d: &Dict| {
+            let part = d.get("S").is_some() && d.get("P").is_some();
+            let note = d.get("Subtype").is_some() && d.get("Rect").is_some() && !d.is("Subtype", "Widget");
+            let jump = d.is("S", "GoTo");
+            let one = |(k, v): &(Vec<u8>, Obj)| {
+                let is = self.f.follow(v);
+                let same = matches!(is, Obj::Str(s) if said.same(s));
+                let new = match k.as_slice() {
+                    b"ActualText" | b"Alt" | b"E" | b"TU" | b"TM" | b"Phoneme" | b"Summary" | b"Desc" if same => return None,
+                    b"Contents" if same && d.is("Subtype", "Link") => return None,
+                    b"T" if same && (part || note) => return None,
+                    // A field needs a name of its own.
+                    b"T" if same => Obj::Str(format!("Field {n}").into_bytes()),
+                    b"Name" if same && d.is("Type", "OCG") => Obj::Str(b"---".to_vec()),
+                    b"A" | b"PA" if is.dict().is_some_and(|a| a.get("S").is_some() && !a.is("S", "GoTo")) && self.told(is, said, 0) => return None,
+                    b"Dest" | b"D" if k == b"Dest" || jump => match is {
+                        Obj::Str(name) | Obj::Name(name) if places.contains_key(name) => match &places[name] {
+                            Obj::Null => return None,
+                            o => o.clone(),
+                        },
+                        _ => v.clone(),
+                    },
+                    _ => self.hushed(v, n, said, places, deep + 1),
+                };
+                Some((k.clone(), new))
+            };
+            Dict(d.0.iter().filter_map(one).collect())
+        };
+        match o {
+            Obj::Arr(a) => Obj::Arr(a.iter().map(|o| self.hushed(o, n, said, places, deep + 1)).collect()),
+            Obj::Dict(d) => Obj::Dict(dict(d)),
+            Obj::Stream(d, data) => Obj::Stream(dict(d), data.clone()),
+            o => o.clone(),
+        }
+    }
+
+    /// Whether an action has the words in an address or a file's name, also in what follows it.
+    fn told(&self, o: &Obj, said: &Said, deep: usize) -> bool {
+        deep < 20
+            && match self.f.follow(o) {
+                Obj::Str(s) => said.tells(s),
+                Obj::Arr(a) => a.iter().any(|o| self.told(o, said, deep + 1)),
+                // Not the whole page an action may point to.
+                Obj::Dict(d) if d.get("Parent").is_none() && d.get("P").is_none() => d.0.iter().any(|(_, o)| self.told(o, said, deep + 1)),
+                _ => false,
+            }
+    }
+}
+
+/// The words that were cut: as they are, and only their letters and numbers.
+struct Said(Vec<(String, String)>);
+
+impl Said {
+    fn new(said: &[String]) -> Said {
+        // Two letters are part of many words, but a whole name in Chinese, Japanese and Korean.
+        let long = |s: &str| s.chars().count() >= 3 || s.chars().count() == 2 && s.chars().all(|c| c >= '\u{2E80}');
+        Said(said.iter().map(|s| (plain(s), close(s))).filter(|(_, s)| long(s)).collect())
+    }
+
+    /// Says one of them, or is a part of one.
+    fn same(&self, s: &[u8]) -> bool {
+        let t = plain(&text(s));
+        self.tells(s) || t.chars().count() >= 3 && self.0.iter().any(|(s, _)| s.contains(&t))
+    }
+
+    /// Says one of them, also written as in an address: "anna-schmidt", "%D0%97".
+    fn tells(&self, s: &[u8]) -> bool {
+        let hex = |c: u8| (c as char).to_digit(16).map(|n| n as u8);
+        let (mut open, mut k) = (Vec::with_capacity(s.len()), 0);
+        while k < s.len() {
+            match s[k..] {
+                [b'%', a, b, ..] if let (Some(a), Some(b)) = (hex(a), hex(b)) => {
+                    open.push(a << 4 | b);
+                    k += 3;
+                }
+                _ => {
+                    open.push(s[k]);
+                    k += 1;
+                }
+            }
+        }
+        [text(s), String::from_utf8_lossy(s).into_owned(), String::from_utf8_lossy(&open).into_owned()].iter().any(|t| {
+            let t = close(t);
+            self.0.iter().any(|(_, s)| t.contains(s.as_str()))
+        })
+    }
+}
+
+/// Only letters and numbers, small.
+fn close(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
 /// Small letters, with one space where there are more.

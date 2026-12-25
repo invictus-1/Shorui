@@ -1790,21 +1790,19 @@ impl Worker {
             }
             Req::OcrEngine(kind) => {
                 // Also when it is the same one: it may have been installed only now, after another had to stand in.
-                {
-                    self.ocr_kind = kind;
-                    self.ocr_old = self.ocr_busy;
-                    let _ = self.ocr_tx.send(ocr::Msg::Use(kind));
-                    // Everything read by the old engine goes; pages are read again on demand.
-                    for d in self.docs.values_mut() {
-                        d.ocr.clear();
-                        d.forget_letters();
-                        d.cache_loaded = false;
-                    }
-                    self.texts.clear();
-                    self.ocr_queue.clear();
-                    self.text_waiters.clear();
-                    self.copying = None;
+                self.ocr_kind = kind;
+                self.ocr_old = self.ocr_busy;
+                let _ = self.ocr_tx.send(ocr::Msg::Use(kind));
+                // Everything read by the old engine goes; pages are read again on demand.
+                for d in self.docs.values_mut() {
+                    d.ocr.clear();
+                    d.forget_letters();
+                    d.cache_loaded = false;
                 }
+                self.texts.clear();
+                self.ocr_queue.clear();
+                self.text_waiters.clear();
+                self.copying = None;
             }
             // Taken by the loop.
             Req::Tile { .. } | Req::Thumb { .. } | Req::Text { .. } | Req::Search { .. } | Req::Ocr { .. } | Req::CoverFile { .. } | Req::Cropped { .. } => {}
@@ -3413,6 +3411,7 @@ pub mod tests {
         let kind = Kind::from_key("korean").unwrap();
         let kept = || ocr::cache_load(&ocr::file_key(&file).unwrap(), kind).len();
         let d = Desk::open(&file);
+        d.turn.2.ocr.store(true, Ordering::Relaxed);
         d.ask(Req::OcrEngine(kind));
         let read = |text: &str, stand_in| {
             let result = Some((text.chars().collect(), vec![[0.0, 0.0, 5.0, 5.0]; text.len()]));
@@ -3423,11 +3422,14 @@ pub mod tests {
             d.until(|r| matches!(r, Resp::Copied(_))).into_iter().find_map(|r| if let Resp::Copied(t) = r { Some(t) } else { None }).unwrap()
         };
         read("old", true);
-        assert_eq!((copied().as_str(), kept()), ("old", 0));
+        let first = (copied(), kept());
         d.ask(Req::OcrEngine(kind));
         read("new", false);
-        assert_eq!((copied().as_str(), kept()), ("new", 1));
+        let then = (copied(), kept());
+        // (The other tests want it as it was, also if this one fails.)
         d.ask(Req::OcrEngine(Kind::Windows));
+        d.turn.2.ocr.store(false, Ordering::Relaxed);
+        assert_eq!((first, then), (("old".into(), 0), ("new".into(), 1)));
     }
 
     #[test]
