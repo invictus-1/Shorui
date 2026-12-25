@@ -15,6 +15,7 @@ pub fn show(ui: &mut Ui, d: &mut DocView, width: f32, actions: &mut Vec<Action>)
     let row_height = if d.outline.iter().any(|o| o.page.is_some()) { ROW } else { 26.0 };
     egui::ScrollArea::vertical().id_salt(("outline", d.id)).auto_shrink(false).show_rows(ui, row_height, d.outline.len(), |ui, range| {
         ui.spacing_mut().item_spacing.y = 0.0;
+        voice::list(ui, tr("Outline||tab: the contents of the PDF"), d.outline.len());
         for i in range {
             let item = &d.outline[i];
             let (rect, resp) = ui.allocate_exact_size(vec2(width, row_height), Sense::click());
@@ -59,10 +60,17 @@ pub fn show(ui: &mut Ui, d: &mut DocView, width: f32, actions: &mut Vec<Action>)
                     ui.painter().galley(pos2(x, row.center().y - high / 2.0), title, color);
                 }
             }
+            // A heading may be what is being cut out.
+            let place = page.map(|p| fill("Page {n}", &[("n", &(p + 1))]));
+            let name = [Some(item.title.clone()).filter(|_| !d.cutting), place].into_iter().flatten().collect::<Vec<_>>().join(", ");
+            voice::row(ui, &resp, i, reading == Some(i), &name);
+            voice::ring(ui, &resp, row, RADIUS_MD);
             if resp.clicked() {
                 actions.extend(item.page.map(Action::GoTo));
             }
-            resp.on_hover_text(&item.title);
+            if !d.cutting {
+                resp.on_hover_text(&item.title);
+            }
         }
     });
 }

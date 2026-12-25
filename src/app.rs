@@ -31,6 +31,7 @@ use crate::{
     shutdown, single,
     theme::{self, Icon, *},
     updates::{self, Update},
+    voice,
     words::{self, count, fill, key, tr},
 };
 
@@ -216,6 +217,16 @@ struct DocView {
     whole: bool,
     /// The page OCR is reading while the search waits for it.
     search_reading: Option<u32>,
+
+    /// Something is being cut out of the pages, or cut out again. Until the worker has answered, what the pages said
+    /// before is still kept here, and a screen reader is told none of it.
+    cutting: bool,
+    /// What stands for the current page in the window, for the keyboard and for a reader.
+    read: Option<Id>,
+    /// Where that page is, and how large.
+    read_at: Option<(Rect, f32)>,
+    /// Since when its text is waited for.
+    read_since: f64,
 }
 
 impl DocView {
@@ -298,6 +309,10 @@ impl DocView {
             case: false,
             whole: false,
             search_reading: None,
+            cutting: false,
+            read: None,
+            read_at: None,
+            read_since: 0.0,
         }
     }
 
@@ -752,6 +767,38 @@ fn char_at(text: &PageText, p: Vec2, snap: bool) -> Option<u32> {
     best.map(|(_, i)| i as u32)
 }
 
+/// What a link is called: the words it is on, or where it goes.
+fn link_name(text: &PageText, area: &[f32; 4], link: &Link) -> String {
+    let on = |b: &[f32; 4]| b[2] > b[0] && (b[0] + b[2]) / 2.0 >= area[0] && (b[0] + b[2]) / 2.0 <= area[2] && (b[1] + b[3]) / 2.0 >= area[1] && (b[1] + b[3]) / 2.0 <= area[3];
+    let words: String = text.chars.iter().zip(&text.boxes).filter(|(_, b)| on(b)).map(|(c, _)| *c).filter(|c| !c.is_control()).collect();
+    match (words.trim(), link) {
+        ("", Link::Page(p)) => fill("Go to page {n}", &[("n", &(p + 1))]),
+        ("", Link::Uri(u)) => u.chars().take(400).collect(),
+        (words, _) => words.into(),
+    }
+}
+
+/// The lines of a page as they are on the screen, for a screen reader. `from`: its corner, `k` its size.
+fn read_lines(text: &PageText, from: egui::Pos2, k: f32) -> Vec<voice::Line> {
+    let mut all = Vec::new();
+    let mut now = voice::Line { text: Vec::new(), at: Vec::new(), area: Rect::NOTHING };
+    for (c, b) in text.chars.iter().zip(&text.boxes).map(|(c, b)| (*c, *b)).chain([('\n', [0.0; 4])]) {
+        match c {
+            '\n' => {
+                let line = std::mem::replace(&mut now, voice::Line { text: Vec::new(), at: Vec::new(), area: Rect::NOTHING });
+                if line.area.is_finite() && line.text.iter().any(|c| !c.is_whitespace()) {
+                    all.push(line);
+                }
+            }
+            // A hyphen that only splits a word at the end of a line is told as it is seen.
+            '\u{2}' | '\u{fffe}' | '\u{ffff}' | '\u{ad}' => now.add('-', b, from, k),
+            c if c.is_control() => {}
+            c => now.add(c, b, from, k),
+        }
+    }
+    all
+}
+
 /// The run of letters and digits around character `i`.
 fn word_at(text: &PageText, i: u32) -> (u32, u32) {
     let (mut a, mut b) = (i as usize, i as usize);
@@ -771,12 +818,14 @@ fn word_at(text: &PageText, i: u32) -> (u32, u32) {
 /// A small toggle button that shows text instead of an icon, for search options.
 fn text_toggle(ui: &mut Ui, text: &str, tip: &str, on: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 28.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, tip));
     let p = ui.painter();
     if on {
         p.rect_filled(rect, CornerRadius::same(RADIUS_MD), ACCENT_DEEP);
     } else if resp.hovered() {
         p.rect_filled(rect, CornerRadius::same(RADIUS_MD), BG_300);
     }
+    voice::ring(ui, &resp, rect, RADIUS_MD);
     let color = if on || resp.hovered() { INK } else { INK_MUTED };
     p.text(rect.center(), Align2::CENTER_CENTER, text, theme::label(), color);
     if text == "ab" {
@@ -788,6 +837,11 @@ fn text_toggle(ui: &mut Ui, text: &str, tip: &str, on: bool) -> egui::Response {
         );
     }
     resp.on_hover_text(tip)
+}
+
+/// The same for a screen reader.
+fn hit_name(h: &Hit) -> String {
+    format!("{}: {}{}{}", fill("Page {n}", &[("n", &(h.page + 1))]), h.before, h.matched, h.after)
 }
 
 /// A search result's text: a little before the match, the match picked out, a little after.
@@ -817,8 +871,8 @@ fn elided(ui: &Ui, text: &str, font: egui::FontId, color: Color32, width: f32) -
 }
 
 /// The page's right-click menu.
-fn page_menu(d: &DocView, resp: &egui::Response, settings: &Settings, drawing: bool, sidebar: bool, actions: &mut Vec<Action>) {
-    menu::show(resp, 256.0, true, |m| {
+fn page_menu(d: &DocView, resp: &egui::Response, key: bool, settings: &Settings, drawing: bool, sidebar: bool, actions: &mut Vec<Action>) {
+    menu::show_by(resp, key, 256.0, true, |m| {
         let at = d.menu_at.filter(|(page, _)| *page < d.n());
         let text = at.and_then(|(page, _)| d.texts.get(&page));
         let inside = |r: &[f32; 4]| at.is_some_and(|(_, at)| at.x >= r[0] && at.x <= r[2] && at.y >= r[1] && at.y <= r[3]);
@@ -1397,6 +1451,7 @@ impl App {
         theme::apply(&cc.egui_ctx);
         let copied = Arc::new(Copied::default());
         cc.egui_ctx.add_plugin(ForWindows(copied.clone()));
+        cc.egui_ctx.add_plugin(voice::Voice::default());
         let themed = t0.elapsed();
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let mut settings = Settings::load();
@@ -1930,7 +1985,9 @@ impl App {
         books.place(frame, [at(rect.min.x), at(rect.min.y), at(rect.width()), at(rect.height())], !covered);
         if books.failed {
             let galley = ui.painter().layout(tr("Books need Microsoft's WebView2, which is missing on this PC.").into(), theme::body(), INK, (rect.width() - 2.0 * MARGIN).max(80.0));
-            ui.painter().galley(rect.center() - vec2(galley.size().x / 2.0, 12.0 + galley.size().y), galley, INK);
+            let at = rect.center() - vec2(galley.size().x / 2.0, 12.0 + galley.size().y);
+            voice::alarm(ui, Rect::from_min_size(at, galley.size()), galley.text());
+            ui.painter().galley(at, galley, INK);
             let button = Rect::from_center_size(rect.center() + vec2(0.0, 20.0), vec2(140.0, 32.0));
             if ui.put(button, egui::Button::new(RichText::new(tr("Get WebView2")).font(theme::label()))).clicked() {
                 settings::open_url("https://developer.microsoft.com/microsoft-edge/webview2/consumer/");
@@ -2313,6 +2370,7 @@ impl App {
                     if let Some(d) = self.doc_by_id(id) {
                         d.waiting = d.waiting.saturating_sub(1);
                         if d.waiting == 0 {
+                            d.cutting = false;
                             d.drawing.settled();
                         }
                     }
@@ -2377,7 +2435,9 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
-        let typing = ctx.memory(|m| m.focused().is_some());
+        // With the keyboard on the page, its keys are for the page.
+        let page = self.docs.get(self.active).and_then(|d| d.read);
+        let typing = ctx.memory(|m| m.focused().is_some_and(|f| Some(f) != page));
         let modal = self.confirm.is_some() || self.password_prompt.is_some() || self.settings_open || self.note_prompt.is_some() || self.converter.open;
         if modal {
             return;
@@ -2816,6 +2876,9 @@ impl App {
                 Action::Redo => {
                     if let Some(id) = self.docs.get(self.active).map(|d| d.id) {
                         self.change(id, Req::Redo { id });
+                        // It may be words that are cut out again.
+                        self.docs[self.active].cutting = true;
+                        ctx.request_discard("what is cut out isn't told");
                     }
                 }
                 Action::Print => {
@@ -3106,12 +3169,11 @@ impl App {
     fn tab_bar(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = SPACE_1;
-            if theme::icon_button(ui, Icon::Sidebar, &with_key(tr("Thumbnails"), "Ctrl+B"), true, self.sidebar && !self.docs.is_empty() && !self.books_open)
-                .clicked()
+            if theme::toggle_button(ui, Icon::Sidebar, &with_key(tr("Thumbnails"), "Ctrl+B"), self.sidebar && !self.docs.is_empty() && !self.books_open).clicked()
             {
                 actions.push(if self.books_open { Action::Books(false) } else { Action::ToggleSidebar });
             }
-            if theme::icon_button(ui, Icon::Book, &with_key(tr("Books"), "Ctrl+Shift+B"), true, self.books_open).clicked() {
+            if theme::toggle_button(ui, Icon::Book, &with_key(tr("Books"), "Ctrl+Shift+B"), self.books_open).clicked() {
                 actions.push(Action::Books(!self.books_open));
             }
             let n = self.docs.len().max(1) as f32;
@@ -3121,6 +3183,8 @@ impl App {
                 let (rect, resp) = ui.allocate_exact_size(vec2(tab_w, 30.0), Sense::click());
                 let active = i == self.active && !self.books_open;
                 let hovered = resp.hovered();
+                let name = if d.unsaved() { fill("{title} (edited)", &[("title", &d.title)]) } else { d.title.clone() };
+                voice::tab(ui, &resp, active, &name);
                 let p = ui.painter();
                 let r = CornerRadius::same(RADIUS_MD);
                 if active {
@@ -3138,8 +3202,11 @@ impl App {
                     if active || hovered { INK } else { INK_MUTED },
                 );
                 let close = ui.interact(close_rect, Id::unique(("tab-close", d.id)), Sense::click());
+                close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {}", tr("Close"), d.title)));
+                voice::ring(ui, &resp, rect, RADIUS_MD);
+                voice::ring(ui, &close, close_rect, RADIUS_SM);
                 let p = ui.painter();
-                if close.hovered() {
+                if close.hovered() || close.has_focus() {
                     p.rect_filled(close_rect, CornerRadius::same(RADIUS_SM), if active { ACCENT } else { LINE });
                     theme::paint_icon(p, close_rect.center(), Icon::Close, INK);
                 } else if d.unsaved() {
@@ -3259,7 +3326,8 @@ impl App {
                     .desired_width(44.0)
                     .font(theme::readout())
                     .align(Align2::RIGHT_CENTER),
-            );
+            )
+            .accessible_name(fill("Page {n} of {all}", &[("n", &(d.current + 1)), ("all", &d.n())]));
             if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 if let Ok(p) = d.page_field.trim().parse::<u32>() {
                     actions.push(Action::GoTo(p.saturating_sub(1)));
@@ -3281,6 +3349,8 @@ impl App {
                 }
                 let pct = d.zoom * 100.0;
                 let text = if pct < 100.0 { format!("{pct:.0}%") } else { format!("{:.0}%", pct.round()) };
+                zresp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} {text}", tr("Zoom"))));
+                voice::ring(ui, &zresp, zr, RADIUS_MD);
                 ui.painter().text(zr.center(), Align2::CENTER_CENTER, text, theme::readout(), INK);
                 egui::Popup::menu(&zresp).show(|ui| {
                     ui.set_min_width(150.0);
@@ -3300,19 +3370,19 @@ impl App {
                 if theme::icon_button(ui, Icon::Plus, &with_key(tr("Zoom in"), "Ctrl++"), d.zoom < MAX_ZOOM, false).clicked() {
                     actions.push(Action::ZoomStep(1));
                 }
-                if theme::icon_button(ui, Icon::FitWidth, &with_key(tr("Fit width"), "Ctrl+1"), true, d.fit == Fit::Width).clicked() {
+                if theme::toggle_button(ui, Icon::FitWidth, &with_key(tr("Fit width"), "Ctrl+1"), d.fit == Fit::Width).clicked() {
                     actions.push(Action::Fit(if d.fit == Fit::Width { Fit::None } else { Fit::Width }));
                 }
-                if theme::icon_button(ui, Icon::FitPage, &with_key(tr("Fit page"), "Ctrl+2"), true, d.fit == Fit::Page).clicked() {
+                if theme::toggle_button(ui, Icon::FitPage, &with_key(tr("Fit page"), "Ctrl+2"), d.fit == Fit::Page).clicked() {
                     actions.push(Action::Fit(if d.fit == Fit::Page { Fit::None } else { Fit::Page }));
                 }
-                if theme::icon_button(ui, Icon::TwoPage, &with_key(tr("Two pages side by side"), "Ctrl+3"), true, d.two_page).clicked() {
+                if theme::toggle_button(ui, Icon::TwoPage, &with_key(tr("Two pages side by side"), "Ctrl+3"), d.two_page).clicked() {
                     actions.push(Action::TwoPage);
                 }
-                if theme::icon_button(ui, Icon::Moon, &with_key(tr("Night reading"), "N"), true, night).clicked() {
+                if theme::toggle_button(ui, Icon::Moon, &with_key(tr("Night reading"), "N"), night).clicked() {
                     actions.push(Action::ToggleNight);
                 }
-                if theme::icon_button(ui, Icon::Aloud, &with_key(tr("Read aloud"), "Ctrl+Shift+U"), true, aloud).clicked() {
+                if theme::toggle_button(ui, Icon::Aloud, &with_key(tr("Read aloud"), "Ctrl+Shift+U"), aloud).clicked() {
                     actions.push(Action::Aloud(if aloud { Ask::Stop } else { Ask::Start }));
                 }
                 if theme::icon_button(ui, Icon::Present, &with_key(tr("Present||show the pages as a presentation"), "F5"), true, false).clicked() {
@@ -3324,7 +3394,7 @@ impl App {
             if tools {
                 // They are about the page in view, or the chosen ones.
                 let chosen = Some(d.selected.len()).filter(|n| *n > 0);
-                if theme::icon_button(ui, Icon::Editing, &with_key(tr("Editing: rotate, crop, move, insert and delete pages"), "Ctrl+Shift+E"), true, editing).clicked() {
+                if theme::toggle_button(ui, Icon::Editing, &with_key(tr("Editing: rotate, crop, move, insert and delete pages"), "Ctrl+Shift+E"), editing).clicked() {
                     actions.push(Action::ToggleEditing);
                 }
                 if editing {
@@ -3334,10 +3404,10 @@ impl App {
                     if theme::icon_button(ui, Icon::RotateCw, &with_key(&chosen.map_or_else(|| tr("Rotate this page right").into(), |n| count("Rotate {n} selected pages right", n, &[])), "Ctrl+R"), true, false).clicked() {
                         actions.push(Action::Rotate(true, None));
                     }
-                    if theme::icon_button(ui, Icon::Crop, &with_key(tr("Crop pages"), "C"), true, d.crop.is_some()).clicked() {
+                    if theme::toggle_button(ui, Icon::Crop, &with_key(tr("Crop pages"), "C"), d.crop.is_some()).clicked() {
                         actions.push(if d.crop.is_some() { Action::CropEnd } else { Action::Crop(None) });
                     }
-                    if theme::icon_button(ui, Icon::Redact, &with_key(tr("Redact: take text and pictures out for good"), "X"), true, d.redact.is_some()).clicked() {
+                    if theme::toggle_button(ui, Icon::Redact, &with_key(tr("Redact: take text and pictures out for good"), "X"), d.redact.is_some()).clicked() {
                         actions.push(if d.redact.is_some() { Action::RedactEnd } else if d.sel.is_some() { Action::RedactText } else { Action::Redact });
                     }
                     if theme::icon_button(ui, Icon::Trash, &chosen.map_or_else(|| tr("Delete this page").into(), |n| count("Delete {n} selected pages", n, &[])), d.n() > 1, false).clicked() && d.n() > 1 {
@@ -3349,7 +3419,7 @@ impl App {
                 if theme::icon_button(ui, Icon::Highlighter, &with_key(tr("Highlight selected text"), "H"), has_sel, false).clicked() && has_sel {
                     actions.push(Action::Markup(Markup::Highlight));
                 }
-                if theme::icon_button(ui, Icon::Pen, &with_key(tr("Draw, write and change marks"), "P"), true, *pen).clicked() {
+                if theme::toggle_button(ui, Icon::Pen, &with_key(tr("Draw, write and change marks"), "P"), *pen).clicked() {
                     actions.push(Action::TogglePen);
                 }
                 sep(ui);
@@ -3365,7 +3435,8 @@ impl App {
             let width = (ui.available_width() - 300.0).clamp(64.0, 180.0);
             let field = ui.add(
                 egui::TextEdit::singleline(&mut d.query).desired_width(width).hint_text(tr("Find")).font(theme::body()),
-            );
+            )
+            .accessible_name(tr("Find"));
             if d.focus_search {
                 d.focus_search = false;
                 field.request_focus();
@@ -3407,6 +3478,11 @@ impl App {
                     None => format!("{at} / {}{more}", d.hits.len()),
                 }
             };
+            if d.search_done && !status.is_empty() {
+                // With the words around it, as the keyboard stays in the field.
+                let hit = d.active_hit.and_then(|a| d.hits.get(a)).filter(|_| !d.cutting).map(hit_name);
+                voice::notice(ui.ctx(), "search", field.rect, &hit.map_or(status.clone(), |h| format!("{status}, {h}")), false);
+            }
             ui.scope(|ui| {
                 ui.set_max_width((ui.available_width() - 128.0).max(0.0));
                 ui.add(egui::Label::new(RichText::new(status).font(theme::readout()).color(INK_MUTED)).truncate());
@@ -3456,6 +3532,7 @@ impl App {
                     let w = if tabs.len() as f32 * even >= all && all > 0.0 && need <= &even { even } else { room * need / all };
                     let on = tab == *value;
                     let (rect, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::click());
+                    voice::tab(ui, &resp, on, text);
                     if on {
                         ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_MD), ACCENT_DEEP);
                     } else if resp.hovered() {
@@ -3464,6 +3541,7 @@ impl App {
                     let color = if on || resp.hovered() { INK } else { INK_MUTED };
                     let text = elided(ui, text, theme::label(), color, w);
                     ui.painter().galley(rect.center() - text.size() / 2.0, text, color);
+                    voice::ring(ui, &resp, rect, RADIUS_MD);
                     if resp.clicked() {
                         *side_tab = *value;
                     }
@@ -3492,11 +3570,15 @@ impl App {
                 d.hits.len(),
                 |ui, range| {
                     ui.spacing_mut().item_spacing.y = 0.0;
+                    voice::list(ui, tr("Results||tab: what was found"), d.hits.len());
                     for i in range {
                         let h = &d.hits[i];
                         let (rect, resp) = ui.allocate_exact_size(vec2(width, 60.0), Sense::click());
                         let row = rect.shrink2(vec2(SPACE_1, 2.0));
                         let on = active_hit == Some(i);
+                        let name = if d.cutting { fill("Page {n}", &[("n", &(h.page + 1))]) } else { hit_name(h) };
+                        voice::row(ui, &resp, i, on, &name);
+                        voice::ring(ui, &resp, row, RADIUS_MD);
                         if on {
                             ui.painter().rect_filled(row, CornerRadius::same(RADIUS_MD), ACCENT_DEEP);
                         } else if resp.hovered() {
@@ -3541,6 +3623,7 @@ impl App {
             ui.set_height(total);
             ui.set_width(width);
             d.side_view = (vp.min.y, vp.max.y);
+            voice::list(ui, tr("Pages"), n as usize);
             let origin = ui.min_rect().min;
             let first = d.side_prefix.partition_point(|&y| y <= vp.min.y).saturating_sub(1) as u32;
             let mut i = first;
@@ -3554,6 +3637,7 @@ impl App {
                 let p = ui.painter();
                 let selected = d.selected.contains(&i);
                 let current = d.current == i;
+                voice::row(ui, &resp, i as usize, selected || current, &fill("Page {n}", &[("n", &(i + 1))]));
                 let dragged = d.drag_pages.as_ref().is_some_and(|l| l.contains(&i));
                 if selected {
                     p.rect_filled(hit, CornerRadius::same(RADIUS_MD), ACCENT_DEEP);
@@ -3584,6 +3668,7 @@ impl App {
                     theme::readout(),
                     if current || selected { INK } else { INK_MUTED },
                 );
+                voice::ring(ui, &resp, hit, RADIUS_MD);
                 if resp.clicked() {
                     d.picked = false;
                     if modifiers.command {
@@ -3610,15 +3695,16 @@ impl App {
                         Some(if selected { d.selected.iter().copied().collect() } else { vec![i] });
                 }
                 // Page actions on right-click act on the selection, or on this page.
-                if resp.secondary_clicked() {
+                let menu = resp.secondary_clicked() || voice::menu_key(&resp);
+                if menu {
                     d.picked = false;
                 }
-                if resp.secondary_clicked() && !selected {
+                if menu && !selected {
                     d.selected.clear();
                     d.selected.insert(i);
                     d.select_anchor = i;
                 }
-                if resp.secondary_clicked() && editing {
+                if menu && editing {
                     let _ = req.send(Req::Cropped { id: d.id, pages: d.targets(None) });
                 }
                 let count = d.selected.len().max(1);
@@ -3666,7 +3752,8 @@ impl App {
 
     fn empty_state(&mut self, ui: &mut Ui, rect: Rect, actions: &mut Vec<Action>) {
         if let Some(e) = &self.fatal {
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, e, theme::body(), DANGER);
+            let at = ui.painter().text(rect.center(), Align2::CENTER_CENTER, e, theme::body(), DANGER);
+            voice::alarm(ui, at, e);
             return;
         }
         // Pinned files first, then the rest, newest first; only files that still exist.
@@ -3684,22 +3771,27 @@ impl App {
         let cx = rect.center().x;
 
         let p = ui.painter();
-        p.text(pos2(cx, top + 20.0), Align2::CENTER_CENTER, tr("Drop a PDF or a book anywhere"), theme::display(), INK);
-        p.text(pos2(cx, top + 54.0), Align2::CENTER_CENTER, tr("or open one with Ctrl+O"), theme::body(), INK_MUTED);
+        let at = p.text(pos2(cx, top + 20.0), Align2::CENTER_CENTER, tr("Drop a PDF or a book anywhere"), theme::display(), INK);
+        voice::heading(ui, at, tr("Drop a PDF or a book anywhere"));
+        let at = p.text(pos2(cx, top + 54.0), Align2::CENTER_CENTER, tr("or open one with Ctrl+O"), theme::body(), INK_MUTED);
+        voice::words(ui, at, tr("or open one with Ctrl+O"));
         let need = |text: &str| p.layout_no_wrap(text.into(), theme::label(), INK).size().x + 2.0 * SPACE_4;
         let wide = need(tr("Books")).max(need(tr("Open||button"))).max(96.0);
         let button = Rect::from_center_size(pos2(cx + (wide + 12.0) / 2.0, top + 100.0), vec2(wide, 32.0));
         let resp = ui.interact(button, Id::unique("empty-books"), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Books")));
         ui.painter().rect(button, CornerRadius::same(RADIUS_MD), if resp.hovered() { BG_300 } else { BG_200 }, Stroke::new(1.0, LINE_STRONG), StrokeKind::Inside);
         ui.painter().text(button.center(), Align2::CENTER_CENTER, tr("Books"), theme::label(), INK);
+        voice::ring(ui, &resp, button, RADIUS_MD);
         if resp.clicked() {
             actions.push(Action::Books(true));
         }
         let button = button.translate(vec2(-wide - 12.0, 0.0));
         let resp = ui.interact(button, Id::unique("empty-open"), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Open||button")));
         let p = ui.painter();
         p.rect_filled(button, CornerRadius::same(RADIUS_MD), ACCENT);
-        if resp.hovered() {
+        if resp.hovered() || resp.has_focus() {
             p.rect_stroke(button, CornerRadius::same(RADIUS_MD), Stroke::new(2.0, ACCENT_BRIGHT), StrokeKind::Outside);
         }
         p.text(button.center(), Align2::CENTER_CENTER, tr("Open||button"), theme::label(), ON_ACCENT);
@@ -3714,11 +3806,14 @@ impl App {
         let row_w = cols.min(recent.len()) as f32 * (CARD_W + gap) - gap;
         let left = cx - row_w / 2.0;
         let label_y = top + header_h;
-        ui.painter().text(pos2(left, label_y), Align2::LEFT_CENTER, tr("Recent"), theme::label(), INK_MUTED);
+        let at = ui.painter().text(pos2(left, label_y), Align2::LEFT_CENTER, tr("Recent"), theme::label(), INK_MUTED);
+        voice::heading(ui, at, tr("Recent"));
         let wide = p.layout_no_wrap(tr("Clear list").into(), theme::caption(), INK).size().x.max(80.0);
         let clear = Rect::from_min_size(pos2(left + row_w - wide, label_y - 12.0), vec2(wide, 24.0));
         if recent.iter().any(|r| !r.pinned) {
             let cresp = ui.interact(clear, Id::unique("recent-clear"), Sense::click());
+            cresp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Clear list")));
+            voice::ring(ui, &cresp, clear, RADIUS_SM);
             let color = if cresp.hovered() { INK } else { INK_MUTED };
             ui.painter().text(clear.right_center(), Align2::RIGHT_CENTER, tr("Clear list"), theme::caption(), color);
             if cresp.on_hover_text(tr("Forget recent files that aren't pinned")).clicked() {
@@ -3787,19 +3882,24 @@ impl App {
                 (false, 0) => place,
                 (false, t) => format!("{place} \u{b7} {}", ago(t)),
             };
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, if meta.is_empty() { name.clone() } else { format!("{name}, {meta}") }));
             let galley = elided(ui, &meta, theme::caption(), INK_MUTED, CARD_W);
             ui.painter().galley(pos2(card.min.x, slot.max.y + SPACE_2 + 22.0), galley, INK_MUTED);
 
             // Pin button on the cover: always shown for pinned files, on hover for the rest.
             let pin = Rect::from_center_size(pos2(slot.max.x - 16.0, slot.min.y + 16.0), Vec2::splat(26.0));
             let pin_resp = ui.interact(pin, Id::unique(("pin", &r.path)), Sense::click());
-            if r.pinned || hovered || pin_resp.hovered() {
+            let what = if r.pinned { tr("Unpin") } else { tr("Pin to the start screen") };
+            pin_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{what}: {name}")));
+            voice::ring(ui, &resp, card.expand(SPACE_2), RADIUS_LG);
+            voice::ring(ui, &pin_resp, pin, 13);
+            if r.pinned || hovered || pin_resp.hovered() || pin_resp.has_focus() {
                 let p = ui.painter();
                 p.circle_filled(pin.center(), 13.0, Color32::from_rgba_unmultiplied(11, 10, 15, 220));
                 let (icon, color) = if r.pinned { (Icon::StarFilled, ACCENT_BRIGHT) } else { (Icon::Star, if pin_resp.hovered() { INK } else { INK_MUTED }) };
                 theme::paint_icon(p, pin.center(), icon, color);
             }
-            if pin_resp.on_hover_text(if r.pinned { tr("Unpin") } else { tr("Pin to the start screen") }).clicked() {
+            if pin_resp.on_hover_text(what).clicked() {
                 actions.push(Action::PinRecent(r.path.clone()));
             } else if resp.clicked() {
                 actions.push(Action::Open(r.path.clone()));
@@ -3829,7 +3929,8 @@ impl App {
 
     fn viewer(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let rect = ui.available_rect_before_wrap();
-        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        // For the mouse alone: the keyboard goes to what stands for the page.
+        let resp = ui.allocate_rect(rect, Sense::CLICK | Sense::DRAG);
         ui.painter_at(rect).rect_filled(rect, 0, BG_000);
         if self.docs.is_empty() {
             self.empty_state(ui, rect, actions);
@@ -3875,13 +3976,14 @@ impl App {
         let busy = tool.is_some_and(Tool::busy);
         let painter = ui.painter_at(rect);
         if let Some(e) = &d.error {
-            painter.text(
+            let at = painter.text(
                 rect.center() - vec2(0.0, 12.0),
                 Align2::CENTER_CENTER,
                 tr("Can't open this file."),
                 theme::title(),
                 INK,
             );
+            voice::alarm(ui, at, &format!("{} {e}", tr("Can't open this file.")));
             let galley = painter.layout(e.clone(), theme::body(), INK_MUTED, (rect.width() - 2.0 * MARGIN).clamp(80.0, 560.0));
             painter.galley(rect.center() + vec2(-galley.size().x / 2.0, 8.0), galley, INK_MUTED);
             return;
@@ -3949,7 +4051,7 @@ impl App {
         let total = d.total_h();
         let bar = (total > d.view.y + 1.0 && !present).then(|| {
             let track = Rect::from_min_max(pos2(rect.max.x - 12.0, rect.min.y), rect.max);
-            let sresp = ui.interact(track, Id::unique(("vscroll", d.id)), Sense::click_and_drag());
+            let sresp = ui.interact(track, Id::unique(("vscroll", d.id)), Sense::CLICK | Sense::DRAG);
             let thumb_h = (d.view.y * d.view.y / total).max(36.0);
             let max_scroll = total - d.view.y;
             if let Some(p) = sresp.interact_pointer_pos() {
@@ -3968,6 +4070,23 @@ impl App {
             d.current = current;
             d.side_scroll_to = Some(current);
         }
+
+        // What stands for the page: Tab goes there, and a reader finds its words in it. Each page is one of its own, so
+        // that the next one is read out when it comes.
+        let read = ui.interact(rect, Id::unique(("page", d.id, d.current)), Sense::focusable_noninteractive());
+        if d.read != Some(read.id) {
+            if d.read.is_some_and(|old| ui.memory(|m| m.has_focus(old))) {
+                read.request_focus();
+            }
+            (d.read, d.read_since) = (Some(read.id), now);
+        }
+        if read.has_focus() {
+            // The arrow keys turn and move the page.
+            let keys = egui::EventFilter { tab: false, horizontal_arrows: true, vertical_arrows: true, escape: false };
+            ui.memory_mut(|m| m.set_focus_lock_filter(read.id, keys));
+            voice::ring(ui, &read, rect, 0);
+        }
+        let menu_key = front && (read.has_focus() || ui.memory(|m| m.focused().is_none())) && !menu::open(ui) && voice::menu_pressed(ui.ctx());
 
         // Settle: re-render at the new scale only once zooming has paused.
         let target = d.zoom * PT * ppp;
@@ -4203,8 +4322,11 @@ impl App {
                 let _ = req.send(Req::Cropped { id: d.id, pages: vec![page] });
             }
         }
+        if menu_key {
+            d.menu_at = None;
+        }
         if !present {
-            page_menu(d, &resp, settings, drawing, sidebar, actions);
+            page_menu(d, &resp, menu_key, settings, drawing, sidebar, actions);
         }
         if resp.double_clicked() && !cropping && !busy && !redacting && field.is_none() {
             if let Some((page, c)) = pointer.and_then(|p| locate(d, p, false)) {
@@ -4353,11 +4475,48 @@ impl App {
         if let Some(r) = &d.redact {
             vis.iter().for_each(|(page, area)| r.paint(&painter, *page, *area, k_cur));
         }
+        d.read_at = vis.iter().find(|v| v.0 == d.current).map(|v| (v.1, k_cur));
         // An empty field can't be seen on many forms.
         if !(present || tool.is_some() || cropping || redacting || d.forms.other) {
             for (page, r) in &vis {
                 d.forms.open(*page).for_each(|f| fill_in::tint(&painter, on_page(*r, &f.area)));
+                if d.cutting {
+                    continue;
+                }
+                // Fields and links for the keyboard. The mouse has them already.
+                for f in d.forms.open(*page).filter(|f| !d.forms.now.as_ref().is_some_and(|n| n.page == *page && n.field.index == f.index)) {
+                    let one = ui.interact(on_page(*r, &f.area), Id::unique(("field", d.id, page, f.index)), Sense::focusable_noninteractive());
+                    one.widget_info(|| fill_in::told(f));
+                    if voice::entered(&one) {
+                        actions.push(Action::Field(*page, f.clone()));
+                    }
+                    voice::ring(ui, &one, one.rect.expand(2.0), 2);
+                }
+                let Some(text) = d.texts.get(page) else { continue };
+                for (i, (area, link)) in text.links.iter().enumerate() {
+                    // Some files have the same one twice.
+                    if i > 0 && text.links[i - 1].0 == *area {
+                        continue;
+                    }
+                    let one = ui.interact(on_page(*r, area), Id::unique(("link", d.id, page, i)), Sense::focusable_noninteractive());
+                    one.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, link_name(text, area, link)));
+                    if voice::entered(&one) {
+                        actions.push(match link {
+                            Link::Page(p) => Action::GoTo(*p),
+                            Link::Uri(u) => Action::OpenLink(u.clone()),
+                        });
+                    }
+                    voice::ring(ui, &one, one.rect.expand(2.0), 2);
+                }
+                for (area, note) in &text.notes {
+                    voice::words(ui, on_page(*r, area), &fill("Note: {text}", &[("text", note)]));
+                }
             }
+        }
+        // A tick was changed since the field was read.
+        let on = d.forms.now.as_ref().and_then(|n| Some(d.forms.field(n.page, n.field.index)?.on));
+        if let (Some(n), Some(on)) = (d.forms.now.as_mut(), on) {
+            n.field.on = on;
         }
         // The field being filled in lies over the page.
         if let Some(n) = d.forms.now.as_mut()
@@ -4589,7 +4748,8 @@ impl App {
                 close = self.problems.ui(ui, max_h);
                 return;
             }
-            ui.label(RichText::new(tr("Settings")).font(theme::title()));
+            voice::cover(ui, tr("Settings"));
+            voice::title(ui, tr("Settings"));
             egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
             ui.set_width(452.0);
 
@@ -4598,8 +4758,10 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 let all = words::Lang::ALL.map(|l| (Some(l), l.name()));
                 for (value, text) in [(None, tr("Same as Windows"))].into_iter().chain(all) {
-                    let button = if self.settings.language == value { primary(text) } else { plain(text) };
-                    if ui.add(button).clicked() {
+                    let on = self.settings.language == value;
+                    let button = ui.add(if on { primary(text) } else { plain(text) });
+                    voice::chosen(&button, on);
+                    if button.clicked() {
                         self.settings.language = value;
                     }
                 }
@@ -4611,8 +4773,9 @@ impl App {
                     [(OpenZoom::FitWidth, tr("Fit width")), (OpenZoom::FitPage, tr("Fit page")), (OpenZoom::Actual, "100%")]
                 {
                     let on = self.settings.open_zoom == value;
-                    let button = if on { primary(text) } else { plain(text) };
-                    if ui.add(button).clicked() {
+                    let button = ui.add(if on { primary(text) } else { plain(text) });
+                    voice::chosen(&button, on);
+                    if button.clicked() {
                         self.settings.open_zoom = value;
                     }
                 }
@@ -4668,7 +4831,9 @@ impl App {
                     };
                     let button = if on { primary(&text) } else { plain(&text) };
                     // The one in use can have lost its files: then a click fetches them again.
-                    if ui.add_enabled(self.settings.ocr && (!busy || on), button).clicked() && !busy && (!on || (kind.neural() && !neural::installed(kind))) {
+                    let resp = ui.add_enabled(self.settings.ocr && (!busy || on), button);
+                    voice::chosen(&resp, on);
+                    if resp.clicked() && !busy && (!on || (kind.neural() && !neural::installed(kind))) {
                         self.ocr_error = None;
                         if neural::installed(kind) || !kind.neural() {
                             self.use_engine(kind);
@@ -4689,7 +4854,7 @@ impl App {
                 );
                 ui.label(RichText::new(fill("Downloading {done} of {total} MB", &[("done", &format!("{:.0}", mb(done))), ("total", &format!("{:.0}", mb(total)))])).font(theme::caption()).color(INK_MUTED));
             } else if let Some(e) = &self.ocr_error {
-                ui.label(RichText::new(e).font(theme::caption()).color(DANGER));
+                voice::loud(&ui.label(RichText::new(e).font(theme::caption()).color(DANGER)), egui::accesskit::Live::Assertive);
             } else {
                 let status = self.gens.ocr_status.lock().map(|s| s.clone()).unwrap_or_default();
                 let (text, color) = if !status.text.is_empty() {
@@ -4727,6 +4892,8 @@ impl App {
                     if self.settings.highlight == i {
                         ui.painter().circle_stroke(rect.center(), 12.5, Stroke::new(2.0, ACCENT_BRIGHT));
                     }
+                    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, self.settings.highlight == i, tr(name)));
+                    voice::ring(ui, &resp, rect, RADIUS_MD);
                     if resp.on_hover_text(tr(name)).clicked() {
                         self.settings.highlight = i;
                     }
@@ -4779,7 +4946,7 @@ impl App {
                         Update::Failed(e) => (e, DANGER),
                         _ => (String::new(), INK_MUTED),
                     };
-                    ui.label(RichText::new(text).font(theme::body()).color(color));
+                    voice::loud(&ui.label(RichText::new(text).font(theme::body()).color(color)), egui::accesskit::Live::Polite);
                 }
             });
             ui.label(
@@ -4886,7 +5053,8 @@ impl App {
         let mut choice = 0;
         let modal = egui::Modal::new(Id::unique("update")).frame(theme::modal_frame()).show(ctx, |ui| {
             ui.set_width(360.0);
-            ui.label(RichText::new(tr("Update available")).font(theme::title()));
+            voice::cover(ui, tr("Update available"));
+            voice::title(ui, tr("Update available"));
             ui.label(
                 RichText::new(fill("Shorui {version} is ready to install. You have {old}.", &[("version", &version), ("old", &settings::VERSION)]))
                     .font(theme::body())
@@ -4912,7 +5080,9 @@ impl App {
                 if ui.add_enabled(!downloading, primary(if downloading { tr("Downloading||a new version") } else { tr("Update now") })).clicked() {
                     choice = 1;
                 }
-                if ui.add(plain(tr("Later||button"))).clicked() {
+                let later = ui.add(plain(tr("Later||button")));
+                voice::safe(&later, "update");
+                if later.clicked() {
                     choice = 2;
                 }
             });
@@ -4977,13 +5147,16 @@ impl App {
             let mut choice = 0;
             let modal = egui::Modal::new(Id::unique("note")).frame(theme::modal_frame()).show(ctx, |ui| {
                 ui.set_width(360.0);
-                ui.label(RichText::new(tr("Add note")).font(theme::title()));
+                voice::cover(ui, tr("Add note"));
+                voice::title(ui, tr("Add note"));
                 let field = ui.add(
                     egui::TextEdit::multiline(text).desired_rows(4).desired_width(f32::INFINITY).font(theme::body()),
                 );
+                let field = field.accessible_name(tr("Add note"));
                 menu::edit(&field, text, false);
                 // An open menu has the keyboard, or the question in front.
-                if !menu::open(ui) && !asking {
+                // Tab goes on to the buttons, and it comes back when nothing has it.
+                if !menu::open(ui) && !asking && ui.memory(|m| m.focused().is_none()) {
                     field.request_focus();
                 }
                 ui.add_space(SPACE_3);
@@ -5021,7 +5194,8 @@ impl App {
             let name = self.docs.iter().find(|d| d.id == id).map(|d| d.title.clone()).unwrap_or_default();
             let modal = egui::Modal::new(Id::unique("signed")).frame(theme::modal_frame()).show(ctx, |ui| {
                 ui.set_width(380.0);
-                ui.label(RichText::new(tr("This PDF is signed")).font(theme::title()));
+                voice::cover(ui, tr("This PDF is signed"));
+                voice::title(ui, tr("This PDF is signed"));
                 let body = fill("If you save over {name}, its digital signature is no longer valid. \"Save as\" keeps the signed file as it is.", &[("name", &name)]);
                 ui.label(RichText::new(body).font(theme::body()).color(INK_MUTED));
                 ui.add_space(SPACE_3);
@@ -5035,7 +5209,9 @@ impl App {
                     if ui.add(plain(tr("Save over it"))).clicked() {
                         choice = 2;
                     }
-                    if ui.add(plain(tr("Cancel"))).clicked() {
+                    let safe = ui.add(plain(tr("Cancel")));
+                    voice::safe(&safe, ("signed", id));
+                    if safe.clicked() {
                         choice = 3;
                     }
                 });
@@ -5080,7 +5256,8 @@ impl App {
             let mut maker = d.redact.as_ref().is_some_and(|r| !r.keep_maker);
             let modal = egui::Modal::new(Id::unique("change-it")).frame(theme::modal_frame()).show(ctx, |ui| {
                 ui.set_width(400.0);
-                ui.label(RichText::new(title).font(theme::title()));
+                voice::cover(ui, title);
+                voice::title(ui, title);
                 ui.label(RichText::new(body).font(theme::body()).color(INK_MUTED));
                 ui.add_space(SPACE_3);
                 if redact {
@@ -5095,7 +5272,9 @@ impl App {
                     if ui.add(primary(if redact { tr("Redact||button") } else { tr("Fill it in") })).clicked() {
                         choice = 1;
                     }
-                    if ui.add(plain(tr("Cancel"))).clicked() {
+                    let safe = ui.add(plain(tr("Cancel")));
+                    voice::safe(&safe, ("change it", id, redact));
+                    if safe.clicked() {
                         choice = 2;
                     }
                 });
@@ -5113,6 +5292,9 @@ impl App {
             if choice == 1 && redact {
                 if let Some(r) = d.redact.take() {
                     d.edit(&self.req, Edit::Redact { marks: r.marks, keep_maker: r.keep_maker });
+                    // This picture of the window has told the page already: it's made once more, without its words.
+                    d.cutting = true;
+                    ctx.request_discard("what is cut out isn't told");
                 }
             } else if choice == 1 {
                 d.forms.agreed = true;
@@ -5124,7 +5306,8 @@ impl App {
             let mut choice = 0;
             let modal = egui::Modal::new(Id::unique("wait")).frame(theme::modal_frame()).show(ctx, |ui| {
                 ui.set_width(340.0);
-                ui.label(RichText::new(tr("Still working")).font(theme::title()));
+                voice::cover(ui, tr("Still working"));
+                voice::title(ui, tr("Still working"));
                 let body = tr("Shorui is still printing or saving a file. It closes by itself when that is done.");
                 ui.label(RichText::new(body).font(theme::body()).color(INK_MUTED));
                 ui.add_space(SPACE_3);
@@ -5135,7 +5318,9 @@ impl App {
                     if ui.add(plain(tr("Close anyway"))).clicked() {
                         choice = 1;
                     }
-                    if ui.add(plain(tr("Keep open"))).clicked() {
+                    let safe = ui.add(plain(tr("Keep open")));
+                    voice::safe(&safe, "wait");
+                    if safe.clicked() {
                         choice = 2;
                     }
                 });
@@ -5148,6 +5333,8 @@ impl App {
                 self.stay();
             }
         } else if let Some(confirm) = &self.confirm {
+            // The same question about the next tab is another one.
+            let about = if let Confirm::CloseTab(id) = confirm { Some(*id) } else { None };
             let (title, body, one) = match confirm {
                 Confirm::CloseTab(id) => {
                     let name = self.docs.iter().find(|d| d.id == *id).map(|d| d.title.clone()).unwrap_or_default();
@@ -5162,7 +5349,8 @@ impl App {
             let mut choice = 0;
             let modal = egui::Modal::new(Id::unique("confirm")).frame(theme::modal_frame()).show(ctx, |ui| {
                 ui.set_width(340.0);
-                ui.label(RichText::new(title).font(theme::title()));
+                voice::cover(ui, &title);
+                voice::title(ui, &title);
                 ui.label(RichText::new(body).font(theme::body()).color(INK_MUTED));
                 ui.add_space(SPACE_3);
                 ui.horizontal_wrapped(|ui| {
@@ -5175,7 +5363,9 @@ impl App {
                     if ui.add(plain(tr("Discard||button: the changes"))).clicked() {
                         choice = 2;
                     }
-                    if ui.add(plain(tr("Cancel"))).clicked() {
+                    let safe = ui.add(plain(tr("Cancel")));
+                    voice::safe(&safe, ("confirm", about));
+                    if safe.clicked() {
                         choice = 3;
                     }
                 });
@@ -5226,16 +5416,22 @@ impl App {
             let mut choice = 0;
             let modal = egui::Modal::new(Id::unique("password")).frame(theme::modal_frame()).show(ctx, |ui| {
                 ui.set_width(340.0);
-                ui.label(RichText::new(tr("Password needed")).font(theme::title()));
+                voice::cover(ui, tr("Password needed"));
+                voice::title(ui, tr("Password needed"));
                 let name: String = name.chars().take(120).collect();
                 let note = if *wrong { fill("That password didn't open {name}.", &[("name", &name)]) } else { fill("{name} is locked.", &[("name", &name)]) };
-                ui.label(RichText::new(note).font(theme::body()).color(if *wrong { DANGER } else { INK_MUTED }));
-                let field = ui.add(egui::TextEdit::singleline(text).password(true).desired_width(f32::INFINITY));
+                let said = ui.label(RichText::new(&note).font(theme::body()).color(if *wrong { DANGER } else { INK_MUTED }));
+                if *wrong {
+                    voice::loud(&said, egui::accesskit::Live::Assertive);
+                }
+                let field = ui.add(egui::TextEdit::singleline(text).password(true).desired_width(f32::INFINITY)).accessible_name(note);
                 menu::edit(&field, text, true);
-                if !menu::open(ui) {
+                // Enter on "Cancel" is for that one.
+                let mine = field.has_focus() || field.lost_focus();
+                if !menu::open(ui) && ui.memory(|m| m.focused().is_none()) {
                     field.request_focus();
                 }
-                if ui.input(|i| i.key_pressed(Key::Enter)) {
+                if mine && ui.input(|i| i.key_pressed(Key::Enter)) {
                     choice = 1;
                 }
                 ui.add_space(SPACE_3);
@@ -5269,6 +5465,38 @@ impl App {
         }
     }
 
+    /// Gives a screen reader the page being read: its name, and its words, line by line. Only this page, and none of
+    /// it while something is cut out of it.
+    fn tell_page(&self, ctx: &egui::Context, now: f64) {
+        let Some(d) = self.docs.get(self.active).filter(|d| !self.books_open && !d.loading && d.n() > 0) else { return };
+        let Some(id) = d.read.filter(|id| ctx.has_accesskit_node(*id)) else { return };
+        let place = fill("Page {n} of {all}", &[("n", &(d.current + 1)), ("all", &d.n())]);
+        let mut name = format!("{}, {place}", d.title);
+        let text = d.texts.get(&d.current).filter(|_| !d.cutting);
+        if let Some(text) = text {
+            let (area, k) = d.read_at.unwrap_or((Rect::ZERO, 1.0));
+            let lines = read_lines(text, area.min, k);
+            if lines.is_empty() {
+                name = format!("{name}, {}", tr("No text on this page"));
+            }
+            voice::page(ctx, id, lines);
+        } else {
+            voice::page(ctx, id, Vec::new());
+            // A scan takes a while.
+            const SOON: f64 = 1.0;
+            let left = d.read_since + SOON - now;
+            if left > 0.0 {
+                ctx.request_repaint_after(Duration::from_secs_f64(left));
+            } else if !d.cutting {
+                voice::notice(ctx, "scan", Rect::ZERO, tr("Looking for text on the page"), false);
+            }
+        }
+        ctx.accesskit_node_builder(id, |n| {
+            n.set_role(egui::Role::Document);
+            n.set_label(name);
+        });
+    }
+
     fn toast(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         let Some(t) = &self.toast else { return };
@@ -5283,6 +5511,7 @@ impl App {
         let galley = painter.layout(t.text.clone(), theme::body(), color, (screen.width() - 2.0 * SPACE_6 * 2.0).max(200.0));
         let size = galley.size() + vec2(SPACE_4 * 2.0, SPACE_2 * 2.0);
         let rect = Rect::from_min_size(pos2(screen.center().x - size.x / 2.0, screen.max.y - size.y - SPACE_6), size);
+        voice::notice(ctx, "toast", rect, &t.text, t.error);
         painter.rect(rect, CornerRadius::same(RADIUS_LG), BG_300, Stroke::new(1.0, LINE_STRONG), StrokeKind::Inside);
         painter.galley(rect.min + vec2(SPACE_4, SPACE_2), galley, INK);
     }
@@ -5934,6 +6163,7 @@ impl eframe::App for App {
         self.update_popup(&ctx);
         self.ended_badly_notice(&ctx, now);
         self.toast(&ctx);
+        self.tell_page(&ctx, now);
         self.apply(&ctx, actions);
         if let Some((id, ..)) = self.present {
             // The document being presented went away, or another one came in front.
@@ -5973,6 +6203,7 @@ mod tests {
     mod aloud;
     mod lookup;
     mod outline;
+    mod voice;
 
     /// Shorui without a window or an engine: the test is both.
     struct Bench {
@@ -6080,7 +6311,7 @@ mod tests {
                 });
                 let nodes = out.platform_output.accesskit_update.take().map(|u| u.nodes).unwrap_or_default();
                 let middle = |at: egui::accesskit::Rect| pos2((at.x0 + at.x1) as f32 / 2.0, (at.y0 + at.y1) as f32 / 2.0);
-                let all = nodes.iter().filter(|(_, n)| matches!(n.role(), Role::Button | Role::CheckBox)).filter_map(|(_, n)| Some((n.label()?.to_string(), middle(n.bounds()?))));
+                let all = nodes.iter().filter(|(_, n)| matches!(n.role(), Role::Button | Role::CheckBox | Role::MenuItem | Role::MenuItemCheckBox)).filter_map(|(_, n)| Some((n.label()?.to_string(), middle(n.bounds()?))));
                 let all: Vec<_> = all.collect();
                 found = if all.is_empty() { found } else { all };
                 out.drop_without_applying_deltas();

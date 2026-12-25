@@ -17,6 +17,9 @@ mod cache_guard;
 #[allow(dead_code)]
 #[path = "../../src/theme.rs"]
 mod theme;
+#[allow(dead_code)]
+#[path = "../../src/voice.rs"]
+mod voice;
 #[path = "../../src/words.rs"]
 mod words;
 
@@ -47,6 +50,7 @@ use windows::{
 
 use shorui_problems::quietly;
 
+use egui::accesskit::Live;
 use egui::{Color32, CornerRadius, Id, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use theme::*;
 use words::{fill, key, tr};
@@ -855,7 +859,7 @@ impl Setup {
         p.rect_stroke(full, 0, Stroke::new(1.0, LINE), StrokeKind::Inside);
 
         // Drag the window by its top strip; close with the button.
-        let strip = ui.interact(Rect::from_min_size(Pos2::ZERO, vec2(W - 48.0, 44.0)), Id::unique("drag"), Sense::drag());
+        let strip = ui.interact(Rect::from_min_size(Pos2::ZERO, vec2(W - 48.0, 44.0)), Id::unique("drag"), Sense::DRAG);
         if strip.drag_started() {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
@@ -882,7 +886,10 @@ impl Setup {
                 let font = egui::FontId::new(size, theme::display().family);
                 let wide = ui.painter().layout_no_wrap(text.into(), font, ink).size().x;
                 let size = (size * (ui.available_width() / wide).min(1.0)).floor().max(size.min(24.0));
-                ui.label(RichText::new(text).font(theme::display()).size(size).color(ink));
+                let r = ui.label(RichText::new(text).font(theme::display()).size(size).color(ink));
+                // Read out when the next one is there.
+                voice::is_heading(&r, text);
+                voice::loud(&r, Live::Polite);
             };
             match &self.screen {
                 Screen::Welcome => {
@@ -894,7 +901,9 @@ impl Setup {
                         ui.add_space(SPACE_3);
                         ui.horizontal_wrapped(|ui| {
                             let label = if self.existing { tr("Update||button: put the newer version in place of the installed one") } else { tr("Install||button") };
-                            if ui.add(primary(label).min_size(vec2(112.0, 36.0))).clicked() {
+                            let go = ui.add(primary(label).min_size(vec2(112.0, 36.0)));
+                            voice::safe(&go, "install");
+                            if go.clicked() {
                                 start = true;
                             }
                             if self.existing && ui.add(plain(tr("Uninstall||button")).min_size(vec2(96.0, 36.0))).clicked() {
@@ -917,7 +926,9 @@ impl Setup {
                             if ui.add(primary(tr("Uninstall||button")).min_size(vec2(112.0, 36.0))).clicked() {
                                 start = true;
                             }
-                            if ui.add(plain(tr("Cancel")).min_size(vec2(96.0, 36.0))).clicked() {
+                            let cancel = ui.add(plain(tr("Cancel")).min_size(vec2(96.0, 36.0)));
+                            voice::safe(&cancel, "remove");
+                            if cancel.clicked() {
                                 finish = true;
                             }
                         });
@@ -925,9 +936,15 @@ impl Setup {
                 }
                 Screen::Working => {
                     heading(ui, if self.mode == Mode::Install { tr("Installing||heading while it works") } else { tr("Removing||heading while it works") }, 32.0);
-                    ui.label(RichText::new(tr(self.step)).font(theme::body()).color(muted));
+                    voice::loud(&ui.label(RichText::new(tr(self.step)).font(theme::body()).color(muted)), Live::Polite);
                     ui.add_space(SPACE_4);
-                    let (bar, _) = ui.allocate_exact_size(vec2(240.0, 6.0), Sense::hover());
+                    let (bar, told) = ui.allocate_exact_size(vec2(240.0, 6.0), Sense::hover());
+                    told.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, tr(self.step)));
+                    ui.ctx().accesskit_node_builder(told.id, |n| {
+                        n.set_min_numeric_value(0.0);
+                        n.set_max_numeric_value(100.0);
+                        n.set_numeric_value(f64::from((self.shown * 100.0).floor()));
+                    });
                     ui.painter().rect_filled(bar, CornerRadius::same(3), LINE);
                     let fill = Rect::from_min_size(bar.min, vec2(bar.width() * self.shown, bar.height()));
                     ui.painter().rect_filled(fill, CornerRadius::same(3), ACCENT);
@@ -959,24 +976,32 @@ impl Setup {
                                 self.launch = true;
                                 finish = true;
                             }
-                            if ui.add(plain(tr("Close")).min_size(vec2(96.0, 36.0))).clicked() {
+                            let close = ui.add(plain(tr("Close")).min_size(vec2(96.0, 36.0)));
+                            voice::safe(&close, "done");
+                            if close.clicked() {
                                 self.launch = false;
                                 finish = true;
                             }
-                        } else if ui.add(primary(tr("Close")).min_size(vec2(112.0, 36.0))).clicked() {
-                            finish = true;
+                        } else {
+                            let close = ui.add(primary(tr("Close")).min_size(vec2(112.0, 36.0)));
+                            voice::safe(&close, "removed");
+                            finish |= close.clicked();
                         }
                     });
                 }
                 Screen::Failed(e) => {
                     heading(ui, if self.mode == Mode::Install { tr("Can't install.") } else { tr("Can't remove.") }, 32.0);
-                    egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| ui.label(RichText::new(e).font(theme::body()).color(DANGER)));
+                    egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
+                        voice::loud(&ui.label(RichText::new(e).font(theme::body()).color(DANGER)), Live::Assertive);
+                    });
                     ui.add_space(SPACE_4);
                     ui.horizontal_wrapped(|ui| {
                         if ui.add(primary(tr("Try again||button")).min_size(vec2(112.0, 36.0))).clicked() {
                             start = true;
                         }
-                        if ui.add(plain(tr("Close")).min_size(vec2(96.0, 36.0))).clicked() {
+                        let close = ui.add(plain(tr("Close")).min_size(vec2(96.0, 36.0)));
+                        voice::safe(&close, "failed");
+                        if close.clicked() {
                             self.launch = false;
                             finish = true;
                         }
@@ -1046,6 +1071,50 @@ impl eframe::App for Setup {
             step_aside(&self.opts.dir);
         } else if self.launch && matches!(self.screen, Screen::Done) && self.mode == Mode::Install {
             let _ = quietly(|| std::process::Command::new(self.opts.dir.join("shorui.exe")).current_dir(&self.opts.dir).spawn());
+        }
+    }
+}
+
+/// Every screen has a heading that is read out, and whatever the keyboard reaches has a name. It begins on the button
+/// that changes nothing, or that goes on.
+#[test]
+fn a_screen_reader_hears_every_screen() {
+    use egui::accesskit::{Action, Role};
+    words::set(words::Lang::En);
+    let opts = Opts { dir: PathBuf::from(r"C:\made up\Shorui"), register: false, desktop: true, remove_records: false };
+    let failed = || Screen::Failed("Something made up.".into());
+    for (mode, screen, title, first) in [
+        (Mode::Install, Screen::Welcome, "Shorui", "Update"), (Mode::Uninstall, Screen::Welcome, "Remove Shorui?", "Cancel"),
+        (Mode::Install, Screen::Working, "Installing", ""), (Mode::Uninstall, Screen::Working, "Removing", ""),
+        (Mode::Install, Screen::Done, "Installed.", "Close"), (Mode::Uninstall, Screen::Done, "Removed.", "Close"),
+        (Mode::Install, failed(), "Can't install.", "Close"), (Mode::Uninstall, failed(), "Can't remove.", "Close"),
+    ] {
+        let working = matches!(screen, Screen::Working);
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        ctx.add_plugin(voice::Voice::default());
+        ctx.enable_accesskit();
+        let mut s = Setup {
+            mode, opts: opts.clone(), existing: true, launch: false, screen, born: None, entered: 0.0, step: "Adding uninstaller", target: 0.5, shown: 0.5,
+            result: None, rx: None, removed: false, shots: None,
+        };
+        let mut told = None;
+        for time in [0.0, 1.0, 2.0] {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(W, H))), time: Some(time), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| _ = s.show(ui));
+            told = out.platform_output.accesskit_update.take();
+            out.textures_delta.clear();
+        }
+        let told = told.unwrap();
+        let name = |n: &egui::accesskit::Node| n.label().or(n.value()).unwrap_or_default().to_string();
+        for (_, n) in &told.nodes {
+            assert!(!n.supports_action(Action::Focus) || n.role() != Role::Unknown && !name(n).is_empty(), "{title}: {n:?}");
+        }
+        assert!(told.nodes.iter().any(|(_, n)| n.role() == Role::Heading && name(n) == title && n.live() == Some(Live::Polite)), "{title}");
+        let bar = told.nodes.iter().find(|n| n.1.role() == Role::ProgressIndicator);
+        assert_eq!(bar.and_then(|b| b.1.numeric_value()), working.then_some(50.0));
+        if !first.is_empty() {
+            assert_eq!(name(&told.nodes.iter().find(|n| n.0 == told.focus).unwrap().1), first, "{title}");
         }
     }
 }
@@ -1200,6 +1269,7 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             leave_a_row_free(cc);
             theme::apply(&cc.egui_ctx);
+            cc.egui_ctx.add_plugin(voice::Voice::default());
             Ok(Box::new(Setup {
                 mode,
                 opts,

@@ -39,6 +39,8 @@ struct Card {
     begun: bool,
     /// How far the keys move it.
     moved: f32,
+    /// What the keyboard goes back to: the page, unless the mouse was used.
+    back: Option<Id>,
 }
 
 pub struct Lookup {
@@ -81,7 +83,7 @@ impl Lookup {
             neural::install_dictionary(self.shelf.clone(), self.pack_tx.clone(), ctx.clone());
         }
         if let Some(why) = self.error.as_deref().or(self.shelf.damaged().then(|| tr("The dictionary is damaged. Download it again."))) {
-            ui.label(RichText::new(why).font(theme::caption()).color(DANGER));
+            voice::loud(&ui.label(RichText::new(why).font(theme::caption()).color(DANGER)), egui::accesskit::Live::Assertive);
         }
     }
 }
@@ -109,11 +111,12 @@ impl App {
                 return;
             }
         };
-        let Some(d) = self.docs.get(self.active) else { return };
+        // What is just being cut out isn't told any more, also not by this.
+        let Some(d) = self.docs.get(self.active).filter(|d| !d.cutting) else { return };
         self.lookup.asked += 1;
         let (n, of) = (self.lookup.asked, (d.id, d.epoch));
         let at = ctx.pointer_latest_pos().unwrap_or(ctx.content_rect().center());
-        self.lookup.card = Some(Card { n, of, at, since: ctx.input(|i| i.time), answer: None, open: false, begun: false, moved: 0.0 });
+        self.lookup.card = Some(Card { n, of, at, since: ctx.input(|i| i.time), answer: None, open: false, begun: false, moved: 0.0, back: None });
         let (shelf, tx, ctx) = (self.lookup.shelf.clone(), self.lookup.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             let _ = tx.send(News::Found(n, shelf.look(&text)));
@@ -134,10 +137,17 @@ impl App {
             i.consume_key(Modifiers::NONE, Key::Escape)
         });
         if gone {
-            self.lookup.card = None;
-            Popup::close_id(ctx, id());
+            self.lookup_close(ctx);
         }
         true
+    }
+
+    /// Closed by a key or by its button: the keyboard is where it was.
+    fn lookup_close(&mut self, ctx: &egui::Context) {
+        Popup::close_id(ctx, id());
+        if let Some(page) = self.lookup.card.take().and_then(|c| c.back) {
+            ctx.memory_mut(|m| m.request_focus(page));
+        }
     }
 
     pub(super) fn lookup_poll(&mut self, now: f64) {
@@ -169,7 +179,8 @@ impl App {
     }
 
     pub(super) fn lookup_card(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
-        let shown = self.docs.get(self.active).map(|d| (d.id, d.epoch));
+        // While something is cut out of the pages, the card could still tell a word of it.
+        let shown = self.docs.get(self.active).filter(|d| !d.cutting).map(|d| (d.id, d.epoch));
         let covered = self.books_open || self.settings_open || self.confirm.is_some();
         let Some(card) = self.lookup.card.as_mut().filter(|c| shown == Some(c.of) && !covered && (!c.open || Popup::is_id_open(ctx, id()))) else {
             if self.lookup.card.take().is_some() {
@@ -182,6 +193,7 @@ impl App {
             return ctx.request_repaint_after(Duration::from_millis(30));
         }
         if !std::mem::replace(&mut card.open, true) {
+            card.back = self.docs[self.active].read.filter(|page| voice::keyed(ctx, *page));
             Popup::open_id(ctx, id());
         }
         let screen = ctx.content_rect();
@@ -226,7 +238,9 @@ impl App {
             }
             close
         });
-        if open.is_none_or(|o| o.inner) || asked.is_some() || !Popup::is_id_open(ctx, id()) {
+        if open.as_ref().is_some_and(|o| o.inner) {
+            self.lookup_close(ctx);
+        } else if open.is_none() || asked.is_some() || !Popup::is_id_open(ctx, id()) {
             Popup::close_id(ctx, id());
             self.lookup.card = None;
         }
@@ -323,7 +337,8 @@ fn entry(ui: &mut Ui, e: &Shown, text: &str, n: usize) {
         ui.painter().hline(line.x_range(), line.center().y, Stroke::new(1.0, LINE));
         ui.add_space(SPACE_1);
     }
-    ui.add(egui::Label::new(RichText::new(e.heading()).font(theme::title()).color(INK)).wrap());
+    let head = e.heading();
+    voice::is_heading(&ui.add(egui::Label::new(RichText::new(&head).font(theme::title()).color(INK)).wrap()), &head);
     if !e.readings.is_empty() {
         ui.add(egui::Label::new(RichText::new(e.reading()).font(theme::body()).color(ACCENT_BRIGHT)).wrap());
     }

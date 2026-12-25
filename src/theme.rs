@@ -543,9 +543,22 @@ pub fn paint_icon(p: &Painter, c: Pos2, icon: Icon, color: Color32) {
     }
 }
 
+/// One that is on or off, and says so to a screen reader too.
+pub fn toggle_button(ui: &mut egui::Ui, icon: Icon, tip: &str, on: bool) -> egui::Response {
+    let resp = icon_button(ui, icon, tip, true, on);
+    crate::voice::chosen(&resp, on);
+    resp
+}
+
 /// A 32px square icon button. Returns the response; hover shows `tip`.
 pub fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str, enabled: bool, active: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(32.0), egui::Sense::click());
+    // The tip is its name, with its key after it.
+    let (name, key) = tip.split_once("  ").unwrap_or((tip, ""));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
+    if !key.is_empty() {
+        ui.ctx().accesskit_node_builder(resp.id, |n| n.set_keyboard_shortcut(key));
+    }
     let hovered = enabled && resp.hovered();
     let p = ui.painter();
     if active {

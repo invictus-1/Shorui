@@ -21,7 +21,7 @@ pub const FILES: &[&str] = &[
     "redact.rs", "redact_page.rs", "redact_tests.rs", "render.rs", "render_forms.rs", "render_pages.rs", "render_redact.rs", "render_scans.rs",
     "render_scans_tests.rs", "rtf.rs", "scan_copy.rs", "serve.rs", "settings.rs", "shutdown.rs", "simple.rs", "single.rs", "snapshots.rs",
     "soup.rs", "taskbar.rs", "testing.rs", "text.rs", "theme.rs", "to_book.rs", "to_office.rs", "to_pdf.rs", "to_text.rs", "unsaved.rs",
-    "updates.rs", "window.rs", "words.rs", "words_list.rs", "work.rs", "xls.rs", "xlsx.rs", "xml.rs", "zip.rs",
+    "updates.rs", "voice.rs", "window.rs", "words.rs", "words_list.rs", "work.rs", "xls.rs", "xlsx.rs", "xml.rs", "zip.rs",
 ];
 #[cfg(test)]
 pub const SOURCES: &[&str] = &["src", "../src"];

@@ -8,6 +8,7 @@ use shorui_problems::{self as log, Detail, Keeper, Problem, Shown};
 
 use crate::{
     theme::{self, *},
+    voice,
     words::{count, fill, key, tr},
 };
 
@@ -63,7 +64,8 @@ impl ProblemPage {
         let Some(seen) = self.seen.take() else { return false };
         let mut again = false;
 
-        ui.label(RichText::new(tr("Problems")).font(theme::title()));
+        voice::cover(ui, tr("Problems"));
+        voice::title(ui, tr("Problems"));
         egui::ScrollArea::vertical().id_salt("problems").max_height(height).auto_shrink([false, true]).show(ui, |ui| {
             ui.set_width(452.0);
             words(ui, tr(ABOUT));

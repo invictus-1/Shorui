@@ -63,6 +63,10 @@ Each release also has `Shorui-<version>.apk`: books, comics, PDFs and documents 
 - Tap the sides or swipe to turn pages, tap the middle for the menu, hold a word to highlight it. The volume buttons can turn pages.
 - It looks for updates once a day, which can be turned off, and Android asks you before anything is installed.
 
+## Keyboard and screen readers
+
+On Windows, Tab goes through the bars, the side and the page, with its links and form fields, and Shift+F10 or the menu key opens the menu of what it is on. Questions start on the button that changes nothing. Narrator, NVDA and others are told the names and states of the controls, the search results, what happens, and the text of the page in view, line by line, scans included once they are read. What you redact is no longer told from the moment you choose it. In books, the text comes from Microsoft's WebView2.
+
 ## Languages
 
 English, German, Spanish, Russian, Chinese, Japanese and Korean. Shorui takes the language of Windows or of the phone; another one can be picked in the settings. The translations were made with a language model and read twice. If something reads wrong in yours, open an issue or change its file in [`lang`](lang): each line is the English text and its translation.
@@ -232,7 +236,7 @@ The words come from [JMdict/EDICT](https://www.edrdg.org/wiki/index.php/JMdict-E
 
 The licence asks for regular updates from the newest list, so this is done **before every Shorui release**:
 
-1. Fetch the newest list: `https://www.edrdg.org/pub/Nihongo/JMdict_e.gz`, into an empty folder. It is a download, so the owner says yes first. Take `JMdict_e` (English only), not `JMdict`.
+1. Fetch the newest list: `http://ftp.edrdg.org/pub/Nihongo/JMdict_e.gz`, into an empty folder. It is a download, so the owner says yes first. Take `JMdict_e` (English only), not `JMdict`.
 2. Build it twice with the next number (1 was the list of 2026-12-25), and compare. Both have to be the same, byte for byte:
 
    ```powershell

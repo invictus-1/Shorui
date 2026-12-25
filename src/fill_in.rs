@@ -11,6 +11,7 @@ use crate::{
         forms::{Field, FieldKind, Value},
     },
     theme::{self, *},
+    words::tr,
 };
 
 /// The fields of one document, as far as they are known.
@@ -235,6 +236,15 @@ impl Filling {
         } else {
             child.interact(area, id, Sense::click())
         };
+        if typed {
+            resp.ctx.accesskit_node_builder(resp.id, |n| {
+                n.set_label(if self.field.name.trim().is_empty() { tr("Field to fill in") } else { &self.field.name });
+            });
+        } else {
+            let mut now = self.field.clone();
+            now.value = self.chosen.iter().filter_map(|k| self.field.options.get(*k)).cloned().collect::<Vec<_>>().join(", ");
+            resp.widget_info(|| told(&now));
+        }
         if first {
             resp.request_focus();
             if typed {
@@ -333,6 +343,24 @@ impl Filling {
         }
         shown.response.contains_pointer() || pick.is_some()
     }
+}
+
+/// A field for a screen reader: its name, its kind and what it says. Never what is in one for a password.
+pub fn told(f: &Field) -> egui::WidgetInfo {
+    use egui::{Role, WidgetInfo};
+    let name = if f.name.trim().is_empty() { tr("Field to fill in") } else { &f.name };
+    let role = match f.kind {
+        FieldKind::Tick => return WidgetInfo::selected(Role::CheckBox, true, f.on, name),
+        FieldKind::Radio => return WidgetInfo::selected(Role::RadioButton, true, f.on, name),
+        FieldKind::Drop => Role::ComboBox,
+        FieldKind::List => Role::ListBox,
+        FieldKind::Text if f.password => Role::PasswordInput,
+        FieldKind::Text if f.lines => Role::MultilineTextInput,
+        FieldKind::Text => Role::TextInput,
+    };
+    let mut info = WidgetInfo::labeled(role, true, name);
+    info.current_text_value = Some(if f.password { String::new() } else { f.value.clone() });
+    info
 }
 
 /// Shows where a field is.
