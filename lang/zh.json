@@ -2,7 +2,7 @@
   "\"{title}\" isn't the file you changed on the shelf any more. The one with your changes stays beside the new one.": "书架上的《{title}》已换成另一个文件，不是你更改过的那个。含有你更改内容的文件保留在新文件旁边。",
   "A PDF can't be without pages.": "PDF 至少要有一页。",
   "A chapter you changed has no place in this file, so no copy was made.": "你更改过的某一章在此文件中找不到对应位置，因此未生成副本。",
-  "A click on a mark takes it away again. Nothing is removed before you choose Redact.": "单击标记即可取消。在您选择“涂黑”之前，不会删除任何内容。",
+  "A click on a mark takes it away again. Nothing is removed before you choose Redact.": "单击标记即可取消。在你选择“涂黑”之前，不会删除任何内容。",
   "A comic can't be without pages.": "漫画至少要有一页。",
   "A fast PDF reader and editor, and a bookshelf.": "快速的 PDF 阅读和编辑工具，兼作书架。",
   "A file in the OCR pack didn't match its checksum.": "OCR 组件中有文件的校验和不符。",
@@ -669,7 +669,7 @@
   "Tap pages to change them": "点按页面进行更改",
   "Text size. Click for the default": "文字大小。点击恢复默认",
   "Text, pictures, drawings, notes and form fields under {n} marks are taken out of the document.": [
-    "{n} 处标记下的文字、图片、图形、批注和表单字段将从文档中删除。"
+    "{n} 处标记下的文字、图片、图形、笔记和表单字段将从文档中删除。"
   ],
   "Text||kind of file": "文本",
   "Text||what is marked": "文字",
@@ -889,7 +889,7 @@
   "What went wrong lately, without names of files or anything you typed. It stays on this PC.": "最近出现的问题，不含文件名和你输入的任何内容。只保存在这台电脑上。",
   "What you changed on a comic's pages isn't in the copy.": "副本中不含你对漫画页面的更改。",
   "What you changed on the shelf isn't in the file itself. To take your changes along, open the book, save a copy, and use that copy.": "你在书架中对图书的更改没有写入文件本身。要保留这些更改，请打开这本书，保存副本，然后使用该副本。",
-  "What you marked is still in the file. Choose Redact or Cancel first.": "您标记的内容仍在文件中。请先选择“涂黑”或“取消”。",
+  "What you marked is still in the file. Choose Redact or Cancel first.": "你标记的内容仍在文件中。请先选择“涂黑”或“取消”。",
   "What's new": "更新内容",
   "When a PDF opens": "打开 PDF 时",
   "When something goes wrong, Shorui writes down what, when, and in which part of the app, so it's easier to fix. It never writes down names of files or folders, what is in them, or anything you typed. Most problems are written down only once in a few days, however often they happen. The list stays on this PC, and entries older than 30 days are removed.": "出现问题时，Shorui 会记下问题的内容、时间和所在的功能，以便修复。它绝不会记录文件或文件夹的名称、其中的内容，或你输入的任何内容。大多数问题无论出现多少次，几天内只记录一次。列表只保存在这台电脑上，超过 30 天的记录会被移除。",

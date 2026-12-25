@@ -21,6 +21,15 @@ impl Color32 {
     pub fn to_array(self) -> [u8; 4] {
         self.0
     }
+    pub fn r(self) -> u8 {
+        self.0[0]
+    }
+    pub fn g(self) -> u8 {
+        self.0[1]
+    }
+    pub fn b(self) -> u8 {
+        self.0[2]
+    }
 }
 
 pub struct ColorImage {
