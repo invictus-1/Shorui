@@ -30,12 +30,10 @@ Still to do:
 
 ## Editing and annotations
 
-- Shapes, arrows and text boxes.
-- Pen colour and width; an eraser.
-- Edit and move existing notes.
-- Fill in PDF forms.
-- Redaction that removes the content, not just covers it.
-- Undo for delete, insert and remove-annotation without a whole-document snapshot.
+Done, not released yet: shapes, arrows, text boxes, an eraser, pen colour and width, moving and changing marks and notes, filling in forms, redaction that removes the content, and undo that keeps shared parts only once.
+
+- Forms that work out sums by themselves. Shorui runs no scripts, so this needs a safe way of its own.
+- Redacting every place of a word at once.
 
 ## Reading
 

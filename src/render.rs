@@ -2741,6 +2741,17 @@ pub mod tests {
         to
     }
 
+    /// A page as night reading shows it, one dot to a point.
+    pub fn at_night(d: &Desk, page: u32) -> ColorImage {
+        let id = d.id;
+        pages::call(move |w| {
+            let p = w.page(id, page).unwrap();
+            let (wide, high) = (p.width().value as i32, p.height().value as i32);
+            render(p, wide, high, 0, 0, wide, high, Some(&photos(p))).unwrap()
+        })
+        .unwrap()
+    }
+
     pub fn step(d: &Desk, undo: bool) -> Vec<Resp> {
         d.ask(if undo { Req::Undo { id: d.id } } else { Req::Redo { id: d.id } });
         d.until(|r| matches!(r, Resp::EditDone { .. }))

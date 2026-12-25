@@ -126,12 +126,18 @@ The Android app is in `android`, and `android\build.ps1` builds it. What it need
 - Right-click a mark and choose "Move or change" or "Remove annotation".
 - All of them are standard PDF annotations saved into the file, so other readers show them too.
 
+**Forms**
+- Fill in the fields of a PDF form: click one, or go through them with Tab. Text, ticks, choices and lists, with undo. Other readers show what you filled in.
+- Shorui never runs scripts in a form, so a form that works out sums by itself doesn't do that here. If the file is signed, Shorui says that a change ends the signature.
+
 **Edit pages** (turn on Editing first: Ctrl+Shift+E, the toolbar or Settings. It's off by default, so nobody changes pages by accident.)
 - Drag thumbnails to reorder pages. Ctrl+click or Shift+click selects several.
 - Right-click a thumbnail to rotate, delete, extract pages to a new PDF, or insert another PDF before or after.
 - Add a blank page before or after one, as large as the page beside it.
 - Crop (C): drag a frame around what should stay, on this page, the chosen pages or all of them. Cropping only hides the edges, also for other readers. They stay in the file, and "Show the whole page again" brings them back at any time.
-- Undo and redo for every page edit and annotation.
+- Redact (X): mark words or places, then choose Redact. Shorui takes the text, pictures, notes and form fields there out of the file and leaves black boxes. What can't be taken out safely by itself makes the whole page a picture. Undo works until you save; after that there is no way back.
+- Redaction clears only what you mark, in the file you save. The same word somewhere else, attached files, and older copies of the file stay, so look through the file before you pass it on. A PDF with a password opens without one afterwards.
+- Undo and redo for every page edit, annotation, form entry and redaction.
 - Save, save as, and print. Saving writes a complete copy first and then swaps it in, so a crash or power cut never leaves half a PDF. If another program changed the file meanwhile, Shorui tells you instead of overwriting it. Quitting with unsaved changes offers to save them all.
 
 **Settings** (the gear button, or Ctrl+,): zoom on open, session restore, thumbnails, the OCR engine, highlight colour, updates, problems and an about page. `shorui.exe --settings` opens it directly.
@@ -150,6 +156,7 @@ The Android app is in `android`, and `android\build.ps1` builds it. What it need
 | Ctrl+Shift+E | Editing on or off |
 | Ctrl+R, Ctrl+Shift+R | Rotate right, left (with Editing on) |
 | C | Crop pages (with Editing on). Enter crops, Esc cancels |
+| X | Mark what to redact, or the selected text (with Editing on). Esc cancels |
 | Delete | Delete the pages selected in the sidebar (with Editing on) |
 | Ctrl+F | Find. Enter and Shift+Enter (or F3 and Shift+F3) step through matches, Esc closes |
 | Ctrl+C, Ctrl+A | Copy the selected text, select all text |
@@ -249,10 +256,10 @@ Run after the installer's script, it makes `dist\Shorui-Portable-<version>.zip`:
 - Search and text extraction run on the same worker one page at a time, behind tile rendering, so scrolling and zooming stay smooth while a search is running.
 - OCR runs on its own thread. The worker renders a scanned page, hands the pixels over and carries on with tiles; a search that needs that page waits without holding anything up.
 - PDFium loads and the file opens while the window is still being created.
-- Undo keeps cheap inverse steps where it can (rotate, crop, move, add a blank page, add annotation) and falls back to a snapshot of the document only for edits with no inverse (delete, insert, remove annotation).
+- Undo keeps cheap inverse steps where it can (rotate, crop, move, add a blank page, add annotation). The others (delete, insert, fill in, redact) keep a copy of the document, but parts that are the same in several copies are kept once.
 - Printing draws each page straight onto the printer's device context, so output is vector, not a scaled bitmap.
 
-`src/app.rs` is the UI and view state, `src/crop.rs` the frame for cropping. `src/settings.rs` holds preferences, `src/updates.rs` the update check, `src/single.rs` the hand-over of files to the open window, `src/print.rs` the printing, `src/place.rs` where everything is kept, `src/taskbar.rs` the list on the taskbar icon, `src/aloud.rs` the reading aloud, `src/night.rs` the night colours, `src/ocr.rs` the OCR thread, the Windows engine and the cache, `src/neural.rs` the neural engine and its download. `problems/` keeps the list of what went wrong. `src/books/` reads books and serves them to the page in `ui/`, which is the shelf and the reader. `src/theme.rs` holds the design tokens from the Shorui design system.
+`src/app.rs` is the UI and view state, `src/crop.rs` the frame for cropping, `src/draw.rs` and `src/marks.rs` the drawing, `src/fill_in.rs` and `src/render_forms.rs` the forms, `src/redact_page.rs`, `src/redact.rs` and `src/pdf_file.rs` the redaction, `src/snapshots.rs` what undo keeps. `src/settings.rs` holds preferences, `src/updates.rs` the update check, `src/single.rs` the hand-over of files to the open window, `src/print.rs` the printing, `src/place.rs` where everything is kept, `src/taskbar.rs` the list on the taskbar icon, `src/aloud.rs` the reading aloud, `src/night.rs` the night colours, `src/ocr.rs` the OCR thread, the Windows engine and the cache, `src/neural.rs` the neural engine and its download. `problems/` keeps the list of what went wrong. `src/books/` reads books and serves them to the page in `ui/`, which is the shelf and the reader. `src/theme.rs` holds the design tokens from the Shorui design system.
 
 ## Measuring
 

@@ -2291,6 +2291,8 @@ impl App {
                 }
                 Resp::Saved { id, path } => {
                     let mut close = None;
+                    // The start screen's picture is of the file before, perhaps with what was redacted.
+                    self.covers.remove(&path);
                     if self.selftest.is_none() && self.docs.iter().any(|d| d.id == id && d.path != path) {
                         self.settings.remember(&path);
                         self.settings.save();
@@ -6717,6 +6719,47 @@ mod tests {
         assert_eq!(marks(&b), Some(Vec::new()));
         b.key(Key::Escape);
         assert!(marks(&b).is_none());
+    }
+
+    /// Drawing, cropping and redacting all want the mouse: the one that begins ends the others. What was begun with a
+    /// tool isn't lost.
+    #[test]
+    fn only_one_thing_has_the_mouse() {
+        let mut b = Bench::new(&["a.pdf"]);
+        b.app.docs[0].fit = Fit::Page;
+        b.app.settings.editing = true;
+        b.app.settings.drawing = Default::default();
+        b.step(Vec::new());
+        let now = |b: &Bench| (b.app.pen, b.app.docs[0].crop.is_some(), b.app.docs[0].redact.is_some());
+        b.act(Action::Draw(draw::Do::Tool(draw::Tool::Pen)));
+        assert_eq!(now(&b), (true, false, false));
+        b.act(Action::Redact);
+        assert_eq!(now(&b), (false, false, true));
+        b.asks();
+        // A pull marks, and draws nothing.
+        b.pull(pos2(620.0, 350.0), pos2(720.0, 500.0));
+        assert!(b.asks().is_empty() && b.app.docs[0].only_marked());
+        b.act(Action::Crop(None));
+        assert_eq!(now(&b), (false, true, false));
+        b.act(Action::Redact);
+        assert_eq!(now(&b), (false, false, true));
+        b.act(Action::TogglePen);
+        assert_eq!(now(&b), (true, false, false));
+        b.asks();
+        b.pull(pos2(620.0, 350.0), pos2(720.0, 500.0));
+        assert!(matches!(&b.asks()[..], [Req::Edit { edit: Edit::Ink { .. } | Edit::Mark(_), .. }]));
+        assert_eq!(now(&b), (true, false, false));
+    }
+
+    /// The start screen doesn't go on showing the first page as it was before.
+    #[test]
+    fn a_saved_file_gets_a_new_picture() {
+        let mut b = Bench::new(&["a.pdf", "b.pdf"]);
+        let [one, two] = [0, 1].map(|k| b.app.docs[k].path.clone());
+        b.app.covers = [&one, &two].map(|p| (p.clone(), (None, 3))).into();
+        b.say(Resp::Saved { id: 1, path: one });
+        b.step(Vec::new());
+        assert_eq!(b.app.covers.keys().collect::<Vec<_>>(), [&two]);
     }
 
     /// What ends cropping, and what only takes the frame away.

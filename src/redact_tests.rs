@@ -407,6 +407,140 @@ fn a_file_with_a_password_is_cut_and_opens_without_it() {
     pages::close(id);
 }
 
+/// What is on the first page: its words, how many marks, and what its fields say.
+fn page_now(d: &Desk) -> (String, usize, Vec<String>) {
+    d.ask(Req::Marks { id: d.id, page: 0 });
+    let Some(Resp::Marks { items, .. }) = d.until(|r| matches!(r, Resp::Marks { .. })).pop() else { panic!() };
+    d.ask(Req::Fields { id: d.id, page: 0 });
+    let Some(Resp::Fields { fields, .. }) = d.until(|r| matches!(r, Resp::Fields { .. })).pop() else { panic!() };
+    (words(d, 0), items.len(), fields.iter().map(|f| f.value.clone()).collect())
+}
+
+/// Written, drawn, marked, filled in and cut to a frame first: what lies on a marked place goes with it, the rest
+/// stays, and all of it can be taken back and done again one by one.
+#[test]
+fn what_was_put_on_a_marked_place_goes_with_it() {
+    use crate::render::{Markup, forms::Value, marks::{Change, Mark, Shape}};
+    let field = |name: &str, y: u32| thing(&format!("<</Type/Annot/Subtype/Widget/FT/Tx/T({name})/DA(/F 12 Tf 0 g)/Rect[40 {y} 200 {}]/F 4>>", y + 20));
+    let root = "/AcroForm<</Fields[6 0 R 7 0 R]/DR<</Font<</F 3 0 R>>>>/DA(/F 12 Tf 0 g)>>";
+    let bytes = drawn(&["BT /F 20 Tf 40 500 Td (Zebra stays) Tj ET"], "", "/Annots[6 0 R 7 0 R]", root, &[field("one", 440), field("two", 200)]);
+    let d = open("cut-together.pdf", &bytes);
+    let color = [37, 99, 235];
+    let text = |at, text: &str| Edit::Mark(Change::Add { page: 0, mark: Mark::Text { at, wide: 200.0, text: text.into(), size: 14.0, color, quarters: 0 } });
+    let fill = |index, name: &str, value: &str| Edit::Fill { page: 0, index, name: name.into(), value: Value::Text(value.into()) };
+    let edits = vec![
+        fill(0, "one", "Zebra filled"),
+        fill(1, "two", "Okapi filled"),
+        text([44.0, 84.0], "Zebra typed Зебра 斑马 シマウマ 얼룩말"),
+        text([60.0, 300.0], "Okapi typed Окапи"),
+        Edit::Ink { page: 0, points: vec![[40.0, 95.0], [90.0, 95.0]], color, width: 3.0 },
+        Edit::Note { page: 0, at: [60.0, 95.0], text: "Zebra note".into() },
+        Edit::Markup { kind: Markup::Highlight, from: (0, 0), to: (0, 4), color },
+        Edit::Mark(Change::Add { page: 0, mark: Mark::Shape { shape: Shape::Rectangle, from: [300.0, 300.0], to: [360.0, 340.0], color, width: 2.0 } }),
+        Edit::Crop { page: 0, frame: [20.0, 40.0, 390.0, 560.0], pages: vec![0] },
+        // The word, and the edge of the first field, as they are seen now.
+        Edit::Redact { marks: vec![(0, [18.0, 40.0, 78.0, 66.0]), (0, [100.0, 105.0, 110.0, 115.0])] },
+    ];
+    let mut all = vec![page_now(&d)];
+    for e in edits {
+        assert_eq!(failure(&d.edit(e)), None, "edit {}", all.len());
+        all.push(page_now(&d));
+    }
+    let last = all.last().unwrap();
+    assert!(!last.0.contains("Zebra") && last.0.contains("stays"), "{last:?}");
+    assert_eq!((last.1, &last.2[..]), (2, &["Okapi filled".to_string()][..]));
+    for k in (0..all.len() - 1).rev() {
+        step(&d, true);
+        assert_eq!(page_now(&d), all[k], "back to {k}");
+    }
+    for (k, then) in all.iter().enumerate().skip(1) {
+        step(&d, false);
+        assert_eq!(page_now(&d), *then, "on to {k}");
+    }
+    proof(&d, "cut-together-saved.pdf", &["Zebra", "zebra", "Зебра", "斑马", "シマウマ", "얼룩말"], &["Okapi filled", "Okapi typed", "Окапи", "stays"]);
+}
+
+/// Not a test: works on the files that another program made in the folder `SHORUI_PROOF`, for that program to look
+/// at. Beside each `<name>.in.pdf` is `<name>.txt` with the words that have to go, one in each line.
+#[test]
+#[ignore = "makes files for another program"]
+fn files_for_another_program() {
+    use crate::render::{Markup, line_rects, forms::Value, marks::{Change, Mark, Shape}};
+    let folder = std::path::PathBuf::from(std::env::var_os("SHORUI_PROOF").expect("SHORUI_PROOF says where"));
+    let color = [225, 29, 72];
+    for e in std::fs::read_dir(&folder).unwrap() {
+        let path = e.unwrap().path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".in.pdf")).map(str::to_string) else { continue };
+        let d = Desk::open(&path);
+        let secret = std::fs::read_to_string(folder.join(format!("{name}.txt"))).unwrap();
+        let id = d.id;
+        let t = pages::call(move |w| w.text(id, 0).unwrap().clone()).unwrap();
+        // Where each of the words is, and its first and last letter.
+        let mut found = Vec::new();
+        for word in secret.lines().filter(|l| !l.is_empty()) {
+            let word: Vec<char> = word.chars().collect();
+            found.extend(t.chars.windows(word.len()).enumerate().filter(|(_, w)| *w == word).map(|(k, _)| (k, k + word.len())));
+        }
+        println!("{name}: {} places", found.len());
+        assert!(!found.is_empty(), "{name}: {:?}", t.chars.iter().collect::<String>());
+        let go = |e: Edit| assert_eq!(failure(&d.edit(e)), None, "{name}");
+        for (from, to) in &found {
+            let r = line_rects(&t.boxes[*from..*to])[0];
+            let said: String = t.chars[*from..*to].iter().collect();
+            go(Edit::Mark(Change::Add { page: 0, mark: Mark::Text { at: [r[0], r[1]], wide: 200.0, text: said.clone(), size: 10.0, color, quarters: 0 } }));
+            go(Edit::Note { page: 0, at: [r[0] + 2.0, r[1] + 2.0], text: said.clone() });
+            go(Edit::Markup { kind: Markup::Highlight, from: (0, *from as u32), to: (0, *to as u32 - 1), color: [250, 204, 21] });
+        }
+        for (shape, y) in [(Shape::Rectangle, 640.0), (Shape::Ellipse, 680.0), (Shape::Arrow, 720.0)] {
+            go(Edit::Mark(Change::Add { page: 0, mark: Mark::Shape { shape, from: [400.0, y], to: [500.0, y + 25.0], color, width: 3.0 } }));
+        }
+        go(Edit::Ink { page: 0, points: vec![[400.0, 770.0], [450.0, 760.0], [500.0, 770.0]], color, width: 3.0 });
+        go(Edit::Mark(Change::Add { page: 0, mark: Mark::Text { at: [60.0, 640.0], wide: 300.0, text: "Stays: Größe Привет 你好 日本語 한국어".into(), size: 14.0, color, quarters: 0 } }));
+        d.ask(Req::Fields { id, page: 0 });
+        let Some(Resp::Fields { fields, .. }) = d.until(|r| matches!(r, Resp::Fields { .. })).pop() else { panic!() };
+        for f in fields.iter() {
+            let said = if f.name == "secret" { secret.lines().next().unwrap() } else { "Filled Größe" };
+            go(Edit::Fill { page: 0, index: f.index, name: f.name.clone(), value: Value::Text(said.into()) });
+        }
+        save_as(&d, &folder.join(format!("{name}.drawn.pdf")));
+        let mut marks: Vec<_> = found.iter().flat_map(|(a, b)| line_rects(&t.boxes[*a..*b])).map(|r| (0, r)).collect();
+        marks.extend(fields.iter().filter(|f| f.name == "secret").map(|f| (0, f.area)));
+        go(Edit::Redact { marks });
+        // There and back once, as somebody would who isn't sure.
+        step(&d, true);
+        step(&d, false);
+        save_as(&d, &folder.join(format!("{name}.cut.pdf")));
+    }
+}
+
+fn save_as(d: &Desk, path: &std::path::Path) {
+    d.ask(Req::Save { id: d.id, path: path.to_path_buf(), over: false });
+    let all = d.until(|r| matches!(r, Resp::JobDone));
+    assert_eq!(failure(&all), None);
+}
+
+/// Light on dark, a redacted place is one plain field too, also on a page that became a picture.
+#[test]
+fn a_redacted_place_is_plain_in_night_reading() {
+    // The second one is cut as a picture, because its letters don't say how wide they are.
+    for (font, picture) in [("/F", false), ("/N", true)] {
+        let draw = format!("BT {font} 20 Tf 40 500 Td (Zebra secret) Tj ET BT /F 20 Tf 40 300 Td (Okapi) Tj ET");
+        let mut bytes = drawn(&[&draw], "", "", "", &[thing("<</Type/Font/Subtype/TrueType/BaseFont/Nobody>>")]);
+        let list = "/Font<</F 3 0 R>>";
+        let at = bytes.windows(list.len()).position(|w| w == list.as_bytes()).unwrap();
+        bytes.splice(at..at + list.len(), "/Font<</F 3 0 R/N 6 0 R>>".bytes());
+        let d = open("cut-night.pdf", &moved(bytes));
+        assert_eq!(pictures(&cut(&d, &[[30.0, 70.0, 240.0, 125.0]])), picture);
+        let seen = crate::render::tests::at_night(&d, 0);
+        let dot = |x: usize, y: usize| seen.pixels[y * seen.size[0] + x].r();
+        let first = dot(40, 80);
+        assert!((34..236).all(|x| (74..121).all(|y| dot(x, y).abs_diff(first) < 3)), "{font}");
+        // The paper is dark, the box and the letters aren't.
+        assert!(dot(390, 590) < 40 && first > 180, "{font}: {first} on {}", dot(390, 590));
+        assert!((40..100).any(|x| (285..300).any(|y| dot(x, y) > 120)), "{font}");
+    }
+}
+
 #[test]
 fn a_turned_and_cropped_page_is_cut_where_it_was_marked() {
     for turn in [0, 90, 180, 270] {
