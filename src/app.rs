@@ -6010,10 +6010,16 @@ impl eframe::App for App {
         if let Some(b) = &self.books {
             b.keep();
         }
-        if let Some(setup) = self.setup.take()
-            && let Err(e) = shorui_problems::quietly(|| std::process::Command::new(&setup.path).spawn())
-        {
-            shorui_problems::note(shorui_problems::Problem::UpdateStart, &e);
+        if let Some(setup) = self.setup.take() {
+            if let Err(e) = shorui_problems::quietly(|| std::process::Command::new(&setup.path).spawn()) {
+                shorui_problems::note(shorui_problems::Problem::UpdateStart, &e);
+            }
+        } else {
+            single::pass_on(&self.inbox, |files| {
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = shorui_problems::quietly(|| std::process::Command::new(exe).args(files).spawn());
+                }
+            });
         }
         // Last, or what fails above would be missing in the list. It takes a moment at most, and the setup
         // waits for a click before it needs Shorui's files.

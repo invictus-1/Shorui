@@ -12,7 +12,7 @@ use std::{
     sync::{
         OnceLock,
         atomic::{AtomicBool, AtomicIsize, Ordering},
-        mpsc::Sender,
+        mpsc::{Receiver, Sender},
     },
     time::Duration,
 };
@@ -137,6 +137,25 @@ pub fn set_window(hwnd: isize) {
 /// This window is going: later Shoruis must open their files themselves.
 pub fn close() {
     CLOSED.store(true, Ordering::Relaxed);
+}
+
+/// The files that came as this window was closing. They open in a new one, once this one has saved.
+pub fn pass_on(inbox: &Receiver<PathBuf>, open: impl FnOnce(Vec<PathBuf>)) {
+    let left: Vec<PathBuf> = inbox.try_iter().collect();
+    if !left.is_empty() {
+        open(left);
+    }
+}
+
+#[test]
+fn a_file_that_came_as_the_window_closed_is_not_lost() {
+    let (to, inbox) = std::sync::mpsc::channel();
+    pass_on(&inbox, |_| panic!("nothing came"));
+    to.send(PathBuf::from("a.pdf")).unwrap();
+    to.send(PathBuf::from("b.pdf")).unwrap();
+    let mut opened = Vec::new();
+    pass_on(&inbox, |files| opened = files);
+    assert_eq!(opened, [PathBuf::from("a.pdf"), PathBuf::from("b.pdf")]);
 }
 
 unsafe extern "system" fn receive(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
