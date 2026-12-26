@@ -141,6 +141,9 @@ fn the_bars_and_the_side_say_what_they_are() {
     let (night, second) = (*night, t.get(Role::ListBoxOption, "Page 2").0);
     // What a reader presses does what a click does.
     assert_eq!(b.ask(night, Press::Click).get(Role::Button, "Night reading").1.toggled(), Some(Toggled::True));
+    // Off again: the settings are kept, and the next test begins with them.
+    b.ask(night, Press::Click);
+    assert!(!b.app.settings.night);
     let t = b.ask(second, Press::Click);
     assert!(b.app.docs[0].current == 1 && t.get(Role::ListBoxOption, "Page 2").1.is_selected() == Some(true));
     let other = t.get(Role::Tab, "b.pdf").0;
