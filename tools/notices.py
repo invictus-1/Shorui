@@ -22,7 +22,7 @@ for where, platform in (root, "x86_64-pc-windows-msvc"), (root / "android" / "co
     used |= done
 
 texts, missing = {}, []
-for package in sorted((packages[i] for i in used if packages[i]["source"]), key=lambda p: p["name"]):
+for package in sorted((packages[i] for i in used if packages[i]["source"] or "vendor" in pathlib.Path(packages[i]["manifest_path"]).parts), key=lambda p: p["name"]):
     folder = pathlib.Path(package["manifest_path"]).parent
     label = f'{package["name"]} {package["version"]} ({package["license"]})'
     files = [f for f in sorted(folder.rglob("*")) if f.is_file() and len(f.relative_to(folder).parts) <= 2

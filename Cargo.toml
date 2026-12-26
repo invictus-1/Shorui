@@ -40,6 +40,10 @@ windows = { version = "0.62.2", features = ["Foundation", "Foundation_Collection
 rars = { version = "=0.13.4", default-features = false, features = ["write"] }
 sevenz-rust2 = { version = "0.28.0", default-features = false, features = ["bzip2", "compress", "deflate", "ppmd"] }
 
+# Says which program each element belongs to, or a screen reader says typed letters twice. See its README.md.
+[patch.crates-io]
+accesskit_windows = { path = "vendor/accesskit_windows" }
+
 [profile.dev]
 opt-level = 1
 
@@ -54,6 +58,7 @@ strip = true
 
 [workspace]
 members = ["installer", "problems"]
+exclude = ["vendor"]
 
 [build-dependencies]
 embed-resource = "3.0.12"
