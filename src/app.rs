@@ -227,6 +227,10 @@ struct DocView {
     read_at: Option<(Rect, f32)>,
     /// Since when its text is waited for.
     read_since: f64,
+    /// A key just moved the page: from which one, and whether by more than a little.
+    moved: Option<(u32, bool)>,
+    /// The page whose number was last told for that, and until when it is there to be read out.
+    place: Option<(u32, f64)>,
 }
 
 impl DocView {
@@ -313,6 +317,8 @@ impl DocView {
             read: None,
             read_at: None,
             read_since: 0.0,
+            moved: None,
+            place: None,
         }
     }
 
@@ -2615,15 +2621,19 @@ impl App {
             // Shift+Space first: Space alone would take it too.
             if i.consume_key(Modifiers::NONE, Key::PageUp) || i.consume_key(Modifiers::SHIFT, Key::Space) {
                 d.scroll.y -= page_step;
+                d.moved = Some((d.current, true));
             }
             if i.consume_key(Modifiers::NONE, Key::PageDown) || i.consume_key(Modifiers::NONE, Key::Space) {
                 d.scroll.y += page_step;
+                d.moved = Some((d.current, true));
             }
             if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
                 d.scroll.y += 60.0;
+                d.moved = Some((d.current, false));
             }
             if i.consume_key(Modifiers::NONE, Key::ArrowUp) {
                 d.scroll.y -= 60.0;
+                d.moved = Some((d.current, false));
             }
             if i.consume_key(Modifiers::NONE, Key::ArrowRight) {
                 actions.push(Action::Step(1));
@@ -5467,10 +5477,25 @@ impl App {
 
     /// Gives a screen reader the page being read: its name, and its words, line by line. Only this page, and none of
     /// it while something is cut out of it.
-    fn tell_page(&self, ctx: &egui::Context, now: f64) {
-        let Some(d) = self.docs.get(self.active).filter(|d| !self.books_open && !d.loading && d.n() > 0) else { return };
+    fn tell_page(&mut self, ctx: &egui::Context, now: f64) {
+        let Some(d) = self.docs.get_mut(self.active).filter(|d| !self.books_open && !d.loading && d.n() > 0) else { return };
+        let moved = d.moved.take();
         let Some(id) = d.read.filter(|id| ctx.has_accesskit_node(*id)) else { return };
         let place = fill("Page {n} of {all}", &[("n", &(d.current + 1)), ("all", &d.n())]);
+        // A new page is read out by itself, as the keyboard goes to it. Within one a key would say nothing at all: PageDown
+        // tells the place each time, the small steps of the arrow keys only once on each page.
+        const THERE: f64 = 1.5;
+        if let Some((from, far)) = moved {
+            if from != d.current {
+                d.place = Some((d.current, now));
+            } else if far || d.place.is_none_or(|p| p.0 != d.current) {
+                d.place = Some((d.current, now + THERE));
+            }
+        }
+        if let Some((_, until)) = d.place.filter(|p| p.0 == d.current && p.1 > now) {
+            voice::notice(ctx, "place", ctx.content_rect(), &place, false);
+            ctx.request_repaint_after(Duration::from_secs_f64(until - now));
+        }
         let mut name = format!("{}, {place}", d.title);
         let text = d.texts.get(&d.current).filter(|_| !d.cutting);
         if let Some(text) = text {

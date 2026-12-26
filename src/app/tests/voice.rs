@@ -208,6 +208,45 @@ fn the_keyboard_reaches_the_page() {
     assert!(!egui::Popup::is_any_open(&b.ctx));
 }
 
+/// A key that moves the page says where it is, but not at every small step, and a new page is only read out as such.
+#[test]
+fn moving_the_page_says_where_it_is() {
+    let mut b = Bench::new(&["a.pdf"]);
+    for page in 0..3 {
+        b.page_says(page, 0, "words");
+    }
+    const FIRST: &str = "Page 1 of 3";
+    assert!(b.told().live().is_empty());
+    let t = b.type_key(Key::ArrowDown, Modifiers::NONE);
+    assert_eq!((t.live(), name(t.focus())), (vec![FIRST], "a.pdf, Page 1 of 3"));
+    // Then it's gone, and the next small steps on this page are silent.
+    b.time += 2.0;
+    assert!(b.told().live().is_empty());
+    for key in [Key::ArrowDown, Key::ArrowUp, Key::ArrowUp] {
+        assert!(b.type_key(key, Modifiers::NONE).live().is_empty());
+    }
+    // A large one always says it, also where it goes no further.
+    for _ in 0..2 {
+        b.time += 2.0;
+        assert_eq!(b.type_key(Key::PageUp, Modifiers::NONE).live(), [FIRST]);
+    }
+    // On to the next page while the last words are still there: the keyboard goes to the new one, and that says it.
+    let (mut turned, mut said) = (0, Vec::new());
+    for _ in 0..60 {
+        let t = b.type_key(Key::ArrowDown, Modifiers::NONE);
+        said.extend(t.live().iter().map(|s| s.to_string()));
+        if b.app.docs[0].current == 1 {
+            turned += 1;
+            assert_eq!(name(t.focus()), "a.pdf, Page 2 of 3");
+            assert!(t.live().is_empty(), "{:?}", t.live());
+        }
+        if turned > 2 {
+            break;
+        }
+    }
+    assert!(turned > 2 && said.iter().all(|s| s == FIRST), "{turned} {said:?}");
+}
+
 /// Without our copy of its Windows part a reader says typed letters twice. After an update of AccessKit cargo would leave
 /// that copy out with no more than a warning.
 #[test]
